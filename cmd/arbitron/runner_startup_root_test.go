@@ -1048,6 +1048,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 	t.Run("combined_early_stdio_then_http_readiness", func(t *testing.T) {
 		f := newStartupFixture(t, 60)
+		setStartupRunnerHeartbeat(t, f)
 		seedPersistedInventory(t, f)
 		_, base := fixtureFreePort(t, f)
 
@@ -1059,8 +1060,22 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
 		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
 		healthTicks := make(chan time.Time, 8)
+		hubTicks := make(chan struct{}, 16)
+		drainTicks := make(chan struct{}, 16)
 		deps := f.deps(runnerFake, &fetches, &providerCalls)
 		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.HubTickDone = func() {
+			select {
+			case hubTicks <- struct{}{}:
+			default:
+			}
+		}
+		deps.DrainTickDone = func() {
+			select {
+			case drainTicks <- struct{}{}:
+			default:
+			}
+		}
 		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return healthTicks, func() {} }
 		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
 			tickers.Add(1)
@@ -1134,6 +1149,35 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 			_, statErr := os.Stat(f.sentinelLog)
 			assert.True(t, os.IsNotExist(statErr))
 		}
+		dropTick := func(ch chan struct{}) {
+			for {
+				select {
+				case <-ch:
+				default:
+					return
+				}
+			}
+		}
+		observeIdlePasses := func(label string) {
+			t.Helper()
+			dropTick(hubTicks)
+			select {
+			case <-hubTicks:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: automatic Hub worker pass did not complete before HTTP readiness", label)
+			}
+			dropTick(drainTicks)
+			ds.runners.notifier.Notify()
+			select {
+			case <-drainTicks:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: automatic Drain worker pass did not complete before HTTP readiness", label)
+			}
+		}
+		// Automatic Hub and Drain worker passes run while HTTP readiness is
+		// withheld; persisted inventory triggers no external calls.
+		observeIdlePasses("before stdio initialization")
+		checkNoExternal()
 		checkClosed("before-init")
 		unchecked(stdio.call("cfg-before", "system_config", map[string]any{}, 15*time.Second))
 		checkNoExternal()
@@ -1154,6 +1198,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		checkClosed("after-initialized")
 		// The stdio initialized notification must not admit shared workers.
 		time.Sleep(150 * time.Millisecond)
+		observeIdlePasses("after stdio initialized before HTTP readiness")
 		checkNoExternal()
 
 		// HTTP readiness admits the shared workers.
@@ -1872,25 +1917,41 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 			}
 		}
 
+		assertIdleHealth := func(label string) {
+			t.Helper()
+			vers, auth := runnerFake.counts()
+			assert.Zero(t, vers, label)
+			assert.Zero(t, auth, label+": no automatic auth probe before readiness")
+			codexVers, codexLogin := runnerFake.codexCounts()
+			assert.Zero(t, codexVers, label)
+			assert.Zero(t, codexLogin, label)
+			assert.Zero(t, runnerFake.total(), label)
+			assert.Zero(t, fetches.Load(), label)
+			assert.Zero(t, providerCalls.Load(), label)
+			_, statErr := os.Stat(f.sentinelLog)
+			assert.True(t, os.IsNotExist(statErr), label)
+			still, err := ds.runners.registry.GetSource(admin, rwAnthropic)
+			require.NoError(t, err)
+			assert.Equal(t, healthBefore.Health.Capacity, still.Health.Capacity, label)
+			assert.Equal(t, healthBefore.Health.ResetAt, still.Health.ResetAt, label)
+			assert.Equal(t, healthBefore.Health.Revision, still.Health.Revision, label)
+		}
+
 		// Automatic Hub and Drain worker passes run while readiness is withheld;
 		// nothing probes or advances the persisted exhausted row.
+		idleStart := time.Now()
 		observeIdlePasses("before notification")
-		vers, auth := runnerFake.counts()
-		assert.Zero(t, vers)
-		assert.Zero(t, auth, "no automatic auth probe before readiness")
-		assert.Zero(t, fetches.Load())
-		assert.Zero(t, providerCalls.Load())
-		still, err := ds.runners.registry.GetSource(admin, rwAnthropic)
-		require.NoError(t, err)
-		assert.Equal(t, healthBefore.Health.Capacity, still.Health.Capacity)
-		assert.Equal(t, healthBefore.Health.ResetAt, still.Health.ResetAt)
-		assert.Equal(t, healthBefore.Health.Revision, still.Health.Revision)
+		assertIdleHealth("before notification")
 
 		pipe := startStartupPipe(t, ds)
 		pipe.initialize(2 * time.Second)
-		observeIdlePasses("after initialize before initialized")
-		_, auth = runnerFake.counts()
-		assert.Zero(t, auth, "withholding initialized keeps the monitor unadmitted")
+		// Wait past the configured five-second health interval while initialized
+		// readiness is still withheld.
+		for time.Since(idleStart) < 5*time.Second {
+			observeIdlePasses("after initialize before initialized")
+		}
+		assert.GreaterOrEqual(t, time.Since(idleStart), 5*time.Second, "configured health interval elapsed before readiness")
+		assertIdleHealth("after configured health interval before initialized")
 		pipe.initialized()
 		<-runnerFake.entered
 		runnerFake.Release()
@@ -1899,7 +1960,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 			_, auth := runnerFake.counts()
 			return auth > 0
 		}, 10*time.Second, 20*time.Millisecond, "the admitted monitor probes the known subscription source")
-		vers, auth = runnerFake.counts()
+		vers, auth := runnerFake.counts()
 		assert.GreaterOrEqual(t, vers, 1)
 		assert.GreaterOrEqual(t, auth, 1)
 	})

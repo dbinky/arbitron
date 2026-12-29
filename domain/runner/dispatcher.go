@@ -396,6 +396,12 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 				return err
 			}
 			if s.registrationSucceeded() {
+				// The budget may have expired between the check above and observing
+				// successful registration; expiry still wins before discarding waitCtx.
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
 				break
 			}
 			wakeCh := s.waitChan() // taken before rechecking the one-way signal
