@@ -908,6 +908,7 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 
 	t.Run("plain_serve", func(t *testing.T) {
 		f := newStartupFixture(t, 60)
+		setStartupRunnerHeartbeat(t, f)
 		_, base := fixtureFreePort(t, f)
 		var fetches, providerCalls, tickers atomic.Int32
 		runnerFake := newRetryCountedRunner(f.claudeBin)
@@ -917,8 +918,22 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		releaseFetch := func() { fetchReleaseOnce.Do(func() { close(fetchReleaseCh) }) }
 		releaseFetchCh := func() <-chan struct{} { return fetchReleaseCh }
 		healthTicks := make(chan time.Time, 8)
+		hubTicks := make(chan struct{}, 16)
+		drainTicks := make(chan struct{}, 16)
 		deps := f.deps(runnerFake, &fetches, &providerCalls)
 		deps.FetchTransport = blockingCatalogTransport(&fetches, fetchEntered, releaseFetchCh)
+		deps.HubTickDone = func() {
+			select {
+			case hubTicks <- struct{}{}:
+			default:
+			}
+		}
+		deps.DrainTickDone = func() {
+			select {
+			case drainTicks <- struct{}{}:
+			default:
+			}
+		}
 		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) { return healthTicks, func() {} }
 		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
 			tickers.Add(1)
@@ -951,12 +966,33 @@ func TestServeRunnerWorkersWaitForHTTPReadiness(t *testing.T) {
 		assert.Zero(t, tickers.Load(), "no scheduled refresh ticker before HTTP readiness")
 
 		admin := adminCtxForLocalUser(t, ds)
-		hctx, hcancel := context.WithTimeout(admin, 2*time.Second)
-		require.NoError(t, ds.remote.Hub.Tick(hctx))
-		require.NoError(t, ds.mobility.Drain.Tick(hctx))
-		hcancel()
-		assert.Zero(t, runnerFake.total(), "background Hub/Drain reads trigger no detection")
+		dropTick := func(ch chan struct{}) {
+			for {
+				select {
+				case <-ch:
+				default:
+					return
+				}
+			}
+		}
+		// Observe the automatic Hub loop and the Drain notifier wake through
+		// the real workers started by Start while HTTP readiness is withheld.
+		dropTick(hubTicks)
+		select {
+		case <-hubTicks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("automatic Hub worker pass did not complete before HTTP readiness")
+		}
+		dropTick(drainTicks)
+		ds.runners.notifier.Notify()
+		select {
+		case <-drainTicks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("automatic Drain worker pass did not complete before HTTP readiness")
+		}
+		assert.Zero(t, runnerFake.total(), "automatic Hub/Drain passes trigger no detection")
 		assert.Zero(t, fetches.Load())
+		assert.Zero(t, providerCalls.Load())
 
 		releaseServe()
 		client := &http.Client{Timeout: 15 * time.Second}
@@ -1765,6 +1801,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 
 	t.Run("persisted_inventory_monitor_idle", func(t *testing.T) {
 		f := newStartupFixture(t, 5)
+		setStartupRunnerHeartbeat(t, f)
 		var f1, p1 atomic.Int32
 		firstRunner := newStartupCountedRunner("claude")
 		ds1, err := startMCPStack(context.Background(), f.configPath, f.deps(firstRunner, &f1, &p1))
@@ -1785,7 +1822,22 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 
 		var fetches, providerCalls atomic.Int32
 		runnerFake := newStartupCountedRunner("claude")
-		ds, err := startMCPStack(context.Background(), f.configPath, f.deps(runnerFake, &fetches, &providerCalls))
+		hubTicks := make(chan struct{}, 16)
+		drainTicks := make(chan struct{}, 16)
+		deps := f.deps(runnerFake, &fetches, &providerCalls)
+		deps.HubTickDone = func() {
+			select {
+			case hubTicks <- struct{}{}:
+			default:
+			}
+		}
+		deps.DrainTickDone = func() {
+			select {
+			case drainTicks <- struct{}{}:
+			default:
+			}
+		}
+		ds, err := startMCPStack(context.Background(), f.configPath, deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { ds.Close(context.Background()) })
 		admin := adminCtxForLocalUser(t, ds)
@@ -1794,9 +1846,35 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.Equal(t, runner.CapacityExhausted, healthBefore.Health.Capacity)
 		require.NotNil(t, healthBefore.Health.ResetAt)
 
-		// A real monitor interval elapses before the notification: nothing probes
-		// or advances the persisted exhausted row.
-		time.Sleep(1400 * time.Millisecond)
+		dropTick := func(ch chan struct{}) {
+			for {
+				select {
+				case <-ch:
+				default:
+					return
+				}
+			}
+		}
+		observeIdlePasses := func(label string) {
+			t.Helper()
+			dropTick(hubTicks)
+			select {
+			case <-hubTicks:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: automatic Hub worker pass did not complete", label)
+			}
+			dropTick(drainTicks)
+			ds.runners.notifier.Notify()
+			select {
+			case <-drainTicks:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: automatic Drain worker pass did not complete", label)
+			}
+		}
+
+		// Automatic Hub and Drain worker passes run while readiness is withheld;
+		// nothing probes or advances the persisted exhausted row.
+		observeIdlePasses("before notification")
 		vers, auth := runnerFake.counts()
 		assert.Zero(t, vers)
 		assert.Zero(t, auth, "no automatic auth probe before readiness")
@@ -1810,7 +1888,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 
 		pipe := startStartupPipe(t, ds)
 		pipe.initialize(2 * time.Second)
-		time.Sleep(1400 * time.Millisecond)
+		observeIdlePasses("after initialize before initialized")
 		_, auth = runnerFake.counts()
 		assert.Zero(t, auth, "withholding initialized keeps the monitor unadmitted")
 		pipe.initialized()

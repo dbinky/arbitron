@@ -21,6 +21,13 @@ type regReader struct {
 	state runner.RegistrationStatus
 	first chan struct{}
 	once  sync.Once
+
+	gateMu      sync.Mutex
+	calls       int
+	gateOnCall  int
+	gateEntered chan struct{}
+	gateRelease chan struct{}
+	gateOnce    sync.Once
 }
 
 func newRegReader(state runner.RegistrationState) *regReader {
@@ -37,7 +44,24 @@ func (r *regReader) Status() runner.RegistrationStatus {
 	return r.state
 }
 
-func (r *regReader) FirstSuccess() <-chan struct{} { return r.first }
+func (r *regReader) FirstSuccess() <-chan struct{} {
+	r.gateMu.Lock()
+	r.calls++
+	call := r.calls
+	gateOn := r.gateOnCall
+	entered := r.gateEntered
+	release := r.gateRelease
+	r.gateMu.Unlock()
+	if gateOn > 0 && call == gateOn {
+		if entered != nil {
+			r.gateOnce.Do(func() { close(entered) })
+		}
+		if release != nil {
+			<-release
+		}
+	}
+	return r.first
+}
 
 func (r *regReader) set(state runner.RegistrationState, lastErr string) {
 	r.mu.Lock()
@@ -158,6 +182,50 @@ func TestDispatcherRegistrationWaitBudgets(t *testing.T) {
 		assert.Empty(t, r.callList())
 		assert.Equal(t, runner.JobFailed, f.pool.jobFor(run).State)
 		assert.Empty(t, f.pool.attemptsOf(f.pool.jobFor(run).ID))
+	})
+
+	t.Run("delayed readiness wake after expiry abandons the queued intent", func(t *testing.T) {
+		reg := newRegReader(runner.RegistrationPending)
+		reg.set(runner.RegistrationFailing, "runner registration failed")
+		r := &scriptedRunner{id: runner.BuiltInRunnerID}
+		f := newRegDispatchFixture(t, reg, []runner.Runner{online(runner.BuiltInRunnerID)}, []runner.Source{anthropicSub(runner.BuiltInRunnerID)},
+			runner.StaticRunnerSet{runner.BuiltInRunnerID: r}, func(d *runner.DispatcherDeps) { d.DefaultTimeout = 80 * time.Millisecond })
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		reg.gateMu.Lock()
+		reg.gateOnCall = 4
+		reg.gateEntered = entered
+		reg.gateRelease = release
+		reg.gateMu.Unlock()
+		run := uuid.New()
+		ctx, _, _ := stamped(run, 1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.d.Dispatch(ctx, chatReq(run, runner.OpChat, runner.AffinityBuiltIn), chatJob(runner.OpChat))
+			done <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("dispatcher never reached the registration readiness recheck")
+		}
+		wait := waitForRegistrationWait(t, f.dispatchFixture, run)
+		assert.Contains(t, wait.Detail, "registration")
+		// Hold the readiness recheck past the independent wait budget, then
+		// close FirstSuccess before the waiting goroutine resumes.
+		time.Sleep(180 * time.Millisecond)
+		reg.markReady()
+		close(release)
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(2 * time.Second):
+			t.Fatal("delayed readiness wake after expiry did not return")
+		}
+		assert.Empty(t, r.callList(), "expired registration wait must not place or execute")
+		assert.Equal(t, runner.JobFailed, f.pool.jobFor(run).State, "expired registration wait abandons the queued intent")
+		assert.Len(t, f.pool.abandoned, 1)
+		assert.Empty(t, f.pool.attemptsOf(f.pool.jobFor(run).ID), "registration expiry consumes no transient attempt")
 	})
 
 	t.Run("ready just before deadline then execution keeps its own budget", func(t *testing.T) {

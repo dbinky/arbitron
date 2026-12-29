@@ -387,10 +387,20 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 		j.Wait = w
 		s.d.Status.Publish(waitCtx, *j, instance.ExecWaitingCapacity)
 		first := s.d.Registration.FirstSuccess()
-		for !s.registrationSucceeded() {
-			wakeCh := s.waitChan() // taken before rechecking the one-way signal
+		for {
+			// Expiry or cancellation of the wait budget wins over a readiness
+			// signal observed at or after the deadline, even when both become
+			// ready before this goroutine resumes.
+			if err := waitCtx.Err(); err != nil {
+				s.abandon(rc.ctx, *j)
+				return err
+			}
 			if s.registrationSucceeded() {
 				break
+			}
+			wakeCh := s.waitChan() // taken before rechecking the one-way signal
+			if s.registrationSucceeded() {
+				continue
 			}
 			select {
 			case <-first:
