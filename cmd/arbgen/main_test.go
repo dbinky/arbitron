@@ -195,6 +195,145 @@ func writeTextFile(t *testing.T, path, body string) {
 	}
 }
 
+func writeMinimalFixture(t *testing.T, temp string) (exportDir, libDir, tablePath string) {
+	t.Helper()
+	exportDir = filepath.Join(temp, "export")
+	libDir = filepath.Join(temp, "lib")
+	tablePath = filepath.Join(temp, "table.json")
+	writeTextFile(t, filepath.Join(exportDir, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "init", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh"}}
+  ],
+  "edges": []
+}`)
+	writeTextFile(t, filepath.Join(libDir, "a.sh"), "a\n")
+	tbl := arbgen.Table{
+		Workflows:    []string{"WF"},
+		Roles:        map[string]string{},
+		RoleFamilies: map[string]arbgen.RoleFamily{},
+		Literals:     map[string][]arbgen.LiteralEntry{"WF": nil},
+		Routes:       map[string][]arbgen.RouteEntry{"WF": nil},
+		Descriptions: map[string]arbgen.DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+		Labels:       map[string][]arbgen.LabelEntry{"WF": nil},
+	}
+	raw, err := json.MarshalIndent(tbl, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTextFile(t, tablePath, string(raw)+"\n")
+	return exportDir, libDir, tablePath
+}
+
+func TestRunRejectsBrokenSamplesSymlinkAndRegularFile(t *testing.T) {
+	t.Run("broken samples symlink", func(t *testing.T) {
+		temp := t.TempDir()
+		exportDir, libDir, tablePath := writeMinimalFixture(t, temp)
+		samples := filepath.Join(temp, "samples")
+		missing := filepath.Join(temp, "missing-samples")
+		if err := os.Symlink(missing, samples); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err == nil {
+			t.Fatal("run succeeded with a broken samples symlink, want an error")
+		}
+		if info, err := os.Lstat(samples); err != nil {
+			t.Errorf("broken samples symlink was removed: %v", err)
+		} else if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("samples is no longer a symlink: mode %v", info.Mode())
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Errorf("run created the broken symlink target (stat err=%v)", err)
+		}
+	})
+
+	t.Run("samples path is a regular file", func(t *testing.T) {
+		temp := t.TempDir()
+		exportDir, libDir, tablePath := writeMinimalFixture(t, temp)
+		samples := filepath.Join(temp, "samples")
+		writeTextFile(t, samples, "not a directory\n")
+		if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err == nil {
+			t.Fatal("run succeeded with a regular file as samplesDir, want an error")
+		}
+		got, err := os.ReadFile(samples)
+		if err != nil {
+			t.Fatalf("samples file was removed or changed: %v", err)
+		}
+		if string(got) != "not a directory\n" {
+			t.Errorf("samples file = %q, want untouched", got)
+		}
+	})
+}
+
+func TestRunRejectsGeneratedFileSymlink(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, temp, samples string) (linkTarget, wantTarget string)
+	}{
+		{
+			name: "generated file symlink escapes samples",
+			setup: func(t *testing.T, temp, samples string) (string, string) {
+				outside := filepath.Join(temp, "outside-workflow.json")
+				writeTextFile(t, outside, "outside\n")
+				link := filepath.Join(samples, "WF", "workflow.json")
+				if err := os.Symlink(outside, link); err != nil {
+					t.Fatal(err)
+				}
+				return outside, "outside\n"
+			},
+		},
+		{
+			name: "generated file symlink points into another sample",
+			setup: func(t *testing.T, temp, samples string) (string, string) {
+				other := filepath.Join(samples, "other", "keep.txt")
+				writeTextFile(t, other, "keep\n")
+				link := filepath.Join(samples, "WF", "workflow.json")
+				if err := os.Symlink(other, link); err != nil {
+					t.Fatal(err)
+				}
+				return other, "keep\n"
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			temp := t.TempDir()
+			exportDir, libDir, tablePath := writeMinimalFixture(t, temp)
+			samples := filepath.Join(temp, "samples")
+			writeTextFile(t, filepath.Join(samples, "WF", "keep.txt"), "keep\n")
+			link := filepath.Join(samples, "WF", "workflow.json")
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target, wantTarget := tc.setup(t, temp, samples)
+			if err := run(options{samplesDir: samples, exportDir: exportDir, libDir: libDir, tablePath: tablePath}); err == nil {
+				t.Fatal("run succeeded with an escaping generated-file symlink, want an error")
+			}
+			gotTarget, err := os.ReadFile(target)
+			if err != nil {
+				t.Errorf("symlink target was removed or changed: %v", err)
+			} else if string(gotTarget) != wantTarget {
+				t.Errorf("symlink target = %q, want %q", gotTarget, wantTarget)
+			}
+			if info, err := os.Lstat(link); err != nil {
+				t.Errorf("generated-file symlink was removed: %v", err)
+			} else if info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("workflow.json is no longer the original symlink: mode %v", info.Mode())
+			}
+			gotKeep, err := os.ReadFile(filepath.Join(samples, "WF", "keep.txt"))
+			if err != nil {
+				t.Errorf("existing workflow file was removed: %v", err)
+			} else if string(gotKeep) != "keep\n" {
+				t.Errorf("existing workflow file = %q, want untouched", gotKeep)
+			}
+			if _, err := os.Stat(filepath.Join(samples, "WF", "PROFILES.md")); !os.IsNotExist(err) {
+				t.Errorf("run wrote PROFILES.md despite rejecting destination (stat err=%v)", err)
+			}
+		})
+	}
+}
+
 func TestRunFailureLeavesSamplesUntouched(t *testing.T) {
 	root := repoRoot(t)
 	cases := []struct {

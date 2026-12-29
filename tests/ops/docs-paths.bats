@@ -75,6 +75,18 @@ c() { git -C "$R" -c user.email=t@t -c user.name=t commit -qm "$1"; }
   [ "$status" -eq 0 ]; [ "$output" = "only" ]
 }
 
+@test "deleting a file inside the orchestrator export is code" {
+  git checkout -q main
+  mkdir -p docs/state/orchestrator/arbitron-export/ARB-fix
+  echo "{}" > docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json
+  git add -A; c export-base
+  git checkout -q -B pr main
+  git rm -q docs/state/orchestrator/arbitron-export/ARB-fix/workflow.json
+  c export-delete
+  run "$SCRIPT" main HEAD
+  [ "$status" -eq 0 ]; [ "$output" = "none" ]
+}
+
 @test "an image outside docs/ is not docs (code can import it)" {
   printf '\x89PNG' > dashboard/public/logo.png; git add -A; c img
   run "$SCRIPT" main HEAD

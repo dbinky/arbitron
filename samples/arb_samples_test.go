@@ -462,6 +462,22 @@ func TestARBSamples_Root(t *testing.T) {
 			{"label live mismatch", func(tbl *arbgen.Table) {
 				tbl.Labels["ARB-fix"][0].Live = "does-not-match"
 			}},
+			{"descriptions entry removed", func(tbl *arbgen.Table) {
+				delete(tbl.Descriptions, "ARB-fix")
+			}},
+			{"literal action unknown", func(tbl *arbgen.Table) {
+				tbl.Literals["ARB-fix"][0].Action = "rename"
+			}},
+			{"label field unknown", func(tbl *arbgen.Table) {
+				tbl.Labels["ARB-fix"][0].Field = "title"
+			}},
+			{"route condition index out of range", func(tbl *arbgen.Table) {
+				idx := 99
+				tbl.Routes["ARB-fix"][1].Condition = &idx
+			}},
+			{"role family removed", func(tbl *arbgen.Table) {
+				delete(tbl.RoleFamilies, "judge")
+			}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

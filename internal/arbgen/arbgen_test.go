@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"syscall"
@@ -285,6 +286,37 @@ func TestLoadTableRejectsBadInput(t *testing.T) {
 	})
 }
 
+func TestLoadTableReadsValidTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "table.json")
+	writeFile(t, path, `{
+  "workflows": ["WF"],
+  "roles": {"LIVE-doer": "coder"},
+  "role_families": {"coder": {"family": "claude", "model": "claude-sonnet-5-6"}},
+  "literals": {"WF": [{"node": "setup", "pointer": "/config/value", "live": "deepseek", "action": "map", "role": "coder"}]},
+  "routes": {"WF": [{"node": "cond", "field": "defaultOutput", "live": "no", "bundled": "none", "decision": "0102"}]},
+  "descriptions": {"WF": {"live": "live", "bundled": "bundled"}},
+  "labels": {"WF": [{"node": "agent", "field": "label", "live": "agent", "bundled": "Agent"}]}
+}`)
+	got, err := LoadTable(path)
+	if err != nil {
+		t.Fatalf("LoadTable: %v", err)
+	}
+	want := Table{
+		Workflows:        []string{"WF"},
+		Roles:            map[string]string{"LIVE-doer": "coder"},
+		RoleFamilies:     map[string]RoleFamily{"coder": {Family: "claude", Model: "claude-sonnet-5-6"}},
+		Literals:         map[string][]LiteralEntry{"WF": {{Node: "setup", Pointer: "/config/value", Live: "deepseek", Action: "map", Role: "coder"}}},
+		Routes:           map[string][]RouteEntry{"WF": {{Node: "cond", Field: "defaultOutput", Live: "no", Bundled: "none", Decision: "0102"}}},
+		Descriptions:     map[string]DescriptionEntry{"WF": {Live: "live", Bundled: "bundled"}},
+		Labels:           map[string][]LabelEntry{"WF": {{Node: "agent", Field: "label", Live: "agent", Bundled: "Agent"}}},
+		ProfileNotes:     nil,
+		UnreachableNodes: nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("LoadTable() = %+v, want %+v", got, want)
+	}
+}
+
 func TestGenerateRejectsBadInput(t *testing.T) {
 	t.Run("valid fixture succeeds", func(t *testing.T) {
 		export, lib := writeValidGenerateFixture(t)
@@ -370,6 +402,21 @@ func TestGenerateRejectsBadInput(t *testing.T) {
 			entries[0].Live = "claude"
 			tbl.Literals["WF"] = entries
 		}},
+		{"literal pointer missing leading slash", func(t *testing.T, _, _ string, tbl *Table) {
+			entries := tbl.Literals["WF"]
+			entries[0].Pointer = "config/operations/0/value"
+			tbl.Literals["WF"] = entries
+		}},
+		{"literal pointer missing map key", func(t *testing.T, _, _ string, tbl *Table) {
+			entries := tbl.Literals["WF"]
+			entries[0].Pointer = "/config/missing/value"
+			tbl.Literals["WF"] = entries
+		}},
+		{"literal pointer traverses scalar", func(t *testing.T, _, _ string, tbl *Table) {
+			entries := tbl.Literals["WF"]
+			entries[0].Pointer = "/config/operations/0/value/extra"
+			tbl.Literals["WF"] = entries
+		}},
 		{"literal maps unknown role", func(t *testing.T, _, _ string, tbl *Table) {
 			entries := tbl.Literals["WF"]
 			entries[0].Role = "ghost"
@@ -409,6 +456,10 @@ func TestGenerateRejectsBadInput(t *testing.T) {
 		{"route condition index negative", func(t *testing.T, _, _ string, tbl *Table) {
 			tbl.Routes["WF"] = []RouteEntry{{Node: "cond", Field: "output", Condition: intPtr(-1), Live: "yes", Bundled: "no"}}
 		}},
+		{"route condition is not an object", func(t *testing.T, export, _ string, tbl *Table) {
+			rewriteFile(t, filepath.Join(export, "WF", "workflow.json"), `"conditions": [{"expression": "true", "output": "yes"}]`, `"conditions": ["not-an-object"]`)
+			tbl.Routes["WF"] = []RouteEntry{{Node: "cond", Field: "output", Condition: intPtr(0), Live: "yes", Bundled: "ok"}}
+		}},
 		{"route live mismatch", func(t *testing.T, _, _ string, tbl *Table) {
 			entries := tbl.Routes["WF"]
 			entries[0].Live = "wrong"
@@ -436,6 +487,19 @@ func TestGenerateRejectsBadInput(t *testing.T) {
 		}},
 		{"missing lib referenced in prompt", func(t *testing.T, _, lib string, _ *Table) {
 			if err := os.Remove(filepath.Join(lib, "preamble.md")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing lib directory", func(t *testing.T, _, lib string, _ *Table) {
+			if err := os.RemoveAll(lib); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"referenced lib is a directory", func(t *testing.T, _, lib string, _ *Table) {
+			if err := os.Remove(filepath.Join(lib, "a.sh")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(lib, "a.sh"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -520,6 +584,112 @@ func TestGenerateLibClosureTerminatesOnCycle(t *testing.T) {
 	for _, rel := range []string{"_lib/arb/a.sh", "_lib/arb/b.sh", "_lib/arb/c.sh"} {
 		if _, ok := files[rel]; !ok {
 			t.Errorf("cyclic lib closure missing %s", rel)
+		}
+	}
+}
+
+func TestGenerateLibClosureDeduplicatesSharedSibling(t *testing.T) {
+	export := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, filepath.Join(export, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "setup", "type": "transform", "config": {"operations": [{"variable": "doer_family", "operation": "set", "value": "deepseek"}]}},
+    {"id": "judge", "type": "script", "config": {"scriptFile": "@lib/arb/a.sh", "args": ["--judge-family", "gpt", "see @lib/arb/b.sh"]}}
+  ],
+  "edges": []
+}`)
+	writeFile(t, filepath.Join(lib, "a.sh"), `sh "$HERE/shared.sh"
+sh "$HERE/shared.sh"
+`)
+	writeFile(t, filepath.Join(lib, "b.sh"), `sh "$HERE/shared.sh"
+`)
+	writeFile(t, filepath.Join(lib, "shared.sh"), "shared\n")
+
+	files, err := Generate(export, lib, testTable())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, rel := range []string{"_lib/arb/a.sh", "_lib/arb/b.sh", "_lib/arb/shared.sh"} {
+		if _, ok := files[rel]; !ok {
+			t.Errorf("closure missing %s (got %v)", rel, files)
+		}
+	}
+	if got := string(files["_lib/arb/shared.sh"]); got != "shared\n" {
+		t.Errorf("_lib/arb/shared.sh = %q, want shared", got)
+	}
+}
+
+func TestGenerateLibClosureDynamicReferenceNamesIncludingFileAndLine(t *testing.T) {
+	export, lib := writeValidGenerateFixture(t)
+	writeFile(t, filepath.Join(lib, "a.sh"), `. "$HERE/b.sh"
+`)
+	writeFile(t, filepath.Join(lib, "b.sh"), "# line 1\n# line 2\n# line 3\n$HERE/$dynamic\n")
+	files, err := Generate(export, lib, validGenerateTable())
+	if err == nil {
+		t.Fatal("Generate succeeded for a dynamic reference in a transitive lib file")
+	}
+	for _, want := range []string{"b.sh:4", "dynamic"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err.Error(), want)
+		}
+	}
+	if len(files) != 0 {
+		t.Fatalf("Generate returned %d files with an error, want nothing", len(files))
+	}
+}
+
+func TestValidateLibRefRejectsMalformedPaths(t *testing.T) {
+	for _, ref := range []string{"", `a\b`, "a\x00b", "/abs", "a//b", "./a", "a/../b", "a/.."} {
+		if err := validateLibRef(ref); err == nil {
+			t.Errorf("validateLibRef(%q) = nil, want error", ref)
+		}
+	}
+	for _, ref := range []string{"a.sh", "nested/a.sh", "a..b"} {
+		if err := validateLibRef(ref); err != nil {
+			t.Errorf("validateLibRef(%q) = %v, want nil", ref, err)
+		}
+	}
+}
+
+func TestGenerateProfilesDefaultsKindAndBackend(t *testing.T) {
+	export := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, filepath.Join(export, "WF", "workflow.json"), `{
+  "name": "WF",
+  "description": "live description",
+  "nodes": [
+    {"id": "plain", "type": "script"},
+    {"id": "no-profile", "type": "script", "config": {"scriptFile": "local.sh"}},
+    {"id": "g", "type": "agent_call", "config": {"model_profile": "LIVE-gpt"}},
+    {"id": "c", "type": "agent_call", "config": {"model_profile": "LIVE-claude"}}
+  ],
+  "edges": []
+}`)
+	tbl := Table{
+		Workflows: []string{"WF"},
+		Roles:     map[string]string{"LIVE-gpt": "gpt-role", "LIVE-claude": "claude-role"},
+		RoleFamilies: map[string]RoleFamily{
+			"gpt-role":    {Family: "gpt", Model: "gpt-6.2-sol"},
+			"claude-role": {Family: "claude", Model: "claude-sonnet-5-6"},
+		},
+		Literals:     map[string][]LiteralEntry{"WF": nil},
+		Routes:       map[string][]RouteEntry{"WF": nil},
+		Descriptions: map[string]DescriptionEntry{"WF": {Live: "live description", Bundled: "bundled description"}},
+		Labels:       map[string][]LabelEntry{"WF": nil},
+	}
+	files, err := Generate(export, lib, tbl)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	profiles := string(files["WF/PROFILES.md"])
+	for _, want := range []string{
+		"| gpt-role | agent | codex | gpt-6.2-sol | g |",
+		"| claude-role | agent | claude-code | claude-sonnet-5-6 | c |",
+	} {
+		if !strings.Contains(profiles, want) {
+			t.Errorf("PROFILES.md missing row %q:\n%s", want, profiles)
 		}
 	}
 }
