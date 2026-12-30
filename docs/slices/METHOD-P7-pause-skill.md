@@ -213,7 +213,7 @@ change, METHOD-A1 and METHOD-A6 are merged and live.
 
 ## Task 1: Test and write the pause skill
 
-- [ ] Add the root test `tests/arb/plugin-skill-pause.bats:the pause skill file loads and names the hold the seven steps and resume before release`
+- [x] Add the root test `tests/arb/plugin-skill-pause.bats:the pause skill file loads and names the hold the seven steps and resume before release`
   in a new file `tests/arb/plugin-skill-pause.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the pause skill file loads and names the hold the seven steps and resume before release" {` runs `[ -f plugin/skills/pause/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/pause/SKILL.md`, and then
@@ -245,9 +245,9 @@ change, METHOD-A1 and METHOD-A6 are merged and live.
   `assert_lacks`, the test fails explicitly on a match for each, as
   `if grep -qF -- updatedAt "$f"; then echo "found updatedAt"; return 1; fi`
   (a bare `! grep` does not fail a Bats test under errexit).
-- [ ] Run `bats tests/arb/plugin-skill-pause.bats` and confirm the root test fails.
+- [x] Run `bats tests/arb/plugin-skill-pause.bats` and confirm the root test fails.
 
-- [ ] Write `plugin/skills/pause/SKILL.md`: when to use it (a session's own
+- [x] Write `plugin/skills/pause/SKILL.md`: when to use it (a session's own
   change that needs a quiet server; an Arbitron promotion is asked of the
   session that owns promotion instead, as is any change that needs a proven
   quiet server); Hold (only when no flag exists, write the flag as JSON with
@@ -295,4 +295,4 @@ change, METHOD-A1 and METHOD-A6 are merged and live.
   resuming them; a failed sweep here is reported as incomplete observations
   and keeps the recorded resume outcomes; journal every run left untouched
   and why).
-- [ ] Run `bats tests/arb/plugin-skill-pause.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-pause.bats` and `go test ./samples/ -count=1`; both pass.
