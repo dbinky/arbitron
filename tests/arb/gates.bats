@@ -4499,3 +4499,12 @@ root_body() {
   gates
   [ "$(gs wiring)" = pass ]
 }
+
+@test "bats repeat counts a missing runner as incomplete" {
+  bats_repeat_setup; all_taps
+  export ARB_GATE_RUNNER="$T/no-such-runner.sh"
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(counts)" = "20 0 0 0 20" ]
+  [ ! -e "$T/bats.n" ]
+}

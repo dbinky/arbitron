@@ -757,3 +757,49 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
     [ "$status" -eq 3 ] || { echo "$f"; return 1; }
   done
 }
+
+# The head definition is the wiring gate's block check, not a title search.
+@test "bats defect kept rejects a suite bats would not run as written" {
+  local variant fixed
+  bats_red
+  fixed="$(fixed_suite)"
+  for variant in control override unclosed; do
+    git -C "$WORK" reset -q --hard "$RED"
+    case "$variant" in
+      # Only the control-byte guard sees a CR on a comment in the body.
+      control) commit_file "$WORK" "$B_SUITE" "$(suite "  # a$(printf '\r')b" "$SUITE_RUN" "$SUITE_OK")" ;;
+      override) commit_file "$WORK" "$B_SUITE" "$fixed
+test_the() { true; }" ;;
+      unclosed) commit_file "$WORK" "$B_SUITE" "$(printf '%s "%s" {\n  true' '@test' "$B_NAME")" ;;
+    esac
+    brep 20 0
+    kept "$(with_red)"
+    verdict_is not_kept root_test_not_defined || { echo "variant: $variant"; return 1; }
+  done
+}
+
+@test "bats defect kept accepts an executable suite" {
+  bats_red
+  commit_file "$WORK" "$B_SUITE" "$(fixed_suite)"
+  git -C "$WORK" update-index --chmod=+x "$B_SUITE"
+  git -C "$WORK" commit -q -m exec
+  git -C "$WORK" checkout -q -f HEAD -- "$B_SUITE"
+  brep 20 0
+  kept "$(with_red)"
+  verdict_is kept ''
+}
+
+# A title full of regex metacharacters must still select exactly its test in
+# real bats.
+@test "bats defect repeat selects a title of regex metacharacters" {
+  B_NAME='a.b [c] (d) {e} f|g h? i+ j* ^k l/m & n'
+  bats_base_commit
+  approve_defect
+  repeat_runner
+  : > "$T/runner.log"; echo 0 > "$T/count"
+  run_lib gates.sh "$(snap)" --init-key init --slice-key slice --repeat
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  [ ! -e "$T/runner.fail" ] || { cat "$T/runner.fail"; return 1; }
+  [ ! -e "$T/other" ]
+  evidence_is 18 2
+}

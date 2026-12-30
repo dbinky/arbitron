@@ -1177,3 +1177,24 @@ race: $v"
     "$(printf '%s\n' "$BATS_BODY" | sed 's|tests/arb/gate.bats|samples/x/gate_test.bats|')"
   rejects "test_defect bats root_test must be in tests/arb/"
 }
+
+@test "bats defect binds an executable suite" {
+  bats_base
+  git -C "$W" update-index --chmod=+x tests/arb/gate.bats
+  git -C "$W" commit -q -m exec; BASE="$(git -C "$W" rev-parse HEAD)"
+  [ "$(git -C "$W" ls-tree "$BASE" tests/arb/gate.bats | cut -c1-6)" = 100755 ]
+  bats_check
+  assert_bound
+}
+
+@test "bats defect records nothing when the base suite cannot be read" {
+  bats_base
+  local real; real="$(command -v git)"
+  local PATH="$T/stubs:$PATH"
+  stub git 'for a in "$@"; do [ "$a" = blob ] && { echo "fatal: simulated" >&2; exit 128; }; done; exec '"$real"' "$@"'
+  bats_check
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot read tests/arb/gate.bats"* ]]
+  [ -z "$(ls "$(PLANREC)" 2>/dev/null)" ]
+}
