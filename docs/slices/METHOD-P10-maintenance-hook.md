@@ -87,7 +87,7 @@ live.
 
 ## Task 1: The hook's contract, red
 
-- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
+- [x] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
   in a new file `tests/arb/plugin-maintenance-hold.bats`. Its `setup` `cd`s to
   the repository root (`$BATS_TEST_DIRNAME/../..`) and sets `HOME` to a fresh
   `mktemp -d` directory with an `.arbitron` folder; a local function
@@ -134,7 +134,7 @@ live.
   `arb --server http://127.0.0.1:9 instance list`,
   `arb instance --table get x` and
   `git commit -m "docs: when to arb instance trigger a run"`.
-- [ ] In the same file, add
+- [x] In the same file, add
   `@test "the maintenance hold hook blocks on a flag that is not JSON and on input it cannot parse" {`
   (with every call passing `plugin/hooks/maintenance-hold.sh` to the helper,
   a flag containing `held` blocks `arb instance resume x`,
@@ -150,7 +150,7 @@ live.
   matcher, as a regular expression, matches both
   `mcp__arbitron__instance_resume` and
   `mcp__plugin_arbitron_arbitron__instance_resume`).
-- [ ] Run `bats tests/arb/plugin-maintenance-hold.bats` and confirm all three
+- [x] Run `bats tests/arb/plugin-maintenance-hold.bats` and confirm all three
   tests fail.
 
 ## Task 2: Write the hook
