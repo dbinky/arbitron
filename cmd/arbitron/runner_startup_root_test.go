@@ -1477,7 +1477,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 	t.Run("startup_and_idle", func(t *testing.T) {
 		f := newStartupFixture(t, 60)
 		setStartupRunnerHeartbeat(t, f)
-		var fetches, providerCalls, invTickers, healthTickers atomic.Int32
+		var fetches, providerCalls, invTickers, healthTickers, catalogTickers atomic.Int32
 		hubTicks := make(chan struct{}, 16)
 		drainTicks := make(chan struct{}, 16)
 		runnerFake := newStartupCountedRunner("claude")
@@ -1500,6 +1500,10 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		}
 		deps.RunnerHealthTicker = func(time.Duration) (<-chan time.Time, func()) {
 			healthTickers.Add(1)
+			return make(chan time.Time), func() {}
+		}
+		deps.NewTicker = func(time.Duration) (<-chan time.Time, func()) {
+			catalogTickers.Add(1)
 			return make(chan time.Time), func() {}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1533,6 +1537,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.Zero(t, runnerFake.total(), "startup launches no harness")
 		assert.Zero(t, fetches.Load())
 		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, catalogTickers.Load(), "standalone MCP registers no catalog ticker before the handshake")
 
 		pipe := startStartupPipe(t, ds)
 		// Idle boundary reads and real background passes must not trigger or
@@ -1594,6 +1599,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.Equal(t, 1, runnerFake.total())
 		assert.Zero(t, fetches.Load())
 		assert.Zero(t, providerCalls.Load())
+		assert.Zero(t, catalogTickers.Load(), "the stdio handshake registers no catalog ticker")
 		// Repeated notifications on the real stdio transport must not start a
 		// second inventory or monitor worker while the first launch is held.
 		pipe.initialized()
@@ -1604,6 +1610,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		case <-time.After(250 * time.Millisecond):
 		}
 		assert.Equal(t, 1, runnerFake.total(), "repeated initialized notifications do not duplicate inventory")
+		assert.Zero(t, catalogTickers.Load(), "repeated initialized notifications register no catalog ticker")
 		runnerFake.Release()
 		awaitStartupRegistration(t, ds, 10*time.Second)
 		require.Eventually(t, func() bool { return invTickers.Load() == 1 }, 2*time.Second, 10*time.Millisecond, "one inventory worker ticker")
@@ -1646,6 +1653,7 @@ func TestRunnerStartupNoNetworkRoot(t *testing.T) {
 		assert.Equal(t, int32(1), invTickers.Load(), "only one inventory worker ticker exists")
 		assert.Equal(t, int32(1), healthTickers.Load(), "only one health worker ticker exists")
 		assert.Zero(t, fetches.Load(), "standalone MCP registers no automatic catalog loop")
+		assert.Zero(t, catalogTickers.Load(), "standalone MCP registers no scheduled catalog ticker")
 	})
 
 	t.Run("early_explicit_requests", func(t *testing.T) {
