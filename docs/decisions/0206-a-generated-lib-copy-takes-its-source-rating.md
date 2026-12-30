@@ -12,3 +12,7 @@ Every slice that changes a file in `scripts/arb/lib/` lists the matching copy in
 ## Consequences
 
 The `risk.sh` change is built first, as its own slice on main. That slice changes `risk.sh` and its copy, so it is rated risk 3 under the old rule and comes to the owner for approval. After it lands, the gate-script slices in flight (bats test-defect mode, the resume merge, the race limit) get plan revisions that add the copy and the `make arb-samples` step.
+
+## Clarification (orchestrator, 2026-12-30)
+
+A paired copy is reported under its source's area as well as its source's rating, so `risk.sh` gains no new area name in its output. The plan critic for the `risk.sh` slice asked for this to be stated; reusing the source's area is the narrower choice, because it adds nothing to the reporting contract.
