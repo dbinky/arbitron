@@ -63,8 +63,9 @@ Writer only. See
    request, say that it waits for the owner.
 5. Add it to the index, `docs/decision-requests/index.html`.
 6. Run the redaction check on the files you changed, with
-   `scripts/ops/redaction-check.sh --files <file>...`, and publish nothing
-   until it passes.
+   `scripts/ops/redaction-check.sh --require-denylist --files <file>...`, and
+   publish nothing until it passes. A missing or unreadable denylist fails the
+   check, so private names are never left unchecked.
 7. Give the owner the link.
 
 ## Close
@@ -97,6 +98,7 @@ describes:
    records, and update the index.
 3. State the outcome as the rule in every document the answer changes and every
    document downstream of it.
-4. Run the redaction check again, and publish nothing until it passes. Then
+4. Run the redaction check again, and publish nothing until it passes:
+   `scripts/ops/redaction-check.sh --require-denylist --files <file>...`. Then
    tell the other sessions, including any waiting on the blocked run
    (`arb instance get <instance-id>`).

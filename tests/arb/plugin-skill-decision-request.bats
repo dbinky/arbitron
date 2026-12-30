@@ -104,12 +104,17 @@ says() {
 
 @test "the decision-request skill's redaction command runs and fails closed on bad input" {
   local script=scripts/ops/redaction-check.sh
-  grep -qF "\`$script --files <file>...\`" "$SKILL_FILE"
+  local command="\`$script --require-denylist --files <file>...\`"
+  says "$(section Publish)" "$command"
+  says "$(section Close)" "$command"
   [ -x "$script" ]
 
-  run "$script" --denylist /dev/null --files "$SKILL_FILE"
+  run "$script" --require-denylist --denylist /dev/null --files "$SKILL_FILE"
   [ "$status" -eq 0 ]
 
-  run "$script" --denylist /dev/null --files "$BATS_TEST_TMPDIR/missing.html"
+  run "$script" --require-denylist --denylist "$BATS_TEST_TMPDIR/no-denylist" --files "$SKILL_FILE"
+  [ "$status" -eq 2 ]
+
+  run "$script" --require-denylist --denylist /dev/null --files "$BATS_TEST_TMPDIR/missing.html"
   [ "$status" -eq 2 ]
 }
