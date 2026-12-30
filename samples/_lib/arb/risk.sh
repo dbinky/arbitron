@@ -108,11 +108,12 @@ if ! printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null && printf '%s' "$IN" | 
       then "scripts/arb/lib/" + ($e | ltrimstr("samples/_lib/arb/"))
       else null end;
     def covers($s; $p):
-      if ($s | endswith("/")) then
+      ($p == $s) or
+      (if ($s | endswith("/")) then
         ($p | startswith($s)) and (($p | length) > ($s | length))
       else
-        ($p == $s) or ($p | startswith($s + "/"))
-      end;
+        ($p | startswith($s + "/"))
+      end);
     (.files // []) as $files
     | ([ .scope[] | ltrimstr("./") ]) as $scope
     | [ $scope[] | . as $e
