@@ -19,11 +19,12 @@ under `samples/_lib/arb/`. The existing drift check in
 risk table gives the generated copy the same R3 shared-lib classification
 as hand-edited shared-library files, even when its source changes with it.
 
-The exception uses the source's tier and the area name `generated-lib-copy`.
-Under the existing table, `scripts/arb/lib/` is R2 tooling. Keep the copy
-path in the report and count it in the new area. Keep all other area rows,
-JSON shapes, input validation, ordering, deduplication, tier aggregation and
-tier dials, including the R2 canary rule for changed sample paths.
+The exception uses the source's area and tier, as settled by record 0206's
+clarification. Under the existing table, `scripts/arb/lib/` is R2 tooling.
+Keep the copy path in the report and count it in the source's area. Keep
+the existing area table, JSON shapes, input validation, ordering,
+deduplication, tier aggregation and tier dials, including the R2 canary
+rule for changed sample paths.
 
 This slice itself is R3 under the trusted target's old rule, with one R3
 area (`shared-lib`), the R3 requirement for two judges from families
@@ -44,8 +45,9 @@ revisions to include their generated copies and regeneration steps.
   the real branch script in the body via
   `run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$input" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/risk.sh"`.
   Assert exit 0 and exactly one stdout JSON object. Require precisely the
-  two sorted path records, with the source `tooling R2` and copy
-  `generated-lib-copy R2`, and both area counts equal to one. Require
+  two sorted path records, with the source `tooling R2` and the copy's
+  area and tier equal to the source's. Require exactly one area record,
+  `{"area":"tooling","tier":"R2","paths":2}`. Require
   overall R2, `r3_areas: 0`, empty `r3_area_names`,
   `dials.owner_approval: false` and empty `dials.owner_approval_areas`.
   Check the other existing R2 dials, including canary true.
@@ -61,31 +63,35 @@ revisions to include their generated copies and regeneration steps.
   Use `risk_paths` with a nested source and copy, a leading `./`, duplicate
   paths and the copy before the source. Assert sorted unique path records
   and the same paired tier, areas, counts and approval fields as the root.
-  Add an invocation with the pair and a changed migration; require R3
-  with only db-schema in the R3 and owner-approval area lists. Add
+  Add an invocation with the pair and a changed migration; require the
+  same paired classification and overall R3 with only db-schema in the
+  R3 and owner-approval area lists. Add
   `an unrelated source does not lower a generated copy rating` with a
   copy and a different source with the same basename in another directory,
   and with a source whose name merely starts with the expected source
   path. Require shared-lib R3 and owner approval in each case. Check a
   mixed change with a genuine pair and an unmatched copy, requiring the
-  paired classification and shared-lib R3 for the unmatched copy.
+  paired classification (two tooling R2 paths) and shared-lib R3 for
+  the unmatched copy, with exactly shared-lib in the R3 and owner-approval
+  area lists, one R3 area and owner approval true.
 - [ ] Add `scope mode pairs a generated copy with its source scope`.
   Exercise `risk_scope` with the exact copy and source entries in both
   orders and with a leading `./` on the source. Require R2, zero R3 areas
   and empty R3 names, the source's per-entry area tooling R2 and the copy's
-  per-entry area generated-lib-copy R2, with exactly those two areas in
-  the aggregate. Repeat with a nested copy and a covering source directory
-  entry, both with and without its trailing slash. Also send scope and
-  files JSON through stdin as slice-check does, including the existing
-  source and copy files in `files`, with the same assertions.
+  per-entry area and tier equal to the source's, with exactly one tooling
+  R2 area in the aggregate. Repeat with a nested copy and a covering
+  source directory entry, both with and without its trailing slash. Also
+  send scope and files JSON through stdin as slice-check does, including
+  the existing source and copy files in `files`, with the same assertions.
 - [ ] Add `scope mode keeps unpaired generated copies at shared lib risk`.
   Require the copy-only scope to retain shared-lib R3 and one R3 area
   named shared-lib, even when `files` lists the matching source outside
   the scope. Repeat with a non-covering sibling source directory, with
   a source directory whose name is only a partial segment match, and
   with an exact source entry for only a different file. Check a scope
-  containing a valid pair and a second unmatched copy and require its
-  shared-lib R3 area to remain. For an exact copy file, a source scope
+  containing a valid pair and a second unmatched copy and require the
+  paired entries to share tooling R2, with shared-lib as the sole R3 area
+  for the unmatched copy. For an exact copy file, a source scope
   consisting only of the mapped filename with a trailing slash reaches
   possible descendants and must leave the copy R3. Check a broad
   `samples/_lib/` scope with
@@ -106,8 +112,8 @@ revisions to include their generated copies and regeneration steps.
   each path with prefix `samples/_lib/arb/` and a nonempty relative
   suffix, replace that prefix with `scripts/arb/lib/` to find the source.
   Only when the exact mapped source path is in that array, use the
-  ordinary classifier's tier for the source and area `generated-lib-copy`
-  for the original copy path. All other paths use the ordinary classifier.
+  ordinary classifier's area and tier for the source with the original
+  copy path. All other paths use the ordinary classifier.
   Keep the existing diff enumeration and normalization, including both
   sides of renames. Keep classification independent of file contents or
   existence; the existing generator and drift gate enforce equality.
@@ -117,9 +123,8 @@ revisions to include their generated copies and regeneration steps.
   source coverage using slice-check's path-segment scope semantics:
   an exact entry or a directory prefix at a slash boundary, including
   entries with or without a trailing slash as in `file_in_scope`. When
-  covered, use the source
-  tier in its ordinary area classification and give the copy entry
-  area `generated-lib-copy`. Apply the exception to the entire per-entry
+  covered, use the source's ordinary area and tier classification for the
+  copy entry. Apply the exception to the entire per-entry
   area computation (literal rows, probes, the entry and listed files),
   so no legacy shared-lib area leaks into that entry from another route.
   Use the original scope expansion for every nonqualifying entry,
