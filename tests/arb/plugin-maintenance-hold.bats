@@ -130,6 +130,121 @@ expect_blocked() {
   [ "$status" -eq 2 ]
 }
 
+@test "the maintenance hold hook takes an MCP hold argument only when it equals the flag's string exactly" {
+  local input
+
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+  for input in \
+    '{"id": "x", "hold": "k1\n"}' \
+    '{"id": "x", "hold": "k\u00001"}' \
+    '{"id": "x", "hold": "k1 "}' \
+    '{"id": "x", "hold": ""}' \
+    '{"id": "x", "hold": null}' \
+    '{"id": "x", "hold": ["k1"]}' \
+    '{"id": "x", "hold": {"hold": "k1"}}'; do
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume "$input"
+    expect_blocked "$input"
+  done
+}
+
+@test "the maintenance hold hook grants no resume on a flag without one usable hold string" {
+  local content
+
+  for content in \
+    '' \
+    '{"hold": ""}' \
+    '{"hold": 1}' \
+    '{"hold": ["1"]}' \
+    '["1"]' \
+    '"1"' \
+    '{"hold": "1"} {"hold": "1"}' \
+    '{"hold": "1"} trailing' \
+    '{"hold": "1"'; do
+    printf '%s' "$content" > "$HOME/.arbitron/maintenance"
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold 1')"
+    expect_blocked "bash, flag $content"
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "1"}'
+    expect_blocked "mcp, flag $content"
+  done
+
+  rm "$HOME/.arbitron/maintenance"
+  mkdir "$HOME/.arbitron/maintenance"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold 1')"
+  expect_blocked "flag is a directory"
+}
+
+@test "the maintenance hold hook blocks a keyed resume whose key is missing or overridden" {
+  local cmd
+
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+  for cmd in \
+    'arb instance resume x --hold' \
+    'arb instance resume x --hold=' \
+    'arb instance resume x --hold ""' \
+    'arb instance resume x --hold k1 --hold k2' \
+    'arb instance resume x -- --hold k1' \
+    'arb instance resume x # --hold k1' \
+    'arb instance resume x > --hold=k1' \
+    'arb instance resume x; echo --hold k1'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$cmd")"
+    expect_blocked "$cmd"
+  done
+}
+
+@test "the maintenance hold hook fails closed on hook input of the wrong shape" {
+  local input
+
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+  for input in \
+    '' \
+    '[]' \
+    '{}' \
+    '{"tool_name": 1, "tool_input": {}}' \
+    '{"tool_name": "Bash"}' \
+    '{"tool_name": "Bash", "tool_input": "arb instance list"}' \
+    '{"tool_name": "Bash", "tool_input": {}}' \
+    '{"tool_name": "Bash", "tool_input": {"command": ["arb"]}}' \
+    '{"tool_name": "Bash", "tool_input": {"command": "ls"}} {}'; do
+    run bash -c 'printf "%s" "$1" | bash plugin/hooks/maintenance-hold.sh' _ "$input"
+    [ "$status" -eq 2 ] || {
+      echo "want exit 2, got $status for $input: $output"
+      return 1
+    }
+  done
+}
+
+@test "the maintenance hold hook blocks run actions when jq fails" {
+  local bin="$BATS_TEST_TMPDIR/bin"
+
+  mkdir "$bin"
+  printf '#!/bin/sh\nexit 127\n' > "$bin/jq"
+  chmod +x "$bin/jq"
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+
+  run env PATH="$bin:$PATH" bash -c \
+    'printf "%s" "$1" | bash plugin/hooks/maintenance-hold.sh' _ \
+    '{"tool_name": "Bash", "tool_input": {"command": "arb instance resume x --hold k1"}}'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *".arbitron/maintenance"* ]]
+}
+
+@test "the maintenance hold hook still finds a run action after broken or long shell text" {
+  local cmd long
+
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+  long="$(printf '%20000s' '' | tr ' ' a)"
+  for cmd in \
+    'echo ) && arb instance retry x' \
+    '(arb instance retry x' \
+    'cat <<EOF
+arb instance retry x' \
+    "echo $long && arb instance retry x" \
+    "echo \"$long\"; arb instance retry x"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$cmd")"
+    expect_blocked "${cmd:0:80}"
+  done
+}
+
 @test "claude loads the maintenance hold hook from the plugin" {
   local h report
   h="$(mktemp -d "$BATS_TEST_TMPDIR/claude.XXXXXX")" || return 1

@@ -14,11 +14,13 @@ block() {
   exit 2
 }
 
-# holds_key <key>: the flag is one JSON object whose "hold" is exactly <key>.
+# holds_key <key as JSON>: the flag is one JSON object whose "hold" is exactly
+# that non-empty string. JSON, because a shell variable drops NULs and trailing
+# newlines.
 holds_key() {
-  [ -n "$1" ] &&
-    jq -es --arg k "$1" 'length == 1 and (.[0] | type == "object" and .hold == $k)' \
-      "$flag" >/dev/null 2>&1
+  jq -es --argjson k "$1" \
+    'length == 1 and ($k | type == "string" and . != "") and (.[0] | type == "object" and .hold == $k)' \
+    "$flag" >/dev/null 2>&1
 }
 
 printf '%s' "$input" | jq -es '
@@ -33,7 +35,7 @@ case "$tool" in
     action="${tool##*__}"
     case "$action" in
       instance_resume)
-        key="$(printf '%s' "$input" | jq -r '.tool_input.hold | strings')"
+        key="$(printf '%s' "$input" | jq -c '.tool_input.hold')"
         holds_key "$key" || block "$action"
         ;;
       instance_trigger | instance_retry | instance_rerun | instance_cancel | schedule_run_now)
@@ -83,7 +85,7 @@ check_command() {
     esac
   done
   case "$group $action" in
-    "instance resume") holds_key "$key" || block "arb instance resume" ;;
+    "instance resume") holds_key "$(jq -cn --arg k "$key" '$k')" || block "arb instance resume" ;;
     "instance trigger" | "instance retry" | "instance rerun" | "instance cancel" | "schedule run-now")
       block "arb $group $action"
       ;;
