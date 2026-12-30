@@ -760,7 +760,7 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
 
 # The head definition is the wiring gate's block check, not a title search.
 @test "bats defect kept rejects a suite bats would not run as written" {
-  local variant fixed
+  local variant fixed p=test
   bats_red
   fixed="$(fixed_suite)"
   for variant in control override unclosed; do
@@ -768,8 +768,9 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
     case "$variant" in
       # Only the control-byte guard sees a CR on a comment in the body.
       control) commit_file "$WORK" "$B_SUITE" "$(suite "  # a$(printf '\r')b" "$SUITE_RUN" "$SUITE_OK")" ;;
+      # Spelled with ${p}: the same guard reads this file, which holds a root.
       override) commit_file "$WORK" "$B_SUITE" "$fixed
-test_the() { true; }" ;;
+${p}_the() { true; }" ;;
       unclosed) commit_file "$WORK" "$B_SUITE" "$(printf '%s "%s" {\n  true' '@test' "$B_NAME")" ;;
     esac
     brep 20 0
