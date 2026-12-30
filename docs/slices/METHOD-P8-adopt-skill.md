@@ -47,7 +47,7 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Test and write the skill and its files
 
 - [ ] Add the root test `tests/arb/plugin-skill-adopt.bats:the adopt skill file loads and names the seven setup steps the template and the redaction check`
   in a new file `tests/arb/plugin-skill-adopt.bats`, which `load`s
@@ -71,8 +71,6 @@ This slice runs only after the 0120 gate change is merged and live.
   succeeds and the copy is executable).
 - [ ] Run `bats tests/arb/plugin-skill-adopt.bats` and confirm all three
   tests fail.
-
-## Task 2: Write the skill and its files
 
 - [ ] Write `plugin/skills/adopt/methodology-template.md`: a title line, a
   sentence saying it defers to the method, then one `##` section per heading
