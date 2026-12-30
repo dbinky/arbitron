@@ -15,6 +15,11 @@
 # Scope mode classifies prefixes, not files: an entry reaches an area when the
 # area's literal path prefix lies under it, when a probe path under it
 # matches, when the entry itself does, or when a listed file under it does.
+# A generated copy under samples/_lib/arb/ (with a nonempty suffix) is paired
+# with its source scripts/arb/lib/<suffix> when that exact source is in the
+# changed path list (paths/diff mode) or is covered by the scope (scope mode);
+# a paired copy takes its source's area and tier. Other copies keep the
+# ordinary shared-lib classification.
 # stdout: {tier, areas, r3_areas, r3_area_names, scope: [{entry, areas}]}.
 #
 # stdout (one JSON object):
@@ -97,17 +102,31 @@ if ! printf '%s' "$IN" | jq -e 'has("paths")' >/dev/null && printf '%s' "$IN" | 
     def lit: ltrimstr("^") | match("^[^.\\[\\](){}*+?|\\\\$^]*").string;
     def classify($p): (first($A[] | select(any(.re[]; . as $r | $p | test($r)))) // {area: "unclassified", tier: "R2"})
                       | {area, tier};
+    def copy_source($e):
+      if ($e | startswith("samples/_lib/arb/"))
+         and (($e | ltrimstr("samples/_lib/arb/")) != "")
+      then "scripts/arb/lib/" + ($e | ltrimstr("samples/_lib/arb/"))
+      else null end;
+    def covers($s; $p):
+      if ($s | endswith("/")) then
+        ($p | startswith($s)) and (($p | length) > ($s | length))
+      else
+        ($p == $s) or ($p | startswith($s + "/"))
+      end;
     (.files // []) as $files
-    | [ .scope[] | ltrimstr("./") as $e
-        | (if ($e | endswith("/")) then $e else $e + "/" end) as $d
+    | ([ .scope[] | ltrimstr("./") ]) as $scope
+    | [ $scope[] | . as $e
+        | copy_source($e) as $src
+        | (if $src != null and any($scope[]; covers(.; $src)) then $src else $e end) as $target
+        | (if ($target | endswith("/")) then $target else $target + "/" end) as $d
         | ([$d + "x", $d + "x/y", $d + "x.go", $d + "x/y.go"]) as $probes
         | { entry: $e,
             areas: ( [ $A[] | select(any(.re[]; . as $r | ($r | lit) as $l
                          | ($l | startswith($d)) or (($d | startswith($l)) and any($probes[]; test($r)))))
                        | {area, tier} ]
                      + [ $probes[] | classify(.) ]
-                     + (if ($e | endswith("/")) then [] else [classify($e)] end)
-                     + [ $files[] | select(. == $e or startswith($d)) | classify(.) ]
+                     + (if ($target | endswith("/")) then [] else [classify($target)] end)
+                     + [ $files[] | select(. == $target or startswith($d)) | classify(.) ]
                      | unique) } ] as $per
     | ([$per[].areas[]] | unique) as $all
     | ($all | map(select(.tier != "bookkeeping"))) as $real
@@ -154,8 +173,17 @@ jq -Rn --argjson A "$AREAS" --argjson approval "$APPROVAL" --arg canary "$CANARY
   def rank: {"bookkeeping": 0, "R1": 1, "R2": 2, "R3": 3}[.];
   def classify($p):
     (first($A[] | select(any(.re[]; . as $r | $p | test($r)))) // {area: "unclassified", tier: "R2"})
-    | {path: $p, area, tier};
-  ([inputs] | unique | map(classify(.))) as $ps
+    | {area, tier};
+  ([inputs] | unique) as $all
+  | ($all | map(
+      . as $p
+      | (if ($p | startswith("samples/_lib/arb/"))
+            and (($p | ltrimstr("samples/_lib/arb/")) != "")
+         then ("scripts/arb/lib/" + ($p | ltrimstr("samples/_lib/arb/"))) as $src
+              | (if ($all | index($src)) != null then $src else $p end)
+         else $p end) as $target
+      | {path: $p} + classify($target)
+    )) as $ps
   | ($ps | map(select(.tier != "bookkeeping"))) as $real
   | (if ($real | length) == 0 then "R1" else ($real | max_by(.tier | rank) | .tier) end) as $tier
   | ($ps | group_by(.area) | map({area: .[0].area, tier: .[0].tier, paths: length})) as $areas
