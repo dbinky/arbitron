@@ -3,135 +3,101 @@
 # skill_front_matter <file> <key>: print the value of <key> from the YAML
 # front matter between the first two --- lines. Fails if the front matter or
 # the key is missing.
+_plugin_skill_front_matter_tool() {
+  local repo bin src
+  repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  local dir="${BATS_TEST_TMPDIR:-${BATS_FILE_TMPDIR:-${TMPDIR:-/tmp}}}"
+  bin="$dir/plugin-skill-front-matter"
+  src="$dir/plugin-skill-front-matter.go"
+  if [ ! -x "$bin" ]; then
+    cat > "$src" <<'GO'
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+func fail(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
+}
+
+func main() {
+	if len(os.Args) != 3 {
+		os.Exit(1)
+	}
+	file, key := os.Args[1], os.Args[2]
+	data, err := os.ReadFile(file)
+	if err != nil {
+		fail("%s: cannot read file for front matter", file)
+	}
+	lines := strings.Split(string(data), "\n")
+	if len(lines) == 0 || strings.TrimSuffix(lines[0], "\r") != "---" {
+		fail("%s: missing YAML front matter", file)
+	}
+	end := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSuffix(lines[i], "\r") == "---" {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		fail("%s: missing or unterminated YAML front matter", file)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &doc); err != nil {
+		fail("%s: malformed YAML front matter", file)
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		fail("%s: malformed YAML front matter", file)
+	}
+	mapping := doc.Content[0]
+	found := false
+	var value *yaml.Node
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Kind != yaml.ScalarNode || mapping.Content[i].Value != key {
+			continue
+		}
+		if found {
+			fail("%s: duplicate front matter key: %s", file, key)
+		}
+		found = true
+		value = mapping.Content[i+1]
+	}
+	if !found {
+		fail("%s: missing front matter key: %s", file, key)
+	}
+	if value.Kind != yaml.ScalarNode {
+		fail("%s: front matter value for %s is not a scalar", file, key)
+	}
+	fmt.Println(value.Value)
+}
+GO
+    if ! (cd "$repo" && go build -o "$bin" "$src") >/dev/null 2>&1; then
+      printf '%s: failed to build YAML front matter parser\n' "$dir" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$bin"
+}
+
+# skill_front_matter <file> <key>: print the value of <key> from the YAML
+# front matter between the first two --- lines. Fails if the front matter or
+# the key is missing.
 skill_front_matter() {
   local file="$1" key="$2"
   if [ ! -r "$file" ]; then
     printf '%s: cannot read file for front matter\n' "$file" >&2
     return 1
   fi
-  awk -v file="$file" -v key="$key" '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    function parse_double(s,   i, n, c, out, closed, rest) {
-      out = ""
-      n = length(s)
-      for (i = 2; i <= n; i++) {
-        c = substr(s, i, 1)
-        if (c == "\\") {
-          i++
-          if (i > n) break
-          c = substr(s, i, 1)
-          if (c == "\"") out = out "\""
-          else if (c == "\\") out = out "\\"
-          else if (c == "n") out = out "\n"
-          else if (c == "t") out = out "\t"
-          else if (c == "r") out = out "\r"
-          else out = out "\\" c
-        } else if (c == "\"") {
-          closed = 1
-          break
-        } else {
-          out = out c
-        }
-      }
-      if (!closed) parse_failed = 1
-      else {
-        rest = substr(s, i + 1)
-        if (rest !~ /^[ \t]*(#.*)?$/) parse_failed = 1
-      }
-      return out
-    }
-    function parse_single(s,   i, n, c, out, closed, rest) {
-      out = ""
-      n = length(s)
-      for (i = 2; i <= n; i++) {
-        c = substr(s, i, 1)
-        if (c == "\047") {
-          if (i < n && substr(s, i + 1, 1) == "\047") {
-            out = out "\047"
-            i++
-          } else {
-            closed = 1
-            break
-          }
-        } else {
-          out = out c
-        }
-      }
-      if (!closed) parse_failed = 1
-      else {
-        rest = substr(s, i + 1)
-        if (rest !~ /^[ \t]*(#.*)?$/) parse_failed = 1
-      }
-      return out
-    }
-    NR == 1 {
-      if ($0 != "---") { bad = 1; exit }
-      fm = 1
-      next
-    }
-    fm && $0 == "---" { closed = 1; exit }
-    fm { n++; lines[n] = $0 }
-    END {
-      if (bad) { print file ": missing YAML front matter" > "/dev/stderr"; exit 1 }
-      if (!closed) { print file ": missing or unterminated YAML front matter" > "/dev/stderr"; exit 1 }
-      for (i = 1; i <= n; i++) {
-        line = lines[i]
-        if (index(line, key ":") != 1) continue
-        value = trim(substr(line, length(key) + 2))
-        if (value ~ /^[|>]/) {
-          style = substr(value, 1, 1)
-          indent = -1
-          out = ""
-          first = 1
-          j = i + 1
-          while (j <= n) {
-            l = lines[j]
-            if (l ~ /^[ \t]*$/) {
-              l = ""
-            } else if (l !~ /^[ \t]/) {
-              break
-            }
-            if (l != "" && indent < 0) {
-              match(l, /^[ \t]*/)
-              indent = RLENGTH
-            }
-            if (l != "" && indent > 0) l = substr(l, indent + 1)
-            if (!first) out = out (style == "|" ? "\n" : " ")
-            out = out l
-            first = 0
-            j++
-          }
-          print out
-          exit 0
-        }
-        if (substr(value, 1, 1) == "\"") {
-          parse_failed = 0
-          out = parse_double(value)
-          if (parse_failed) { print file ": malformed front matter value for " key > "/dev/stderr"; exit 1 }
-          print out
-          exit 0
-        }
-        if (substr(value, 1, 1) == "\047") {
-          parse_failed = 0
-          out = parse_single(value)
-          if (parse_failed) { print file ": malformed front matter value for " key > "/dev/stderr"; exit 1 }
-          print out
-          exit 0
-        }
-        sub(/[ \t]+#.*$/, "", value)
-        j = i + 1
-        while (j <= n && lines[j] ~ /^[ \t]+[^ \t]/) {
-          cont = trim(lines[j])
-          if (cont != "") value = value " " cont
-          j++
-        }
-        print value
-        exit 0
-      }
-      print file ": missing front matter key: " key > "/dev/stderr"
-      exit 1
-    }
-  ' "$file"
+  local bin
+  bin="$(_plugin_skill_front_matter_tool)" || return 1
+  "$bin" "$file" "$key"
 }
 
 # assert_sections_in_order <file> <heading>...: each "## <heading>" line is

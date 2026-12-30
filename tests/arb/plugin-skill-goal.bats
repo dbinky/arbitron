@@ -123,6 +123,44 @@ SKILL
   [ "$(skill_front_matter "$dir/block.md" folded)" = "joined together" ]
 }
 
+@test "the plugin skill helper parses multiline quoted values, quoted keys and YAML comments" {
+  local dir="$BATS_TEST_TMPDIR/front-matter-valid"
+  mkdir -p "$dir"
+
+  cat > "$dir/multiline-quoted.md" <<'SKILL'
+---
+name: goal
+description: "Write goal statements
+  for any objective"
+single: 'Write goal statements
+  for any objective'
+---
+SKILL
+  [ "$(skill_front_matter "$dir/multiline-quoted.md" description)" = "Write goal statements for any objective" ]
+  [ "$(skill_front_matter "$dir/multiline-quoted.md" single)" = "Write goal statements for any objective" ]
+
+  cat > "$dir/quoted-keys.md" <<'SKILL'
+---
+"name": goal
+'description': "Write goal statements for any objective"
+---
+SKILL
+  [ "$(skill_front_matter "$dir/quoted-keys.md" name)" = "goal" ]
+  [ "$(skill_front_matter "$dir/quoted-keys.md" description)" = "Write goal statements for any objective" ]
+
+  cat > "$dir/indented-comments.md" <<'SKILL'
+---
+name: goal
+description: Write goal statements for any objective
+  # this comment must not become part of the value
+notes: first line
+  # another comment
+---
+SKILL
+  [ "$(skill_front_matter "$dir/indented-comments.md" description)" = "Write goal statements for any objective" ]
+  [ "$(skill_front_matter "$dir/indented-comments.md" notes)" = "first line" ]
+}
+
 @test "the plugin skill helper rejects missing, out-of-order sections and literals" {
   local dir="$BATS_TEST_TMPDIR/sections"
   mkdir -p "$dir"

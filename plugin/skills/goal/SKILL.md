@@ -30,13 +30,18 @@ than choosing for the owner.
    two sentences and keep it stable once agreed.
 2. **Constraints.** What record answers product questions, which gates judge
    the work, and what must never be touched? Point at the project's product
-   record and methodology doc; the shared method's own pieces are in
-   [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
-3. **Done when.** What conditions will the owner use to accept the work, and
+   record and methodology doc.
+3. **Extension points.** Where does the project's methodology doc record the
+   risk-tier path map and review depth, the test gate and baseline, the tamper
+   rules for its own contracts, the root-test convention and entry points, and
+   the profiles and model families? Record each location; if a location is
+   missing, record it as an open question or a stop condition rather than
+   choosing for the owner.
+4. **Done when.** What conditions will the owner use to accept the work, and
    what evidence proves each one? Make them checkable rather than aspirational.
-4. **Stop conditions.** What must come back to the owner instead of being
+5. **Stop conditions.** What must come back to the owner instead of being
    decided by a doer or the orchestrator?
-5. **Merge and prod rules.** Record the owner's rule for merging reviewed work:
+6. **Merge and prod rules.** Record the owner's rule for merging reviewed work:
    the orchestrator merges only once gates pass, cross-family judges approve
    and CI is green, and no agent approves its own work (see
    [roles.md](https://github.com/dbinky/arbitron/blob/main/docs/method/roles.md)).
@@ -96,16 +101,21 @@ link them instead of restating them at length.
 
 ## Extension points
 
-- Risk-tier path map and review depth: see
-  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
-- Test gate and baseline: see
-  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
-- Tamper rules for the project's own contracts: see
-  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
-- Root-test convention and entry points: see
-  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
-- Profiles and model families: see
-  [extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+What each piece is, and why the project supplies it, is explained once in
+[extensions.md](https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md).
+Fill in the project's own value or location for each piece, never another
+project's.
+
+- Risk-tier path map and review depth: <path or section in the project's
+  methodology doc>.
+- Test gate and baseline: <command or path, and where the baseline is
+  recorded>.
+- Tamper rules for the project's own contracts: <path or section in the
+  project's methodology doc>.
+- Root-test convention and entry points: <path or section in the project's
+  methodology doc>.
+- Profiles and model families: <path or section in the project's methodology
+  doc>.
 - Product record: <the charter, spec, designs, idea docs and answered
   decisions the orchestrator answers from>.
 ```
