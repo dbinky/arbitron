@@ -6,6 +6,20 @@ setup() {
   cd "$BATS_TEST_DIRNAME/../.." || return 1
 }
 
+# The exact handoff line, then (blank lines aside) a closed fenced block
+# holding the goal template, which names the whole charter.
+# Kept outside the @test block: the wiring gate refuses a bare closing brace in it.
+assert_handoff() {
+  awk '
+    $0 == "Type this as your goal statement:" { state = 1; named = 0; next }
+    state == 1 && /^[ \t]*$/ { next }
+    state == 1 { if ($0 ~ /^```/) { state = 2 } else { state = 0 }; next }
+    state == 2 && /^```[ \t]*$/ { if (named) found = 1; state = 0; next }
+    state == 2 && /whole charter/ { named = 1 }
+    END { exit(found ? 0 : 1) }
+  ' "$1"
+}
+
 @test "the charter skill file loads and names the four document kinds the precedence and the goal handoff" {
   [ -f plugin/skills/charter/SKILL.md ]
 
@@ -24,16 +38,7 @@ setup() {
   done
   assert_links "$f" docs/method/extensions.md
 
-  # The exact handoff line, then (blank lines aside) a closed fenced block
-  # holding the goal template, which names the whole charter.
-  awk '
-    $0 == "Type this as your goal statement:" { state = 1; named = 0; next }
-    state == 1 && /^[ \t]*$/ { next }
-    state == 1 { if ($0 ~ /^```/) { state = 2 } else { state = 0 }; next }
-    state == 2 && /^```[ \t]*$/ { if (named) found = 1; state = 0; next }
-    state == 2 && /whole charter/ { named = 1 }
-    END { exit(found ? 0 : 1) }
-  ' "$f"
+  assert_handoff "$f" || return 1
 
   assert_no_mcp_tool "$f"
 }
