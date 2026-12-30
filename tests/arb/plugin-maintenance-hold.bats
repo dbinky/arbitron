@@ -289,3 +289,44 @@ arb instance retry x' \
         | all(("mcp__arbitron__instance_resume", "mcp__plugin_arbitron_arbitron__instance_resume");
               test("^(?:" + $m + ")$")))'
 }
+
+# bash_is <exit code> <command>...: each command gets that code from the hook.
+bash_is() {
+  local want="$1" c
+  shift
+  for c in "$@"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(jq -cn --arg c "$c" '{command: $c}')"
+    [ "$HOOK_STATUS" -eq "$want" ] || { echo "want $want, got $HOOK_STATUS: $c"; return 1; }
+  done
+}
+
+@test "the maintenance hold hook follows expansions, redirections and heredocs" {
+  echo '{"hold": "k1"}' >"$HOME/.arbitron/maintenance"
+  bash_is 2 \
+    'LABEL=${LABEL:-two words} arb instance trigger demo' \
+    'LABEL=${A:-${B:-two words}} arb instance trigger demo' \
+    "bash -c 'LABEL=\$(echo \$(echo bar)) arb instance trigger demo'" \
+    "bash -c 'LABEL=\${LABEL:-two words} arb instance trigger demo'" \
+    'echo ${X:-$(arb instance trigger demo)}' \
+    'arb instance {fd}>&2 trigger demo' \
+    "bash -c 'arb>&2 instance trigger demo'" \
+    "bash -c '2>&1 arb instance trigger demo'" \
+    'unset OPT; arb instance resume x ${OPT:+ --hold k1 }' \
+    'arb instance resume x --hold k1 $EXTRA' \
+    'arb instance resume x --hold k1 "$EXTRA"' \
+    'arb instance resume x --hold k1 $(echo --hold=k2)' \
+    'arb instance resume x --hold k1 `echo --hold=k2`' \
+    'arb instance resume x --hold k1 {--hold,k2}' \
+    'arb instance resume x --hold k1 --hol?=k2' \
+    $'cat <<EOF\n$\\\n(arb instance trigger demo)\nEOF' \
+    $'echo "$\\\n(arb instance trigger demo)"' \
+    $'cat <<EOF\nEO\\\nF\narb instance trigger demo'
+  bash_is 0 \
+    'LABEL=$(date) arb instance resume x --hold k1' \
+    'arb instance resume x --hold k1 {fd}>&2' \
+    'echo ${X:-two words}; arb instance list' \
+    $'cat <<\'END OF\'\narb instance trigger demo\nEND OF' \
+    $'cat <<"END OF"\n$(arb instance trigger demo)\nEND OF' \
+    $'cat <<END\\ OF\narb instance trigger demo\nEND OF' \
+    $'cat <<EOF\n\\\\\n$x\nEOF'
+}
