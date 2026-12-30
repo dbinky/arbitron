@@ -40,12 +40,32 @@ If a book is missing, say so in the report instead of guessing what it held.
    [decision-requests.md](https://github.com/dbinky/arbitron/blob/main/docs/method/decision-requests.md).
 5. Open pull requests, with
    `gh pr list --limit 200 --json number,title,url,statusCheckRollup`.
-6. Runs, with `arb instance list`, then `arb instance get <instance-id>` for
-   each run that is in flight, failed or named in the books.
+6. Runs, with
+   `arb instance list --include-dismissed --limit 500 --offset 0`, then
+   `arb instance get <instance-id>` for each of this project's runs that is in
+   flight, failed or named in the books.
 
-Both lists have limits: `gh pr list` stops at its `--limit`, and
-`arb instance list` returns a single page of at most 500 runs. When a list
-comes back full, say that the list may be cut off.
+Both lists have limits. `gh pr list` stops at its `--limit`: when it comes
+back full, say that the list may be cut off.
+
+`arb instance list` returns one page of at most 500 runs, and dismissed runs
+are removed after the page is cut, so without `--include-dismissed` a cut-off
+page can look short. Keep paging until a page holds fewer than 500 runs,
+raising `--offset` by 500 each time. If you stop earlier or a page fails,
+say that run coverage is incomplete. Leave a run marked dismissed out of the report
+unless the books name it.
+
+## Which runs are this project's
+
+A server can run work for several projects (see
+[shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md)),
+and the list is not filtered by project. Find the project's ownership
+convention, such as a workflow prefix or launch token, in its methodology doc.
+A launch token is a run input, so read the run with
+`arb instance get <instance-id>` to check it.
+Report and recommend actions only for this project's runs.
+If no convention is named, say that run ownership is unconfirmed, treat only runs named in the books as this project's, and
+recommend no action on any other run.
 
 Any memory you keep about the project is a hint to check, not a source: the
 written record wins. Where the books disagree with the pull requests or the
@@ -70,7 +90,7 @@ and when its default takes effect, if it has one.>
 
 ## In flight
 
-<Each run, with its id, workflow, state and start time, and each open pull
+<Each of this project's runs, with its id, workflow, state and start time, and each open pull
 request, with its link and check status.>
 
 ## Blocked

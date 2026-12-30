@@ -62,3 +62,18 @@ setup() {
   grep -qE 'gh pr list [^`]*--limit [0-9]+' "$f"
   assert_has "$f" "say that the list may be cut off"
 }
+
+@test "the catch-me-up skill scopes runs to the project by its ownership convention" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  assert_links "$f" https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md
+  assert_has "$f" "workflow prefix or launch token"
+  assert_has "$f" "Report and recommend actions only for this project's runs"
+  assert_has "$f" "If no convention is named, say that run ownership is unconfirmed"
+}
+
+@test "the catch-me-up skill detects a truncated instance listing despite dismissed runs" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  grep -qE 'arb instance list --include-dismissed --limit 500 --offset' "$f"
+  assert_has "$f" "Keep paging until a page holds fewer than 500 runs"
+  assert_has "$f" "say that run coverage is incomplete"
+}
