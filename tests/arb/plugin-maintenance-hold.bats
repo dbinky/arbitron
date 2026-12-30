@@ -245,6 +245,35 @@ arb instance retry x' \
   done
 }
 
+@test "the maintenance hold hook sees through quoted assignments, process substitutions and escaped backslashes" {
+  local cmd
+
+  printf '%s' '{"hold": "k1"}' > "$HOME/.arbitron/maintenance"
+  for cmd in \
+    "bash -c 'LABEL=\"two words\" arb instance trigger demo'" \
+    "bash -c \"LABEL='two words' arb instance trigger demo\"" \
+    'bash -c "LABEL=\"two words\" arb instance trigger demo"' \
+    "bash -c 'LABEL=two\\ words arb instance trigger demo'" \
+    "bash -c 'LABEL=\$(echo two words) arb instance trigger demo'" \
+    'arb instance > >(cat) trigger demo' \
+    'arb instance < <(cat) trigger demo' \
+    'arb instance &> out trigger demo' \
+    'arb instance resume x --hold k1 > >(cat) --hold k2' \
+    'cat >(arb instance retry x)' \
+    $'cat <<EOF\n\\\\$(arb instance retry x)\nEOF'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$cmd")"
+    expect_blocked "$cmd"
+  done
+  for cmd in \
+    'arb instance resume x --hold k1 > >(cat)' \
+    'arb instance resume x > >(cat) --hold k1' \
+    $'cat <<EOF\n\\$(arb instance retry x)\nEOF' \
+    $'cat <<EOF\n\\\\\\$(arb instance retry x)\nEOF'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$cmd")"
+    expect_status 0 "$cmd"
+  done
+}
+
 @test "claude loads the maintenance hold hook from the plugin" {
   local h report
   h="$(mktemp -d "$BATS_TEST_TMPDIR/claude.XXXXXX")" || return 1

@@ -93,7 +93,9 @@ check_command() {
 }
 
 # A quoted string is read as a command only when it starts with an invocation.
-starts_with_arb='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*arb([[:space:]]|$)'
+# An assignment's value may hold spaces when quoted, escaped or substituted.
+value='([^[:space:]"'\''\\$]|\\.|"([^"\\]|\\.)*"|'\''[^'\'']*'\''|\$\([^()]*\)|\$)*'
+starts_with_arb='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*\+?='"$value"'[[:space:]]+)*arb([[:space:]]|$)'
 
 scan_quoted() {
   [[ "$1" =~ $starts_with_arb ]] || return 0
@@ -168,7 +170,9 @@ scan_substitutions() {
     local before="${S:P}"
     before="${before%%'$('*}"
     P=$((P + ${#before} + 2))
-    [[ "$before" == *"\\" ]] || parse ")"
+    # An even run of backslashes escapes itself, not the substitution.
+    local slashes="${before##*[!\\]}"
+    ((${#slashes} % 2)) || parse ")"
   done
 }
 
@@ -218,7 +222,8 @@ parse() {
         end_command
         ((${#PENDING[@]} == 0)) || heredoc_bodies
         ;;
-      ';' | '&' | '|') end_command ;;
+      ';' | '|') end_command ;;
+      '&') [ "${S:P:1}" = ">" ] || end_command ;; # &> is a redirection
       '(')
         end_command
         parse ")"
@@ -228,6 +233,13 @@ parse() {
         [ "$closer" != ")" ] || return 0
         ;;
       '<' | '>')
+        # A process substitution is part of a word, like $(...).
+        if [ "${S:P:1}" = "(" ]; then
+          P=$((P + 1))
+          parse ")"
+          word+='$()' have=1
+          continue
+        fi
         # A redirection and its target are not words of the command.
         [[ "$word" =~ ^[0-9]+$ ]] && word="" have=0
         end_word
