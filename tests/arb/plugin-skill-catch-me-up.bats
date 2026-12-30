@@ -26,3 +26,39 @@ setup() {
   assert_has "$f" "writes nothing to the ledger"
   assert_no_mcp_tool "$f"
 }
+
+@test "the catch-me-up skill reports a missing book or unreadable source instead of guessing" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  assert_has "$f" "If a book is missing, say so in the report instead of guessing"
+  assert_has "$f" "If a source could not be read, say so"
+  assert_has "$f" 'write "Nothing"'
+}
+
+@test "the catch-me-up skill falls back to the default ledger only when the methodology doc names none" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  assert_has "$f" "Only when the methodology doc names no location"
+  assert_links "$f" \
+    https://github.com/dbinky/arbitron/blob/main/docs/method/extensions.md \
+    https://github.com/dbinky/arbitron/blob/main/docs/method/ledger.md \
+    https://github.com/dbinky/arbitron/blob/main/docs/method/decision-requests.md
+}
+
+@test "the catch-me-up skill reports disagreeing sources and does not trust memory over the record" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  assert_has "$f" "written record wins"
+  assert_has "$f" "report both and say which is newer"
+}
+
+@test "the catch-me-up skill asks for pull request links and check status" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  # Plain gh pr list prints neither a link nor the check status the report needs.
+  grep -qE 'gh pr list [^`]*--json [a-zA-Z,]*url' "$f"
+  grep -qE 'gh pr list [^`]*--json [a-zA-Z,]*statusCheckRollup' "$f"
+}
+
+@test "the catch-me-up skill does not silently drop entries past a list limit" {
+  local f=plugin/skills/catch-me-up/SKILL.md
+  # gh pr list stops at 30 by default; arb instance list returns one page.
+  grep -qE 'gh pr list [^`]*--limit [0-9]+' "$f"
+  assert_has "$f" "say that the list may be cut off"
+}

@@ -38,9 +38,14 @@ If a book is missing, say so in the report instead of guessing what it held.
 3. The newest journal entries.
 4. Open decision requests, in the format described in
    [decision-requests.md](https://github.com/dbinky/arbitron/blob/main/docs/method/decision-requests.md).
-5. Open pull requests, with `gh pr list`.
+5. Open pull requests, with
+   `gh pr list --limit 200 --json number,title,url,statusCheckRollup`.
 6. Runs, with `arb instance list`, then `arb instance get <instance-id>` for
    each run that is in flight, failed or named in the books.
+
+Both lists have limits: `gh pr list` stops at its `--limit`, and
+`arb instance list` returns a single page of at most 500 runs. When a list
+comes back full, say that the list may be cut off.
 
 Any memory you keep about the project is a hint to check, not a source: the
 written record wins. Where the books disagree with the pull requests or the
