@@ -19,26 +19,24 @@ Use this skill when the user wants to:
 ## How to reach Arbitron
 
 Use the `arb` command-line client by default; `arb commands --json` lists every
-command. If only the Arbitron MCP server is connected, use the MCP tool in the
-same row; it returns the same JSON.
+command. If `arb` is not on PATH, install it with Arbitron's installer.
 
-| Task                                   | `arb` command                                              | MCP tool               |
-| -------------------------------------- | ---------------------------------------------------------- | ---------------------- |
-| List all workflows                     | `arb workflow list`                                        | `workflow_list`        |
-| Get a workflow definition              | `arb workflow get <name>`                                  | `workflow_get`         |
-| Create a workflow from a manifest      | `arb workflow create --file <manifest.json>`               | `workflow_create`      |
-| Update a workflow manifest             | `arb workflow update <name> --file <manifest.json>`        | `workflow_update`      |
-| Delete a workflow                      | `arb workflow delete <name>`                               | `workflow_delete`      |
-| Validate a workflow                    | `arb workflow validate <name>`                             | `workflow_validate`    |
-| List files in a workflow folder        | `arb workflow files list <name>`                           | `workflow_list_files`  |
-| Read a file from a workflow folder     | `arb workflow files read <name> <path>`                    | `workflow_read_file`   |
-| Write or overwrite a file              | `arb workflow files write <name> <path> --file <local>`    | `workflow_write_file`  |
-| Delete a file from a workflow folder   | `arb workflow files delete <name> <path>`                  | `workflow_delete_file` |
+| Task                                   | `arb` command                                              |
+| -------------------------------------- | ---------------------------------------------------------- |
+| List all workflows                     | `arb workflow list`                                        |
+| Get a workflow definition              | `arb workflow get <name>`                                  |
+| Create a workflow from a manifest      | `arb workflow create --file <manifest.json>`               |
+| Update a workflow manifest             | `arb workflow update <name> --file <manifest.json>`        |
+| Delete a workflow                      | `arb workflow delete <name>`                               |
+| Validate a workflow                    | `arb workflow validate <name>`                             |
+| List files in a workflow folder        | `arb workflow files list <name>`                           |
+| Read a file from a workflow folder     | `arb workflow files read <name> <path>`                    |
+| Write or overwrite a file              | `arb workflow files write <name> <path> --file <local>`    |
+| Delete a file from a workflow folder   | `arb workflow files delete <name> <path>`                  |
 
 `--file -` reads the document or file content from standard input. The same
 file commands work on the shared library with the name `@lib` (add
-`--scope private` or `--scope shared`). The MCP `workflow_read_file` result is a
-JSON object; the file text is its `content` field.
+`--scope private` or `--scope shared`).
 
 ## Node types
 
