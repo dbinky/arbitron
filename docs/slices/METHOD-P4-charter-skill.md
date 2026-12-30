@@ -46,7 +46,7 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Write and verify the charter skill
 
 - [ ] Add the root test `tests/arb/plugin-skill-charter.bats:the charter skill file loads and names the four document kinds the precedence and the goal handoff`
   in a new file `tests/arb/plugin-skill-charter.bats`, which `load`s `plugin_skill` and `cd`s to the
@@ -63,9 +63,6 @@ This slice runs only after the 0120 gate change is merged and live.
   file, by a fenced block (the goal template) that names the whole charter;
   and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-skill-charter.bats` and confirm the root test fails.
-
-## Task 2: Write the skill
-
 - [ ] Write `plugin/skills/charter/SKILL.md`: when to use it (the three
   conditions of §4.2) and when `ideate` fits instead; the interview order
   (charter first, then increments, then phases, then the methodology doc);

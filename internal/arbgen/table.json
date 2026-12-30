@@ -1,0 +1,223 @@
+{
+  "workflows": [
+    "ARB-baseline",
+    "ARB-docfix",
+    "ARB-fix",
+    "ARB-gate-smoke"
+  ],
+  "roles": {
+    "ARB-LR-doer": "coder",
+    "ARB-LR-doer-glm": "coder",
+    "ARB-rescue-sonnet": "rescue",
+    "ARB-design-opus": "planner",
+    "ARB-judge-gpt": "judge",
+    "ARB-judge-sonnet": "judge",
+    "ARB-judge-deepseek": "judge",
+    "ARB-judge-opus": "judge"
+  },
+  "role_families": {
+    "coder": {
+      "family": "claude",
+      "model": "claude-sonnet-5-6",
+      "kind": "agent",
+      "backend": "claude-code"
+    },
+    "rescue": {
+      "family": "claude",
+      "model": "claude-opus-5-6",
+      "kind": "agent",
+      "backend": "claude-code"
+    },
+    "reviewer": {
+      "family": "claude",
+      "model": "claude-sonnet-5-6",
+      "kind": "agent",
+      "backend": "claude-code"
+    },
+    "planner": {
+      "family": "claude",
+      "model": "claude-opus-5-6",
+      "kind": "agent",
+      "backend": "claude-code"
+    },
+    "judge": {
+      "family": "gpt",
+      "model": "gpt-6.2-sol",
+      "kind": "agent",
+      "backend": "codex"
+    }
+  },
+  "literals": {
+    "ARB-baseline": [],
+    "ARB-docfix": [
+      {
+        "node": "setup",
+        "pointer": "/config/operations/2/value",
+        "live": "deepseek",
+        "action": "map",
+        "role": "coder"
+      }
+    ],
+    "ARB-fix": [
+      {
+        "node": "setup",
+        "pointer": "/config/operations/0/value",
+        "live": "deepseek",
+        "action": "map",
+        "role": "coder"
+      },
+      {
+        "node": "pre-repro",
+        "pointer": "/config/operations/1/value",
+        "live": "deepseek",
+        "action": "map",
+        "role": "coder"
+      },
+      {
+        "node": "pre-repro-rescue",
+        "pointer": "/config/operations/1/value",
+        "live": "claude",
+        "action": "map",
+        "role": "rescue"
+      },
+      {
+        "node": "pre-fix",
+        "pointer": "/config/operations/1/value",
+        "live": "deepseek",
+        "action": "map",
+        "role": "coder"
+      },
+      {
+        "node": "pre-fix-rescue",
+        "pointer": "/config/operations/1/value",
+        "live": "claude",
+        "action": "map",
+        "role": "rescue"
+      },
+      {
+        "node": "record-judge",
+        "pointer": "/config/args/8",
+        "live": "gpt",
+        "action": "keep",
+        "reason": "The bundled judge role is GPT; the tamper judge records that family."
+      }
+    ],
+    "ARB-gate-smoke": []
+  },
+  "routes": {
+    "ARB-baseline": [],
+    "ARB-docfix": [],
+    "ARB-fix": [
+      {
+        "node": "pick-judge2",
+        "field": "defaultOutput",
+        "live": "sonnet",
+        "bundled": "none",
+        "decision": "0102"
+      },
+      {
+        "node": "elig-rescue",
+        "field": "output",
+        "condition": 0,
+        "live": "block",
+        "bundled": "ok",
+        "decision": "0110"
+      }
+    ],
+    "ARB-gate-smoke": []
+  },
+  "descriptions": {
+    "ARB-baseline": {
+      "live": "Record the full Go test baseline of a target branch tip on the Linux host (ARB design §6, §13 step 5). init clones and cuts arb/<slug> from the target; gates.sh --record-baseline runs the full suite in the gate container on a snapshot of the base and writes it under the trusted root. An existing baseline is never overwritten: to re-record, the owner moves it aside first.",
+      "bundled": "Record the full Go test baseline of a target branch tip on the Linux host (ARB design §6, §13 step 5). init clones and cuts arb/<slug> from the target; gates.sh --record-baseline runs the full suite in the gate container on a snapshot of the base and writes it under the trusted root. An existing baseline is never overwritten: to re-record, the owner moves it aside first."
+    },
+    "ARB-docfix": {
+      "live": "Docs only (ARB design §9): edit (DeepSeek doer) -> docs-check.sh (scope: docs/ and top-level *.md; links; format) -> judge (GPT, another family; for a decision closure it checks no downstream document still contradicts the decision) -> PR via finalize-pr.sh --docs, which pushes only on a passing docs-check record. A GAP:/DECISION: line from the doer halts; doer passes (6) and judge rounds (3) are capped; the judge reviews the exact checked commit, and the docs check runs again on it before the push.",
+      "bundled": "Docs only (ARB design §9): edit (coder doer) -> docs-check.sh (scope: docs/ and top-level *.md; links; format) -> judge (the judge role, another family; for a decision closure it checks no downstream document still contradicts the decision) -> PR via finalize-pr.sh --docs, which pushes only on a passing docs-check record. A GAP:/DECISION: line from the doer halts; doer passes (6) and judge rounds (3) are capped; the judge reviews the exact checked commit, and the docs check runs again on it before the push."
+    },
+    "ARB-fix": {
+      "live": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -> fix (DeepSeek doer; rescue Sonnet after two strikes) -> tamper and all gates, test files frozen (repro-check kept) -> cross-family review (GPT; on R3 a second judge too, both before routing: Sonnet medium, since DeepSeek never judges DeepSeek; a Claude rescue or a resumed branch leaves no eligible second family, so R3 stops as blocked_no_panel) -> PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget.",
+      "bundled": "Bug or regression (ARB design §9): reproducing test first, which must fail on the branch (repro-check red) -> fix (coder doer; rescue doer after two strikes) -> tamper and all gates, test files frozen (repro-check kept) -> cross-family review (judge; an R3 pass has one eligible judge family, so it gets that family's review, then stops with a decision request when the review is within the fix budget, or promotes to ARB-slice when it is over: decisions 0109, 0110, 0141) -> PR. A GAP:/DECISION: line from a doer halts; doer passes are capped. Promotes itself to ARB-slice when a review returns more must-fix items than fix_budget."
+    },
+    "ARB-gate-smoke": {
+      "live": "Run gates.sh (check mode, --only build,go-tests by default) on a fresh arb/<slug> cut from the target and report the summary: proves the gate container, the baseline lookup, the test semaphore and the evidence summary (ARB design §6, §13 step 5). The semaphore limit is 2 (sized 2026-12-02 from 1/2/4 concurrent runs; see the decision record).",
+      "bundled": "Run gates.sh (check mode, --only build,go-tests by default) on a fresh arb/<slug> cut from the target and report the summary: proves the gate container, the baseline lookup, the test semaphore and the evidence summary (ARB design §6, §13 step 5). The semaphore limit is 2 (sized 2026-12-02 from 1/2/4 concurrent runs; see the decision record)."
+    }
+  },
+  "profile_notes": {
+    "ARB-fix": "On a two-family install an R3 pass is reviewed by GPT; a review within the fix budget then stops for a decision request, and a review over it promotes the fix to ARB-slice (decision 0141)."
+  },
+  "unreachable_nodes": {
+    "ARB-fix": [
+      "review2-sonnet"
+    ]
+  },
+  "labels": {
+    "ARB-baseline": [],
+    "ARB-docfix": [
+      {
+        "node": "edit",
+        "field": "label",
+        "live": "Edit the docs (DeepSeek doer)",
+        "bundled": "Edit the docs (coder)"
+      }
+    ],
+    "ARB-fix": [
+      {
+        "node": "pre-repro",
+        "field": "label",
+        "live": "Count the pass; doer family deepseek",
+        "bundled": "Count the pass; doer family claude (coder)"
+      },
+      {
+        "node": "pre-fix",
+        "field": "label",
+        "live": "Count the pass; doer family deepseek",
+        "bundled": "Count the pass; doer family claude (coder)"
+      },
+      {
+        "node": "review2-sonnet",
+        "field": "label",
+        "live": "Second judge (Sonnet medium: the doer was DeepSeek)",
+        "bundled": "Second judge (not reached in the bundle: see pick-judge2)"
+      },
+      {
+        "node": "j2-sonnet",
+        "field": "label",
+        "live": "Judge 2 is Sonnet",
+        "bundled": "Judge 2 (not reached in the bundle)"
+      },
+      {
+        "node": "pick-judge2",
+        "field": "description",
+        "live": "DeepSeek never judges DeepSeek, so Sonnet medium stands in. Once the Claude rescue has made any pass, the branch holds both DeepSeek and Claude work: no second family is eligible, and the run stops.",
+        "bundled": "The bundled doers are Claude and GPT is the only other judge family, so an R3 pass that reaches this point stops for a decision request after GPT's review (decisions 0102, 0109)."
+      },
+      {
+        "node": "end-no-judge2",
+        "field": "label",
+        "live": "Outcome: no eligible second judge (a Claude rescue follows DeepSeek passes; GPT is the only family left)",
+        "bundled": "Outcome: no eligible second judge (the doers are Claude; GPT is the only family left); a decision request follows"
+      },
+      {
+        "node": "elig-rescue",
+        "field": "label",
+        "live": "R3 after a Claude rescue: no eligible second judge, stop before any judge runs",
+        "bundled": "R3 after a rescue: go on to GPT's review; within budget it then stops for a decision request, over budget it promotes (decisions 0110, 0141)"
+      },
+      {
+        "node": "is-r3",
+        "field": "label",
+        "live": "R3: a second judge before routing",
+        "bundled": "R3: no second judge family in the bundle; go to the stop"
+      },
+      {
+        "node": "hist-unknown",
+        "field": "label",
+        "live": "Earlier commits by unknown doers: treat as rescued (R3 blocks; GPT still judges R1/R2)",
+        "bundled": "Earlier commits by unknown doers: treat as rescued (an R3 pass gets GPT's review, then stops or, over budget, promotes; GPT judges R1/R2)"
+      }
+    ],
+    "ARB-gate-smoke": []
+  }
+}

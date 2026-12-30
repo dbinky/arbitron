@@ -12,6 +12,7 @@ func Notification(n notification.Notification) apidto.Notification {
 		InstanceID:   n.InstanceID.String(),
 		WorkflowName: n.WorkflowName,
 		Type:         string(n.Type),
+		Message:      n.Message,
 		Read:         n.Read,
 		Dismissed:    n.Dismissed,
 		CreatedAt:    n.CreatedAt.Format(apiTimeMillis),

@@ -1,0 +1,750 @@
+{
+  "author": "arb-orchestrator",
+  "defaultErrorBehavior": {},
+  "description": "Docs only (ARB design §9): edit (coder doer) -\u003e docs-check.sh (scope: docs/ and top-level *.md; links; format) -\u003e judge (the judge role, another family; for a decision closure it checks no downstream document still contradicts the decision) -\u003e PR via finalize-pr.sh --docs, which pushes only on a passing docs-check record. A GAP:/DECISION: line from the doer halts; doer passes (6) and judge rounds (3) are capped; the judge reviews the exact checked commit, and the docs check runs again on it before the push.",
+  "edges": [
+    {
+      "source": "init",
+      "target": "setup"
+    },
+    {
+      "source": "setup",
+      "target": "pre-edit"
+    },
+    {
+      "source": "pre-edit",
+      "target": "cap-edit"
+    },
+    {
+      "output": "ok",
+      "source": "cap-edit",
+      "target": "edit"
+    },
+    {
+      "output": "exhausted",
+      "source": "cap-edit",
+      "target": "end-pass-cap"
+    },
+    {
+      "source": "edit",
+      "target": "halt-edit"
+    },
+    {
+      "source": "halt-edit",
+      "target": "is-halt"
+    },
+    {
+      "output": "go",
+      "source": "is-halt",
+      "target": "docs"
+    },
+    {
+      "output": "halt",
+      "source": "is-halt",
+      "target": "end-halt"
+    },
+    {
+      "source": "docs",
+      "target": "docs-ok"
+    },
+    {
+      "output": "pass",
+      "source": "docs-ok",
+      "target": "export"
+    },
+    {
+      "source": "export",
+      "target": "judge"
+    },
+    {
+      "output": "fail",
+      "source": "docs-ok",
+      "target": "fb-docs"
+    },
+    {
+      "source": "fb-docs",
+      "target": "pre-edit"
+    },
+    {
+      "source": "judge",
+      "target": "read-judge"
+    },
+    {
+      "source": "read-judge",
+      "target": "judge-verdict"
+    },
+    {
+      "output": "approve",
+      "source": "judge-verdict",
+      "target": "docs2"
+    },
+    {
+      "source": "docs2",
+      "target": "same-head"
+    },
+    {
+      "output": "same",
+      "source": "same-head",
+      "target": "finalize"
+    },
+    {
+      "output": "moved",
+      "source": "same-head",
+      "target": "end-moved"
+    },
+    {
+      "output": "invalid",
+      "source": "judge-verdict",
+      "target": "end-judge-invalid"
+    },
+    {
+      "output": "changes",
+      "source": "judge-verdict",
+      "target": "take-must-fix"
+    },
+    {
+      "source": "take-must-fix",
+      "target": "rounds-left"
+    },
+    {
+      "output": "again",
+      "source": "rounds-left",
+      "target": "pre-edit"
+    },
+    {
+      "output": "exhausted",
+      "source": "rounds-left",
+      "target": "end-rounds"
+    },
+    {
+      "source": "finalize",
+      "target": "end-pr"
+    }
+  ],
+  "gitVariable": "init.branch",
+  "id": "fc79c224-c9f9-4b6d-8c67-0734598aa105",
+  "inputs": [
+    {
+      "default": "https://github.com/dbinky/arbitron.git",
+      "description": "clone URL",
+      "name": "repo_url",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "default": "main",
+      "description": "the branch the PR targets (main or an epic branch)",
+      "name": "target",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "work branch label: arb/\u003cslug\u003e",
+      "name": "slug",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "the docs change, as the orchestrator states it: what to write or fix, the decision records or requests it carries out, and the documents in scope",
+      "name": "task",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "pull request title",
+      "name": "pr_title",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "default": "",
+      "description": "pull request text above the docs-check note",
+      "name": "pr_body",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "name": "ARB-docfix",
+  "nodes": [
+    {
+      "config": {
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/init.sh",
+        "timeoutSeconds": 600
+      },
+      "description": "",
+      "entrypoint": true,
+      "errorBehavior": {},
+      "id": "init",
+      "label": "Create or resume the arb/\u003cslug\u003e branch",
+      "type": "script"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": 6,
+            "variable": "max_passes"
+          },
+          {
+            "operation": "set",
+            "value": 3,
+            "variable": "max_rounds"
+          },
+          {
+            "operation": "set",
+            "value": "claude",
+            "variable": "doer_family"
+          },
+          {
+            "operation": "set",
+            "value": 0,
+            "variable": "passes"
+          },
+          {
+            "operation": "set",
+            "value": 0,
+            "variable": "review_round"
+          },
+          {
+            "operation": "set",
+            "value": "",
+            "variable": "feedback"
+          },
+          {
+            "operation": "set",
+            "value": "",
+            "variable": "must_fix"
+          },
+          {
+            "operation": "set",
+            "value": "running",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "setup",
+      "label": "Run state (caps fixed here, not taken as inputs)",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "increment",
+            "value": 1,
+            "variable": "passes"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "pre-edit",
+      "label": "Count the pass",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "passes",
+            "operator": "gt",
+            "output": "exhausted",
+            "value": "{{max_passes}}"
+          }
+        ],
+        "defaultOutput": "ok"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "cap-edit",
+      "label": "Doer passes left?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "model_profile": "coder",
+        "templateFile": "edit.md",
+        "timeoutSeconds": 3600
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "edit",
+      "label": "Edit the docs (coder)",
+      "type": "agent_call"
+    },
+    {
+      "config": {
+        "args": [
+          "--from",
+          "edit"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/halt-check.sh",
+        "timeoutSeconds": 60
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "halt-edit",
+      "label": "GAP: or DECISION: in the doer's reply?",
+      "type": "script"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "halt-edit.halt",
+            "operator": "eq",
+            "output": "halt",
+            "value": true
+          }
+        ],
+        "defaultOutput": "go"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "is-halt",
+      "label": "Halt?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/docs-check.sh",
+        "timeoutSeconds": 900
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "docs",
+      "label": "Docs check: scope, links, format (script)",
+      "type": "script"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "docs.verdict",
+            "operator": "eq",
+            "output": "pass",
+            "value": "pass"
+          }
+        ],
+        "defaultOutput": "fail"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "docs-ok",
+      "label": "Docs check passed?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "The docs check (a script) failed on your last commit. Fix every reason and commit again. Reasons: {{docs.reasons}}",
+            "variable": "feedback"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "fb-docs",
+      "label": "Feedback: docs-check reasons",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "args": [
+          "--init-key",
+          "init",
+          "--sha",
+          "{{docs.head_sha}}"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/review-export.sh",
+        "timeoutSeconds": 600
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "export",
+      "label": "Trusted copy of the checked commit for the judge",
+      "type": "script"
+    },
+    {
+      "config": {
+        "model_profile": "judge",
+        "templateFile": "judge.md",
+        "timeoutSeconds": 2700
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "judge",
+      "label": "Judge the change (GPT, other family)",
+      "type": "agent_call"
+    },
+    {
+      "config": {
+        "args": [
+          "--from",
+          "judge",
+          "--kind",
+          "review"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/judge-verdict.sh",
+        "timeoutSeconds": 60
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "read-judge",
+      "label": "Read the judge's verdict",
+      "type": "script"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "read-judge.verdict",
+            "operator": "eq",
+            "output": "invalid",
+            "value": "invalid"
+          },
+          {
+            "field": "read-judge.verdict",
+            "operator": "eq",
+            "output": "approve",
+            "value": "approve"
+          }
+        ],
+        "defaultOutput": "changes"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "judge-verdict",
+      "label": "Judge verdict?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "increment",
+            "value": 1,
+            "variable": "review_round"
+          },
+          {
+            "operation": "set",
+            "value": "{{read-judge.must_fix}}",
+            "variable": "must_fix"
+          },
+          {
+            "operation": "set",
+            "value": "The judge (another model family) asked for changes; address every must-fix item.",
+            "variable": "feedback"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "take-must-fix",
+      "label": "Must-fix from the judge",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "review_round",
+            "operator": "gte",
+            "output": "exhausted",
+            "value": "{{max_rounds}}"
+          }
+        ],
+        "defaultOutput": "again"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "rounds-left",
+      "label": "Judge rounds left?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "args": [
+          "--init-key",
+          "init"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/docs-check.sh",
+        "timeoutSeconds": 900
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "docs2",
+      "label": "Docs check again on the approved commit",
+      "type": "script"
+    },
+    {
+      "config": {
+        "conditions": [
+          {
+            "field": "docs2.verdict",
+            "operator": "neq",
+            "output": "moved",
+            "value": "pass"
+          },
+          {
+            "field": "docs2.head_sha",
+            "operator": "neq",
+            "output": "moved",
+            "value": "{{docs.head_sha}}"
+          }
+        ],
+        "defaultOutput": "same"
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "same-head",
+      "label": "Still passing, on the exact commit the judge approved?",
+      "type": "conditional"
+    },
+    {
+      "config": {
+        "args": [
+          "--init-key",
+          "init",
+          "--docs",
+          "--head",
+          "{{docs.head_sha}}"
+        ],
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/finalize-pr.sh",
+        "timeoutSeconds": 600
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "finalize",
+      "label": "Push the approved commit and open the PR",
+      "type": "script"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "pr",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-pr",
+      "label": "Outcome: PR opened",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "halted",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-halt",
+      "label": "Outcome: the doer wrote GAP: or DECISION: (a decision request)",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "pass_cap",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-pass-cap",
+      "label": "Outcome: doer passes exhausted",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "judge_invalid",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-judge-invalid",
+      "label": "Outcome: the judge wrote no valid verdict",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "rounds_exhausted",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-rounds",
+      "label": "Outcome: judge rounds exhausted",
+      "type": "transform"
+    },
+    {
+      "config": {
+        "operations": [
+          {
+            "operation": "set",
+            "value": "head_moved",
+            "variable": "outcome"
+          }
+        ]
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "end-moved",
+      "label": "Outcome: the approved commit is no longer HEAD or no longer passes",
+      "type": "transform"
+    }
+  ],
+  "presentation": {
+    "name": "ARB-docfix",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "reason": "update",
+    "retained": {
+      "fromGeneration": 1,
+      "fromRevision": "01a23828-ea04-755d-b29d-1e8607ba7eeb",
+      "positions": {
+        "cap-edit": {
+          "x": 638.59,
+          "y": 540
+        },
+        "docs": {
+          "x": 300.34000000000003,
+          "y": 1326
+        },
+        "docs-ok": {
+          "x": 344.84000000000003,
+          "y": 1452
+        },
+        "docs2": {
+          "x": 437.5,
+          "y": 2458
+        },
+        "edit": {
+          "x": 504.84000000000003,
+          "y": 816
+        },
+        "end-halt": {
+          "x": 625.34,
+          "y": 1326
+        },
+        "end-judge-invalid": {
+          "x": 762.5,
+          "y": 2458
+        },
+        "end-moved": {
+          "x": 667,
+          "y": 3074
+        },
+        "end-pass-cap": {
+          "x": 745.84,
+          "y": 816
+        },
+        "end-pr": {
+          "x": 386.5,
+          "y": 3200
+        },
+        "end-rounds": {
+          "x": 40,
+          "y": 3074
+        },
+        "export": {
+          "x": 452.34000000000003,
+          "y": 1728
+        },
+        "fb-docs": {
+          "x": 169.34,
+          "y": 1728
+        },
+        "finalize": {
+          "x": 342,
+          "y": 3074
+        },
+        "halt-edit": {
+          "x": 462.84000000000003,
+          "y": 924
+        },
+        "init": {
+          "x": 597.09,
+          "y": 40
+        },
+        "is-halt": {
+          "x": 507.34000000000003,
+          "y": 1050
+        },
+        "judge": {
+          "x": 454.84000000000003,
+          "y": 1924
+        },
+        "judge-verdict": {
+          "x": 442.34000000000003,
+          "y": 2140
+        },
+        "pre-edit": {
+          "x": 641.59,
+          "y": 432
+        },
+        "read-judge": {
+          "x": 496.34000000000003,
+          "y": 2032
+        },
+        "rounds-left": {
+          "x": 185,
+          "y": 2710
+        },
+        "same-head": {
+          "x": 443,
+          "y": 2710
+        },
+        "setup": {
+          "x": 597.09,
+          "y": 166
+        },
+        "take-must-fix": {
+          "x": 201.5,
+          "y": 2458
+        }
+      },
+      "source": "layout"
+    },
+    "revision": "01a23845-eec6-7a9b-95cf-f4f65ce97b06",
+    "savedAt": "2026-12-02T19:40:36.934696113Z",
+    "scope": "private"
+  }
+}

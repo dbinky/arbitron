@@ -5,9 +5,11 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -30,6 +32,7 @@ func defaults() map[string]interface{} {
 		// SECURITY: bounds one parallel_group launch's eager working-area
 		// copies (size x (tasks+1)); see PR #76 security thread 4309095005.
 		"workspace.grouplaunchmaxbytes": domainconfig.DefaultGroupLaunchMaxBytes,
+		"workspace.retentiondays":       domainconfig.DefaultWorkspaceRetentionDays,
 		// Optional capability-ruleset override (profile-editing Phase 2). Empty =>
 		// the composition root defaults it to ~/.arbitron/capabilities.yaml; a
 		// missing file falls back to the embedded default ruleset.
@@ -160,6 +163,10 @@ workspace:
   #   Budget (bytes) for one parallel_group launch's eager copies: the parent
   #   working area's size x (tasks + 1) must not exceed it. Default 16 GiB;
   #   0 or negative uses the default (the budget cannot be disabled).
+  # retentiondays: 7
+  #   Days a failed or cancelled run keeps its workspace after its last change.
+  #   0 turns workspace expiry off. The first deletion comes at least 3 days
+  #   after a notification saying what will be removed. Needs a restart.
 llm:
   provider: "anthropic"
   apikey: ""
@@ -471,9 +478,15 @@ func load(configPath string, create bool) (*domainconfig.Config, bool, error) {
 	if err := ambiguousKeys(k.Raw()); err != nil {
 		return nil, exists, err
 	}
+	retention, err := workspaceRetentionDays(k)
+	if err != nil {
+		return nil, exists, err
+	}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return nil, exists, fmt.Errorf("unmarshalling config: %w", err)
 	}
+
+	cfg.Workspace.RetentionDays = retention
 
 	normalize(&cfg)
 
@@ -489,6 +502,37 @@ func load(configPath string, create bool) (*domainconfig.Config, bool, error) {
 	}
 
 	return &cfg, exists, nil
+}
+
+// workspaceRetentionDays reads workspace.retentiondays from the raw merged
+// value, because the decoder would truncate 7.5 to 7 and read "010" as octal.
+// It accepts an integer, an integral float or a base-10 integer string (env),
+// and stores the result back in k so that the unmarshal sees a plain int. An
+// empty "workspace:" section drops the default, so an absent key is the default.
+func workspaceRetentionDays(k *koanf.Koanf) (int, error) {
+	const key = "workspace.retentiondays"
+	if !k.Exists(key) {
+		return domainconfig.DefaultWorkspaceRetentionDays, nil
+	}
+	days := -1.0
+	switch v := k.Get(key).(type) {
+	case int:
+		days = float64(v)
+	case float64:
+		days = v
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			days = float64(n)
+		}
+	}
+	if days < 0 || days > float64(domainconfig.MaxWorkspaceRetentionDays) || days != math.Trunc(days) {
+		return 0, fmt.Errorf("%s must be a whole number of days from 0 to %d (0 turns workspace expiry off)",
+			key, domainconfig.MaxWorkspaceRetentionDays)
+	}
+	if err := k.Set(key, int(days)); err != nil {
+		return 0, fmt.Errorf("setting %s: %w", key, err)
+	}
+	return int(days), nil
 }
 
 // DefaultTimeoutSeconds is the floor applied to a non-positive

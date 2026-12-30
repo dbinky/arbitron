@@ -133,6 +133,7 @@ var engineErrorSentinels = []error{
 	instance.ErrCannotCancel,
 	instance.ErrCannotRetry,
 	instance.ErrCannotRerun,
+	instance.ErrWorkspaceExpired,
 	// A rerun is a new run, so it meets the same start refusal as a trigger.
 	provider.ErrSecondModelFamilyRequired,
 }

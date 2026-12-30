@@ -22,10 +22,11 @@ up() {
   DISPOSABLE_ENV="${DISPOSABLE_ENV-ARBITRON_LAYOUT_BROWSERPATH=/nonexistent/chrome}" disposable_up "$D"
   _disposable_workflow "$D" parent '{"name":"parent","description":"promote-drain","author":"promote-drain","inputs":[],"nodes":[{"id":"spawn","type":"spawn_workflow","entrypoint":true,"label":"Spawn","config":{"childWorkflow":"waiter","spawnMode":"fire_and_forget","inputs":{}}},{"id":"run","type":"script","label":"Run","config":{"scriptFile":"run.sh","timeoutSeconds":120}}],"edges":[{"source":"spawn","target":"run"}]}' \
     run.sh $'#!/bin/sh\nsleep 30\necho "{}"'
-  # brief: a script that outlives one sweep, then a second node, so a pause
-  # landing during the script leaves the instance paused when it ends.
+  # brief: a script that outlives several sweeps, even on a slow machine, then a
+  # second node, so a pause landing during the script leaves the instance paused
+  # when it ends.
   _disposable_workflow "$D" brief '{"name":"brief","description":"promote-drain","author":"promote-drain","inputs":[],"nodes":[{"id":"run","type":"script","entrypoint":true,"label":"Run","config":{"scriptFile":"run.sh","timeoutSeconds":120}},{"id":"after","type":"script","label":"After","config":{"scriptFile":"run.sh","timeoutSeconds":120}}],"edges":[{"source":"run","target":"after"}]}' \
-    run.sh $'#!/bin/sh\nsleep 8\necho "{}"'
+    run.sh $'#!/bin/sh\nsleep 30\necho "{}"'
   export PROMOTE_ROOT="$BATS_TEST_TMPDIR/promote" PROMOTE_PROC=/proc
   mkdir -p "$PROMOTE_ROOT/p1"
   PROMOTE_SOURCE_ONLY=1 source "$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"

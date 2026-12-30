@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/identity"
@@ -61,11 +61,12 @@ type edgeDeps struct {
 }
 
 // localDeps holds the runtime state for local mode: the single default identity,
-// resolved once (the row never changes). Non-nil exactly when mode == ModeLocal.
+// kept once a lookup succeeds (the row never changes) and nil until then. A
+// failure is never kept, because it may belong to one request only (the client
+// went away) or to a brief database problem. Non-nil exactly when mode ==
+// ModeLocal.
 type localDeps struct {
-	once sync.Once
-	id   identity.Identity
-	err  error
+	id atomic.Pointer[identity.Identity]
 }
 
 // AuthMiddleware enforces authentication for every request surface. It is the
@@ -221,24 +222,23 @@ func (m *AuthMiddleware) resolve(r *http.Request) (identity.Identity, error) {
 	}
 
 	if m.mode == identity.ModeLocal {
-		m.localMode.once.Do(func() {
-			uid, err := m.users.GetDefaultUser(r.Context())
-			if err != nil {
-				m.localMode.err = err
-				// Log ONCE (guarded by sync.Once): the default identity could not be
-				// established, so local mode will fail every request until restart.
-				slog.Error("auth: could not resolve local default user", "error", err)
-				return
-			}
-			// Local mode: the single user is admin in the default group, so all
-			// RBAC predicates pass trivially and today's behavior is preserved.
-			m.localMode.id = identity.LocalAdminIdentity(uid, m.groups)
-		})
-		if m.localMode.err != nil {
-			// Server-state failure, NOT a missing-credential 401.
-			return identity.Identity{}, m.localMode.err
+		if id := m.localMode.id.Load(); id != nil {
+			return *id, nil
 		}
-		return m.localMode.id, nil
+		// No lock: requests that arrive before the first success each do their own
+		// cheap lookup under their own context, so a stalled one delays nobody else.
+		uid, err := m.users.GetDefaultUser(r.Context())
+		if err != nil {
+			// Server-state failure, NOT a missing-credential 401. The next request
+			// tries again.
+			slog.Error("auth: could not resolve local default user", "error", err)
+			return identity.Identity{}, err
+		}
+		// Local mode: the single user is admin in the default group, so all
+		// RBAC predicates pass trivially and today's behavior is preserved.
+		id := identity.LocalAdminIdentity(uid, m.groups)
+		m.localMode.id.Store(&id)
+		return id, nil
 	}
 
 	// org mode. Credentials are evaluated in order: a present-and-valid session

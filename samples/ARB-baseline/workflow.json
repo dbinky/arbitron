@@ -1,0 +1,103 @@
+{
+  "author": "arb-orchestrator",
+  "defaultErrorBehavior": {},
+  "description": "Record the full Go test baseline of a target branch tip on the Linux host (ARB design §6, §13 step 5). init clones and cuts arb/\u003cslug\u003e from the target; gates.sh --record-baseline runs the full suite in the gate container on a snapshot of the base and writes it under the trusted root. An existing baseline is never overwritten: to re-record, the owner moves it aside first.",
+  "edges": [
+    {
+      "source": "init",
+      "target": "record"
+    }
+  ],
+  "id": "79ceee73-fdc6-4952-8382-65f40868c263",
+  "inputs": [
+    {
+      "default": "https://github.com/dbinky/arbitron.git",
+      "description": "clone URL",
+      "name": "repo_url",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "default": "main",
+      "description": "branch whose tip is recorded",
+      "name": "target",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "default": "baseline",
+      "description": "work branch label (arb/\u003cslug\u003e, local only)",
+      "name": "slug",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "absolute host Go module cache, mounted read-only into the gate container",
+      "name": "gomodcache",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "name": "ARB-baseline",
+  "nodes": [
+    {
+      "config": {
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/init.sh",
+        "timeoutSeconds": 600
+      },
+      "description": "",
+      "entrypoint": true,
+      "errorBehavior": {},
+      "id": "init",
+      "label": "Clone and cut the work branch",
+      "type": "script"
+    },
+    {
+      "config": {
+        "args": [
+          "--init-key",
+          "init",
+          "--record-baseline"
+        ],
+        "env": {
+          "ARB_GATE_GOMODCACHE": "{{gomodcache}}",
+          "ARB_GATE_IMAGE": "arbitron-dev-tools:latest",
+          "ARB_GO_TEST_TIMEOUT": "60m"
+        },
+        "interpreter": "/bin/sh",
+        "scriptFile": "@lib/arb/gates.sh",
+        "timeoutRetryScale": 1,
+        "timeoutSeconds": 5400
+      },
+      "description": "",
+      "errorBehavior": {},
+      "id": "record",
+      "label": "Record the baseline (gate container)",
+      "type": "script"
+    }
+  ],
+  "presentation": {
+    "name": "ARB-baseline",
+    "ownerId": "00000000-0000-0000-0000-000000000001",
+    "reason": "update",
+    "retained": {
+      "fromGeneration": 1,
+      "fromRevision": "01a23590-1617-781b-96a1-7a8087f55af0",
+      "positions": {
+        "init": {
+          "x": 57.5,
+          "y": 40
+        },
+        "record": {
+          "x": 40,
+          "y": 148
+        }
+      },
+      "source": "layout"
+    },
+    "revision": "01a2359e-f287-78c9-812d-f862608121c8",
+    "savedAt": "2026-12-02T07:18:58.951576156Z",
+    "scope": "private"
+  }
+}

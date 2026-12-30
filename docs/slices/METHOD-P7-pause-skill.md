@@ -211,7 +211,7 @@ it name at least one real `arb` command and no command that does not exist;
 once those slices are merged. This slice runs only after the 0120 gate
 change, METHOD-A1 and METHOD-A6 are merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Test and write the pause skill
 
 - [ ] Add the root test `tests/arb/plugin-skill-pause.bats:the pause skill file loads and names the hold the seven steps and resume before release`
   in a new file `tests/arb/plugin-skill-pause.bats`, which `load`s `plugin_skill` and `cd`s to the
@@ -246,8 +246,6 @@ change, METHOD-A1 and METHOD-A6 are merged and live.
   `if grep -qF -- updatedAt "$f"; then echo "found updatedAt"; return 1; fi`
   (a bare `! grep` does not fail a Bats test under errexit).
 - [ ] Run `bats tests/arb/plugin-skill-pause.bats` and confirm the root test fails.
-
-## Task 2: Write the skill
 
 - [ ] Write `plugin/skills/pause/SKILL.md`: when to use it (a session's own
   change that needs a quiet server; an Arbitron promotion is asked of the

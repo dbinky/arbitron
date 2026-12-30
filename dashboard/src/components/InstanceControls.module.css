@@ -45,3 +45,9 @@
   border-color: var(--success);
   color: var(--success);
 }
+
+.note {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
