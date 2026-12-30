@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/maintenance-hold.sh\""}
+        ]
+      },
+      {
+        "matcher": "mcp__(arbitron|plugin_arbitron_arbitron)__(instance_(trigger|retry|rerun|resume|cancel)|schedule_run_now)",
+        "hooks": [
+          {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/maintenance-hold.sh\""}
+        ]
+      }
+    ]
+  }
+}
