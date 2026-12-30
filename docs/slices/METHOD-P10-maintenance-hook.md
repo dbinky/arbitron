@@ -85,7 +85,7 @@ with `HOME` set to a fresh temporary directory, so the flag it writes is never
 the real one. This slice runs only after the 0120 gate change is merged and
 live.
 
-## Task 1: The hook's contract, red
+## Task 1: Test and write the maintenance hook
 
 - [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
   in a new file `tests/arb/plugin-maintenance-hold.bats`. Its `setup` `cd`s to
@@ -152,9 +152,6 @@ live.
   `mcp__plugin_arbitron_arbitron__instance_resume`).
 - [ ] Run `bats tests/arb/plugin-maintenance-hold.bats` and confirm all three
   tests fail.
-
-## Task 2: Write the hook
-
 - [ ] Write `plugin/hooks/maintenance-hold.sh` (bash, `set -u`, `jq`): read
   stdin once; exit 0 when `$HOME/.arbitron/maintenance` does not exist; exit 2
   when the input does not parse; classify the call as described above,
