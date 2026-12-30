@@ -360,6 +360,136 @@ func TestRunnerRegistrationTimeoutWiring(t *testing.T) {
 		assert.Zero(t, models, "confirmation registration expiry launches no model call")
 	})
 
+	t.Run("real confirmation waits for registration with fresh operation budget", func(t *testing.T) {
+		fresh := newStartupFixture(t, 5)
+		var fetches, providerCalls atomic.Int32
+		runnerFake := newRetryCountedRunner(fresh.claudeBin)
+		ctx, cancel := context.WithCancel(context.Background())
+		ds, err := startMCPStack(ctx, fresh.configPath, fresh.deps(runnerFake, &fetches, &providerCalls))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			cancel()
+			ds.Close(context.Background())
+		})
+		pipe := startStartupPipe(t, ds)
+		confirmer := runnerprobe.NewDispatchConfirmer(adaptsqlite.NewProfileRepo(ds.db), filepath.Join(fresh.workspace, ".runner-confirm"), 2*time.Second)
+		confirmer.Attach(ds.runners.dispatcher)
+		src := runner.Source{
+			ID: rwAnthropic, Kind: runner.CredAnthropicSubscription, Families: []modelidentity.Family{"anthropic"},
+			Health: runner.SourceHealth{ConfirmationModel: "claude-sonnet-4-5"},
+		}
+		confirmWaiting := func() bool {
+			var n int
+			err := ds.db.QueryRow(`SELECT COUNT(*) FROM runner_jobs WHERE operation_id = 'probe/confirm' AND state = 'queued' AND wait LIKE '%registration%'`).Scan(&n)
+			return err == nil && n > 0
+		}
+		latestConfirm := func() (string, string) {
+			var id, state string
+			require.NoError(t, ds.db.QueryRow(`SELECT id, state FROM runner_jobs WHERE operation_id = 'probe/confirm' ORDER BY rowid DESC LIMIT 1`).Scan(&id, &state))
+			return id, state
+		}
+		confirmAttempts := func(id string) int {
+			var n int
+			require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM runner_job_attempts WHERE job_id = ?`, id).Scan(&n))
+			return n
+		}
+
+		// A caller cancellation during the registration wait is preserved and
+		// abandons only the queued confirmation intent.
+		cancelCtx, cancelCall := context.WithCancel(context.Background())
+		cancelDone := make(chan error, 1)
+		go func() { cancelDone <- confirmer.Confirm(cancelCtx, src) }()
+		require.Eventually(t, confirmWaiting, 3*time.Second, 10*time.Millisecond, "confirmation did not enter the registration wait")
+		assert.Zero(t, rwCountJobs(ds.db, "operation_id = 'probe/confirm' AND state IN ('offered','running')"))
+		_, _, models := runnerFake.counts()
+		assert.Zero(t, models, "no confirmation model call before readiness")
+		cancelCall()
+		select {
+		case err := <-cancelDone:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("caller cancellation did not end the confirmation registration wait")
+		}
+		id, state := latestConfirm()
+		assert.Equal(t, "failed", state)
+		assert.Zero(t, confirmAttempts(id), "registration cancellation consumes no execution attempt")
+		assert.False(t, ds.runners.registration.registered(), "cancelled confirmation does not admit registration")
+
+		// Wait for registration, then let the real confirmation execute past the
+		// original registration deadline within its fresh operation budget.
+		execGate := make(chan struct{})
+		runnerFake.SetModelGate(execGate)
+		start := time.Now()
+		successDone := make(chan error, 1)
+		go func() { successDone <- confirmer.Confirm(context.Background(), src) }()
+		require.Eventually(t, confirmWaiting, 3*time.Second, 10*time.Millisecond, "confirmation did not wait for registration")
+		time.Sleep(1200 * time.Millisecond)
+		pipe.initialize(2 * time.Second)
+		pipe.initialized()
+		awaitStartupRegistration(t, ds, 5*time.Second)
+		require.Eventually(t, func() bool {
+			_, _, models := runnerFake.counts()
+			return models >= 1
+		}, 3*time.Second, 10*time.Millisecond, "the placed confirmation reached the actual adapter")
+		time.Sleep(1100 * time.Millisecond)
+		close(execGate)
+		select {
+		case err := <-successDone:
+			require.NoError(t, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("confirmation did not complete within its fresh operation budget")
+		}
+		assert.Greater(t, time.Since(start), 2*time.Second, "confirmation execution outlasted the original registration deadline")
+		id, state = latestConfirm()
+		assert.Equal(t, "completed", state)
+		assert.Equal(t, 1, confirmAttempts(id))
+		assert.Zero(t, rwCountJobs(ds.db, "operation_id = 'probe/confirm' AND state IN ('offered','running')"))
+
+		// After readiness the real confirmation's own operation timeout expires
+		// execution, releases the slot and records the classified failure.
+		blocked := make(chan struct{})
+		runnerFake.SetModelGate(blocked)
+		_, _, beforeModels := runnerFake.counts()
+		short := runnerprobe.NewDispatchConfirmer(adaptsqlite.NewProfileRepo(ds.db), filepath.Join(fresh.workspace, ".runner-confirm"), 500*time.Millisecond)
+		short.Attach(ds.runners.dispatcher)
+		start = time.Now()
+		err = short.Confirm(context.Background(), src)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		elapsed := time.Since(start)
+		if elapsed < 400*time.Millisecond || elapsed > 2*time.Second {
+			t.Fatalf("confirmation execution timeout elapsed %v, want its 500ms operation budget", elapsed)
+		}
+		id, state = latestConfirm()
+		assert.Equal(t, "failed", state)
+		assert.Equal(t, 1, confirmAttempts(id))
+		_, _, afterModels := runnerFake.counts()
+		assert.Greater(t, afterModels, beforeModels, "execution expiry happens after the model call started")
+		assert.Zero(t, rwCountJobs(ds.db, "operation_id = 'probe/confirm' AND state IN ('offered','running')"))
+
+		// The caller's cancellation remains in force during execution.
+		_, _, beforeModels = runnerFake.counts()
+		long := runnerprobe.NewDispatchConfirmer(adaptsqlite.NewProfileRepo(ds.db), filepath.Join(fresh.workspace, ".runner-confirm"), 5*time.Second)
+		long.Attach(ds.runners.dispatcher)
+		execCtx, cancelExec := context.WithCancel(context.Background())
+		execDone := make(chan error, 1)
+		go func() { execDone <- long.Confirm(execCtx, src) }()
+		require.Eventually(t, func() bool {
+			_, _, models := runnerFake.counts()
+			return models > beforeModels
+		}, 2*time.Second, 10*time.Millisecond, "confirmation execution did not start")
+		cancelExec()
+		select {
+		case err := <-execDone:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("caller cancellation did not end confirmation execution")
+		}
+		id, state = latestConfirm()
+		assert.Equal(t, "failed", state)
+		assert.Equal(t, 1, confirmAttempts(id))
+		assert.Zero(t, rwCountJobs(ds.db, "operation_id = 'probe/confirm' AND state IN ('offered','running')"))
+	})
+
 	t.Run("process explicit timeout and no-timeout cancellation", func(t *testing.T) {
 		ctx, runID := makeRunCtx("proc-explicit")
 		start := time.Now()
