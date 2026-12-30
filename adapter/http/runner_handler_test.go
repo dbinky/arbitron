@@ -21,16 +21,20 @@ import (
 // fakeRunnerService records load-bearing arguments and enforces the admin gate
 // the real service applies, so routing + error mapping are exercised.
 type fakeRunnerService struct {
-	views    []runner.RunnerView
-	detail   runner.RunnerDetail
-	events   []runner.PoolEvent
-	gotID    runner.RunnerID
-	gotSrc   runner.SourceID
-	gotLim   int
-	gotPat   runner.RunnerConfigPatch
-	cordons  []bool
-	drain    runner.DrainProgress
-	drainErr error
+	views          []runner.RunnerView
+	detail         runner.RunnerDetail
+	registration   runner.RegistrationStatus
+	missingBuiltin bool
+	listErr        error
+	getErr         error
+	events         []runner.PoolEvent
+	gotID          runner.RunnerID
+	gotSrc         runner.SourceID
+	gotLim         int
+	gotPat         runner.RunnerConfigPatch
+	cordons        []bool
+	drain          runner.DrainProgress
+	drainErr       error
 }
 
 func fakeAdmin(ctx context.Context) error {
@@ -44,11 +48,22 @@ func fakeAdmin(ctx context.Context) error {
 	return nil
 }
 
-func (f *fakeRunnerService) List(context.Context) ([]runner.RunnerView, error) { return f.views, nil }
+func (f *fakeRunnerService) List(context.Context) (runner.RunnerList, error) {
+	if f.listErr != nil {
+		return runner.RunnerList{}, f.listErr
+	}
+	return runner.RunnerList{Runners: f.views, Registration: f.registration}, nil
+}
 func (f *fakeRunnerService) Get(_ context.Context, id runner.RunnerID) (runner.RunnerDetail, error) {
 	f.gotID = id
+	if f.getErr != nil {
+		return runner.RunnerDetail{}, f.getErr
+	}
 	if id != runner.BuiltInRunnerID {
 		return runner.RunnerDetail{}, runner.ErrRunnerNotFound
+	}
+	if f.missingBuiltin {
+		return runner.RunnerDetail{}, &runner.RunnerRegistrationError{Status: f.registration}
 	}
 	return f.detail, nil
 }
@@ -103,13 +118,15 @@ func sampleRunnerFake() *fakeRunnerService {
 		Health: runner.SourceHealth{Auth: runner.AuthOK, Capacity: runner.CapacityExhausted, ResetAt: &reset}}
 	view := runner.RunnerView{Runner: runner.Runner{ID: runner.BuiltInRunnerID, Name: "server", BuiltIn: true, StepLimit: 8}, Sources: []runner.Source{src}, SlotsUsed: 3, Queued: 1}
 	vis := uuid.New()
+	reg := runner.RegistrationStatus{State: runner.RegistrationReady, Since: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)}
 	return &fakeRunnerService{
 		views: []runner.RunnerView{view},
-		detail: runner.RunnerDetail{RunnerView: view, Assignments: []runner.AssignmentView{
+		detail: runner.RunnerDetail{RunnerView: view, Registration: &reg, Assignments: []runner.AssignmentView{
 			{JobID: uuid.New(), RunID: &vis, NodeID: "n1", State: runner.JobRunning, SourceID: src.ID},
 			{JobID: uuid.New(), State: runner.JobRunning, SourceID: src.ID, Hidden: true},
 		}},
-		events: []runner.PoolEvent{{ID: uuid.New(), Kind: runner.EventSourceLoggedOut, RunnerID: runner.BuiltInRunnerID, SourceID: src.ID}},
+		registration: reg,
+		events:       []runner.PoolEvent{{ID: uuid.New(), Kind: runner.EventSourceLoggedOut, RunnerID: runner.BuiltInRunnerID, SourceID: src.ID}},
 	}
 }
 
@@ -243,4 +260,63 @@ func TestRunnerHandler_RoutesAbsentWithoutService(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/runners", nil))
 	assert.NotEqual(t, http.StatusOK, w.Code)
+}
+
+func TestRunnerHandler_RegistrationStatus(t *testing.T) {
+	since := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, state := range []runner.RegistrationState{runner.RegistrationPending, runner.RegistrationFailing, runner.RegistrationReady} {
+		t.Run(string(state), func(t *testing.T) {
+			fake := sampleRunnerFake()
+			fake.registration = runner.RegistrationStatus{State: state, Since: since}
+			if state == runner.RegistrationFailing {
+				fake.registration.LastError = "could not register the built-in runner"
+			}
+			fake.detail.Registration = &fake.registration
+
+			w := doRunner(t, runnerRouter(fake, identity.RoleUser), http.MethodGet, "/api/v1/runners", "")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var list map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+			reg := list["registration"].(map[string]any)
+			assert.Equal(t, string(state), reg["state"])
+			assert.Equal(t, "2026-11-20T12:00:00Z", reg["since"])
+			if state == runner.RegistrationFailing {
+				assert.Equal(t, "could not register the built-in runner", reg["lastError"])
+			} else {
+				_, has := reg["lastError"]
+				assert.False(t, has, "lastError is omitted without a failure")
+			}
+
+			w = doRunner(t, runnerRouter(fake, identity.RoleUser), http.MethodGet, "/api/v1/runners/builtin", "")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var detail map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &detail))
+			assert.Equal(t, reg, detail["registration"])
+
+			fake.missingBuiltin = true
+			w = doRunner(t, runnerRouter(fake, identity.RoleUser), http.MethodGet, "/api/v1/runners/builtin", "")
+			require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+			var missing map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &missing))
+			assert.Equal(t, "NOT_FOUND", missing["code"])
+			assert.Equal(t, "runner not found", missing["error"])
+			assert.Equal(t, reg, missing["registration"], "built-in not-found adds registration without changing the envelope")
+
+			fake.missingBuiltin = false
+			w = doRunner(t, runnerRouter(fake, identity.RoleUser), http.MethodGet, "/api/v1/runners/remote-absent", "")
+			require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+			var remote map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &remote))
+			_, hasReg := remote["registration"]
+			assert.False(t, hasReg, "unrelated not-found does not disclose registration")
+
+			fake.getErr = identity.ErrForbidden
+			w = doRunner(t, runnerRouter(fake, identity.RoleUser), http.MethodGet, "/api/v1/runners/builtin", "")
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			var denied map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &denied))
+			_, hasReg = denied["registration"]
+			assert.False(t, hasReg, "denied requests do not disclose registration")
+		})
+	}
 }

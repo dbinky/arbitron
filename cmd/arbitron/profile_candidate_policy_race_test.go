@@ -38,7 +38,7 @@ func TestProfileCandidateReadRejectsPolicyRaceAndRetriesStoredProof(t *testing.T
 			leaf := &lifecycleHTTP{source: []string{rootOld, rootNew}}
 			ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			call := mcpToolCaller(t, ctx, ds)
 			args := map[string]any{

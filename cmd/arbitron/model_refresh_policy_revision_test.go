@@ -50,7 +50,7 @@ func TestRefreshRejectsPolicyChangeAfterInventoryBeforeAnyCycleWrite(t *testing.
 			leaf := &lifecycleHTTP{source: []string{rootOld}}
 			ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			before, _, err := ds.profileSvc.Create(ctx, provider.Profile{
 				Alias: "worker", Kind: provider.ProfileKindChat, ConnectionRef: "root", Model: rootOld,

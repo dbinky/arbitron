@@ -55,7 +55,7 @@ func TestSeedDiscoveryEventDeliveredAfterInterruptedFirstBootRoot(t *testing.T) 
 				require.NoError(t, err)
 				// Startup never discovers, so the fault surfaces in the background
 				// seed retry after the first cycle, not as a failed Start.
-				require.NoError(t, ds.Start(ctx), "readiness does not depend on seed discovery")
+				require.NoError(t, startLifecycleRoot(ctx, ds), "readiness does not depend on seed discovery")
 				view, err := ds.catalogStore.Snapshot(ctx)
 				require.NoError(t, err)
 				require.Len(t, view.Reports, 1, "the first cycle committed; the faulted seed retry reused its proof")
@@ -63,7 +63,7 @@ func TestSeedDiscoveryEventDeliveredAfterInterruptedFirstBootRoot(t *testing.T) 
 				_, err = ds.db.Exec(`DROP TRIGGER ` + strings.Fields(tc.interrupt)[2])
 				require.NoError(t, err)
 			} else {
-				require.NoError(t, ds.Start(ctx))
+				require.NoError(t, startLifecycleRoot(ctx, ds))
 				// The serving boot's first cycle drains its events; the reopen
 				// below must not resend them.
 				rootReports(t, ds, 1)
@@ -85,8 +85,9 @@ func TestSeedDiscoveryEventDeliveredAfterInterruptedFirstBootRoot(t *testing.T) 
 			now := func() time.Time { return time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC) }
 			reopened, err := initDomainWithModelDependencies(ctx, configPath, ModelDependencies{FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider), AnnouncementTransport: receiver.transport, Now: now})
 			require.NoError(t, err)
+			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
-			require.NoError(t, reopened.Start(ctx), "the reopen resumes the seed and serves")
+			require.NoError(t, startLifecycleRoot(ctx, reopened), "the reopen resumes the seed and serves")
 			rootReports(t, reopened, len(before.Reports)+1)
 			result, _ := mcpToolCaller(t, ctx, reopened)("model_catalog_refresh", nil)
 			require.False(t, result.IsError)
@@ -169,7 +170,7 @@ func TestPendingSeedRetryDiscoveryEventDeliveredOnceRoot(t *testing.T) {
 			if tc.atDiscovery != "" {
 				setAnnouncementDestination(t, ctx, ds, tc.atDiscovery)
 			}
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			require.Len(t, pendingSeedOriginals(t, ds), 2, "an outage at boot leaves both seeds pending")
 			countEvents := func() int {

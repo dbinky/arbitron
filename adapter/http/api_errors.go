@@ -1,12 +1,15 @@
 package http
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/arbitron/arbitron/adapter/apimap"
+	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // writeClassifiedError writes the REST error envelope with the status and code
@@ -15,8 +18,21 @@ import (
 // and credentials. WriteError still replaces any 5xx message with
 // "internal server error".
 func writeClassifiedError(w http.ResponseWriter, err error, message string) {
+	if errors.Is(err, runner.ErrRunnerInventoryNotReady) {
+		writeInventoryNotReady(w)
+		return
+	}
 	c := apimap.Classify(err)
 	WriteError(w, c.Status, c.Code, message)
+}
+
+// writeInventoryNotReady renders the static retryable pre-readiness refusal.
+// Unlike other 5xx failures its message is a fixed, client-safe contract, so it
+// bypasses WriteError's generic sanitization.
+func writeInventoryNotReady(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(ErrorResponse{Error: "runner inventory not ready", Code: "UNAVAILABLE"})
 }
 
 // urlParam returns the chi URL parameter, percent-decoded once. chi matches on

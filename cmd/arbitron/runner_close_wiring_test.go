@@ -63,7 +63,10 @@ func rcBoot(t *testing.T) (*domainStack, string) {
 	require.NotNil(t, ds.runners)
 	// Release any blocked leaf before the root cleanup above (cleanups are LIFO).
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(fake, "release"), nil, 0o600) })
-	// Boot-time inventory already ran; swap the leaf for the blocking variant.
+	// Finish the fixture's one-shot registration before swapping in the
+	// blocking harness script.
+	ds.readiness.Signal()
+	require.NoError(t, ds.runners.registration.syncOnce(context.Background()))
 	require.NoError(t, os.WriteFile(filepath.Join(fake, "claude"), []byte(strings.ReplaceAll(rcFakeClaudeScript, "@DIR@", fake)), 0o700))
 	return ds, fake
 }
@@ -171,6 +174,7 @@ func TestRunnerWiring_CloseJoinsPoolWorkers(t *testing.T) {
 		ds, fake := rcBoot(t)
 		rwTouch(t, fake, "block-auth")
 		require.NoError(t, ds.Start(context.Background()))
+		ds.startReadyWorkers(ds.lifecycleContext())
 		pidFile := filepath.Join(fake, "auth.pid")
 		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 20*time.Second, 20*time.Millisecond,
 			"the root's monitor loop must run the claude auth probe")
@@ -190,6 +194,7 @@ func TestRunnerWiring_CloseJoinsPoolWorkers(t *testing.T) {
 		ctx := adminCtxForLocalUser(t, ds)
 		rwChatProfile(t, ctx, ds)
 		require.NoError(t, ds.Start(context.Background()))
+		ds.startReadyWorkers(ds.lifecycleContext())
 		past := time.Now().Add(-time.Hour)
 		require.NoError(t, ds.runners.monitor.ApplyOutcome(ctx, rwAnthropic, runner.SourceOutcome{
 			Class: runner.OutcomeExhausted, Model: "claude-opus-4-1", ResetAt: &past,

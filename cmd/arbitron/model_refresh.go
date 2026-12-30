@@ -20,6 +20,7 @@ import (
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
+	"github.com/arbitron/arbitron/domain/runner"
 	settingsdomain "github.com/arbitron/arbitron/domain/settings"
 )
 
@@ -61,6 +62,12 @@ type modelRefreshDeps struct {
 	// receiver transport because the guard refuses loopback destinations. It
 	// must never be the unguarded environment-proxy client.
 	AnnouncementClient *http.Client
+	// RefreshAdmission gates the authorized manual refresh before it enters the
+	// coordinator (and its announcement drain). Nil keeps callers admitted.
+	RefreshAdmission func() bool
+	// DiscoveryAdmission gates cold following-profile discovery after local
+	// metadata and persisted-proof lookup. Nil keeps callers admitted.
+	DiscoveryAdmission func() bool
 }
 
 // announcementTimeout bounds one webhook attempt end to end; the sender clamps
@@ -173,9 +180,30 @@ func newModelRefresh(d modelRefreshDeps) (*modelRefresh, error) {
 		return nil, fmt.Errorf("model refresh announcer: %w", err)
 	}
 	coordinator := modelcatalog.NewRefreshCoordinator(service.Refresh)
-	admin := &modelcatalog.AdminService{Store: d.Store, Refresh: coordinator.Refresh}
+	adminRefresh := coordinator.Refresh
+	if d.RefreshAdmission != nil {
+		admit := d.RefreshAdmission
+		adminRefresh = func(ctx context.Context) (modelcatalog.RefreshReport, error) {
+			if !admit() {
+				return modelcatalog.RefreshReport{}, runner.ErrRunnerInventoryNotReady
+			}
+			return coordinator.Refresh(ctx)
+		}
+	}
+	admin := &modelcatalog.AdminService{Store: d.Store, Refresh: adminRefresh}
+	var discoveryAdmission func() error
+	if d.DiscoveryAdmission != nil {
+		admit := d.DiscoveryAdmission
+		discoveryAdmission = func() error {
+			if !admit() {
+				return runner.ErrRunnerInventoryNotReady
+			}
+			return nil
+		}
+	}
 	candidates, err := modelcatalog.NewCandidateService(modelcatalog.CandidateDeps{
 		Store: d.Store, Inventory: d.Inventory, Pipeline: pipeline, Coordinator: coordinator, Gate: d.Gate, Mapper: mapper, Clock: clock,
+		DiscoveryAdmission: discoveryAdmission,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("model refresh candidate source: %w", err)

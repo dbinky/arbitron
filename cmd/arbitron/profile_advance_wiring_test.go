@@ -72,6 +72,7 @@ profiles:
 	ds, err := initDomain(context.Background(), path)
 	require.NoError(t, err)
 	defer ds.Close(context.Background())
+	settleRunnerInventoryForTest(t, ds)
 	// Release the leaf before closing the stack even if an assertion fails.
 	defer func() { _ = os.WriteFile(releaseFile, nil, 0600) }()
 	admin := adminCtxForLocalUser(t, ds)

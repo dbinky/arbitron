@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -13,27 +14,28 @@ import (
 
 // streamSelectorFor returns the session-aware routed stream selector when a
 // pin lookup is wired, else the Phase 1 selector (AffinityBuiltIn).
-func streamSelectorFor(inner engine.InteractiveStreamSelector, d dispatcher, pins SessionPins) engine.InteractiveStreamSelector {
+func streamSelectorFor(inner engine.InteractiveStreamSelector, d dispatcher, pins SessionPins, timeout ...time.Duration) engine.InteractiveStreamSelector {
 	if pins == nil {
-		return newRoutingStreamSelector(inner, d)
+		return newRoutingStreamSelector(inner, d, timeout...)
 	}
 	if inner == nil || d == nil {
 		panic("runner: session routing stream selector requires inner selector and dispatcher")
 	}
-	return &sessionRoutingStreamSelector{inner: inner, d: d, pins: pins}
+	return &sessionRoutingStreamSelector{inner: inner, d: d, pins: pins, timeout: firstTimeout(timeout)}
 }
 
 type sessionRoutingStreamSelector struct {
-	inner engine.InteractiveStreamSelector
-	d     dispatcher
-	pins  SessionPins
+	inner   engine.InteractiveStreamSelector
+	d       dispatcher
+	pins    SessionPins
+	timeout time.Duration
 }
 
 func (s *sessionRoutingStreamSelector) StreamProviderFor(b provider.ResolvedBinding) (engine.ChatProvider, error) {
 	if _, err := s.inner.StreamProviderFor(b); err != nil {
 		return nil, err
 	}
-	return &sessionRoutedStream{routedChat: routedChat{d: s.d, b: b, affinity: AffinitySession}, pins: s.pins}, nil
+	return &sessionRoutedStream{routedChat: routedChat{d: s.d, b: b, affinity: AffinitySession, timeout: s.timeout}, pins: s.pins}, nil
 }
 
 // sessionRoutedStream is routedChat whose StreamChat places on the session pin.
@@ -51,7 +53,7 @@ func (p *sessionRoutedStream) StreamChat(ctx context.Context, req engine.ChatReq
 		return nil, err
 	}
 	r := req
-	job := StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r}
+	job := StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r, RegistrationTimeout: p.timeout}
 	if si, ok := engine.StepIdentityFromContext(ctx); ok && strings.HasPrefix(si.OperationID, "resolution/") {
 		res, ok := engine.ResolutionResourceFromContext(ctx)
 		if !ok {
