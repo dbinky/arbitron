@@ -41,7 +41,7 @@ covers these three skills (`repairedAgentDocs`, at the paths METHOD-P0 moves
 them to) and every skill in `pluginSkillDocs()`. This slice runs only after the
 0120 gate change is merged and live.
 
-## Task 1: The arb-only contract, red
+## Task 1: Enforce the arb-only contract and switch the three skills to arb
 
 - [ ] Add the root test `tests/arb/plugin-skills-arb-only.bats:every plugin skill names real arb commands and no MCP tool`
   in a new file `tests/arb/plugin-skills-arb-only.bats`, which `load`s
@@ -61,9 +61,6 @@ them to) and every skill in `pluginSkillDocs()`. This slice runs only after the
   `MCP tool` nor `MCP server is connected`.
 - [ ] Run `bats tests/arb/plugin-skills-arb-only.bats` and confirm the root
   test fails.
-
-## Task 2: Switch the three skills to arb
-
 - [ ] In `plugin/skills/workflow-running/SKILL.md`, delete the "MCP tool"
   column from every command table, and replace the paragraph that begins
   "If `arb` is not available but the Arbitron MCP server is connected" with:
