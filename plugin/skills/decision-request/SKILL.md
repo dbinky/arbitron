@@ -97,5 +97,6 @@ describes:
    records, and update the index.
 3. State the outcome as the rule in every document the answer changes and every
    document downstream of it.
-4. Run the redaction check again, and tell the other sessions, including any
-   waiting on the blocked run (`arb instance get <instance-id>`).
+4. Run the redaction check again, and publish nothing until it passes. Then
+   tell the other sessions, including any waiting on the blocked run
+   (`arb instance get <instance-id>`).
