@@ -19,14 +19,14 @@ the **workflow-running** skill.
 
 ## How to reach Arbitron
 
-Use the `arb` command-line client by default. If only the Arbitron MCP server is
-connected, use the MCP tool in the same row; it returns the same JSON.
+Use the `arb` command-line client by default. If `arb` is not on PATH, install
+it with Arbitron's installer.
 
-| Task                              | `arb` command                                        | MCP tool          |
-| --------------------------------- | ---------------------------------------------------- | ----------------- |
-| Find workflows                    | `arb workflow list`                                  | `workflow_list`   |
-| Read definition and input schema  | `arb workflow get <name>`                            | `workflow_get`    |
-| Save trigger configuration        | `arb workflow update <name> --file <manifest.json>`  | `workflow_update` |
+| Task                              | `arb` command                                        |
+| --------------------------------- | ---------------------------------------------------- |
+| Find workflows                    | `arb workflow list`                                  |
+| Read definition and input schema  | `arb workflow get <name>`                            |
+| Save trigger configuration        | `arb workflow update <name> --file <manifest.json>`  |
 
 ## Conversational flow
 

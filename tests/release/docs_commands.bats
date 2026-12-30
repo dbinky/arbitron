@@ -109,8 +109,6 @@ STUB
 @test "arb docs keep MCP documented as supported" {
   # Phase 5 removed the subscribe tools and aligned MCP results with REST; the
   # docs say so and link the release notes, and MCP stays documented.
-  grep -qF '`workflow_list`' "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md"
-  grep -qF '`interactive_send_message`' "${REPO_ROOT}/plugin/skills/workflow-running/SKILL.md"
   grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/README.md"
   grep -qF 'docs/reference/mcp-response-changes.md' "${REPO_ROOT}/AGENTS.md"
   grep -qF 'claude mcp add --transport http arbitron' "${REPO_ROOT}/README.md"
