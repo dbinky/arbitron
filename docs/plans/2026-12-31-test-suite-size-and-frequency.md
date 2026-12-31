@@ -347,7 +347,8 @@ finish.
   test title per line. Prints `{removed, lost_lines}`, lines as `file:line`.
 - `shell-prune.sh faults <suite.bats> <remove-file> <patch-dir>`: applies each
   `*.patch` alone in a temporary copy, then runs the whole suite and the reduced
-  suite. Prints `{patches, lost, not_caught_before, incomplete}`.
+  suite. Prints `{patches, lost, not_caught_before, incomplete}`, and since the
+  final review also `{not_caught_by_batch, unproven, caught_by}`.
 
 Exit codes match Task 7. `not_caught_before` also refuses the batch, because such a
 patch proves nothing.
@@ -380,6 +381,13 @@ drives `scripts/arb/lib/epic-plans.sh`.
 
 **The batch procedure (Tasks 10 to 12 reuse it):**
 
+The order matters, because both tools judge the commit that is checked out:
+
+1. Commit any merged tests and the fault patches first.
+2. Run the evidence at that commit, while the removed tests still exist.
+3. Record the commit's SHA with the evidence.
+4. Make a commit that only removes the listed tests.
+
 - [ ] **Candidates.** List tests that add no unique coverage, plus near-copies.
   Group them by the behavior they check. Mark protected tests and take them out.
 - [ ] **Choose.** For each group, keep the cheapest test that catches the failure,
@@ -389,13 +397,17 @@ drives `scripts/arb/lib/epic-plans.sh`.
   the removed tests exercise, in `docs/evidence/pruning/<slice>/`. For Go, run
   `gremlins unleash <package> --output <file>` before and after, using
   `--exclude-files` to keep to the source files the removed tests cover. If that
-  takes over 4 hours, shrink the batch.
+  takes over 4 hours, shrink the batch. Record the commit each report was made at,
+  and confirm with `git diff` that the production files are identical in the two.
+  If a mutant times out afterwards, rerun with a larger `--timeout-coefficient`.
 - [ ] **Evidence.** Run `check` and `faults` on the whole batch. Expected: exit 0 from
   both. Return any test behind a loss to the suite and run both again.
 - [ ] **Record.** In `docs/evidence/pruning/<slice>/README.md`, list each removed
-  test, what still checks that behavior, and the evidence.
-- [ ] **Review.** A fresh reviewer checks every removal against that record and reruns
-  `check` and `faults`. Name any protected test to the owner first.
+  test, what still checks that behavior, the evidence and the SHA it was run at.
+- [ ] **Remove.** Delete the listed tests in a commit that changes nothing else.
+- [ ] **Review.** A fresh reviewer checks every removal against that record, reruns
+  `check` and `faults` at the recorded SHA, and checks that the removal commit
+  removes only the listed tests. Name any protected test to the owner first.
 - [ ] **Report** tests before and after, suite minutes before and after, faults
   planted, tests returned, and the hours the batch cost.
 
@@ -426,6 +438,10 @@ Use Task 9's procedure, one suite per slice, in order of minutes in the last CI 
 
 ### Task 11: Prune `cmd/arbitron`
 
+- [ ] **Blocks every Go batch.** Make `testprune check` measure coverage across the
+  module (`-coverpkg`), and run gremlins so that each mutant meets the tests of the
+  packages that depend on it. Today both see one package, so a test that is the
+  only check of another package's code looks safe to remove.
 - [ ] Run `testprune overlap -pkg ./cmd/arbitron`, with a browser, when the host is
   quiet. Split it across several sessions if needed.
 - [ ] For each of the 40 slowest tests, find the lower-level tests of the same
@@ -437,6 +453,10 @@ Use Task 9's procedure, one suite per slice, in order of minutes in the last CI 
 
 ### Task 12: Prune the core packages
 
+- [ ] **Blocks every Go batch.** Confirm that Task 11's first step has merged:
+  module-wide coverage in `testprune check`, and gremlins running the tests of
+  dependent packages. Without it, a test that is the only check of another
+  package's code looks safe to remove.
 - [ ] Use Task 9's procedure on `domain/engine`, then `domain/workflow`, then
   `adapter/http`, starting with tests that share an identical coverage footprint.
 - [ ] Do not report time saved as the benefit. Report tests and lines removed.

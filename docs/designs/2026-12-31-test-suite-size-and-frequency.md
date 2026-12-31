@@ -1,5 +1,11 @@
 # Test suite size and run frequency
 
+> **Replaced in part.** [The plan](../plans/2026-12-31-test-suite-size-and-frequency.md)
+> takes Go faults from gremlins directly, not from `samples/harden`, and runs the
+> pilot on `tests/arb/epic-plans.bats`, not `gates.bats`.
+> [0216](../decisions/0216-test-suite-work-is-built-by-subagents.md) has subagents
+> build the work, not the ARB workflows.
+
 - **Status:** Approved by the owner, 2026-12-31
 - **Builds on:** decisions 0063, 0120, 0128, 0143, 0166, 0171, 0193 and 0196
 
