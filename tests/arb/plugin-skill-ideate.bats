@@ -133,3 +133,20 @@ handoff_block() {
   assert_has "$f" 'make it happen'
   assert_has "$f" 'One question at a time'
 }
+
+@test "the ideate handoff follows the goal skill's full procedure" {
+  local f=plugin/skills/ideate/SKILL.md
+  assert_links "$f" ../goal/SKILL.md
+  assert_has "$f" 'Follow the whole [`goal` skill]'
+  assert_has "$f" 'Gather the objective'
+  assert_has "$f" 'constraints'
+  assert_has "$f" 'evidence that proves'
+  assert_has "$f" 'stop conditions'
+  assert_has "$f" 'Once the owner agrees'
+
+  local block="$BATS_TEST_TMPDIR/goal-block.md"
+  handoff_block "$f" > "$block"
+  assert_has "$block" 'Any other standing constraint the owner names'
+  assert_has "$block" 'Any other condition the owner names'
+  assert_has "$block" 'rather than accepting a weaker panel'
+}

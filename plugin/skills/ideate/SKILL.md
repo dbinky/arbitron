@@ -62,13 +62,25 @@ Show the owner the doc and revise it until they approve it.
 
 ## Hand over the goal
 
-Build the goal statement the way the `goal` skill does: same five sections,
-same rules about not inventing what the record does not settle. Its unit is one
-epic. You cannot start `/goal` yourself, since it is a built-in command, so the
-owner types or pastes it, ideally in a fresh orchestrator session so this
-brainstorm does not ride along.
+Follow the whole [`goal` skill](../goal/SKILL.md) to build the goal
+statement, not only the template below:
 
-Fill in every `<placeholder>`, then print the exact line below followed by the
+- Work through its "Gather the objective" steps, one question at a time:
+  objective, constraints, extension points, done-when conditions with the
+  evidence that proves each, stop conditions, and merge and prod rules. Carry
+  over what the owner already agreed in the idea doc and ask for the rest.
+- Do not invent what the record does not settle; name it as an open question or
+  a stop condition. A default on an open question in the idea doc is not the
+  owner's agreement.
+- Name the method pieces as that skill does.
+- Show the owner the completed statement and revise it until they agree to it.
+
+The goal's unit is one epic. You cannot start `/goal` yourself, since it is a
+built-in command, so the owner types or pastes it, ideally in a fresh
+orchestrator session so this brainstorm does not ride along.
+
+Once the owner agrees, fill in every `<placeholder>` (drop an optional line the
+owner has nothing for), then print the exact line below followed by the
 completed goal in a fenced block. That is the last thing you print.
 
 Type this as your goal statement:
@@ -90,6 +102,7 @@ Ship <the feature> as one epic, as described in docs/ideas/<slug>.md.
   after gates pass, cross-family judges approve and CI is green>.
 - Prod rule: <the owner's prod rule; by default promotion follows the
   maintenance hold protocol and no session restarts the server outside it>.
+- <Any other standing constraint the owner names.>
 
 ## Stop conditions
 
@@ -99,8 +112,9 @@ Ship <the feature> as one epic, as described in docs/ideas/<slug>.md.
 - An irreversible step, anything about money, production outside promotion, or
   another person waits for the owner's answer.
 - A risk tier that cannot seat its required cross-family judges stops and asks
-  the owner.
+  the owner rather than accepting a weaker panel.
 - The work outgrows one epic.
+- <Any other condition the owner names.>
 
 ## Done when
 
