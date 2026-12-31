@@ -1,0 +1,272 @@
+#!/usr/bin/env bats
+#
+# The plugin's maintenance hook refuses run actions while the hold flag
+# (~/.arbitron/maintenance) exists, except the hold's own keyed resume. Every
+# test runs with a fresh temporary HOME; submitted commands are never executed.
+
+bats_require_minimum_version 1.5.0
+
+FLAG_K1='{"who": "test", "why": "test", "hold": "k1", "paused": ["11111111-1111-1111-1111-111111111111"]}'
+
+BLOCKED_COMMANDS=(
+  'arb instance trigger demo'
+  'arb instance retry x'
+  'arb instance rerun x'
+  'arb instance cancel x'
+  'arb schedule run-now x'
+  'echo ok && arb instance retry x'
+  'arb instance resume 11111111-1111-1111-1111-111111111111'
+  'arb instance resume x --hold k2'
+  'arb instance resume x --hold=k2'
+  'arb instance resume x --hold k1 extra'
+  'arb --table instance resume x --hold k1'
+  'arb instance resume x --hold k1;'
+  'arb instance resume x --hold "k1"'
+  'arb instance  resume x --hold k1'
+  'arb instance resume x_y --hold k1'
+  'arb instance resume x --hold k1 && arb instance retry x'
+  'ARB_SERVER=x arb instance trigger demo'
+  'bash -c "arb instance retry x"'
+  'echo "retry with arb"'
+  'git commit -m "docs: when to retry with arb"'
+  '/bin/arb instance trigger demo'
+)
+
+# Raw tool_input JSON, for the commands that carry control characters.
+BLOCKED_BASH_INPUTS=(
+  '{"command":"arb instance\tresume x --hold k1"}'
+  '{"command":"arb instance resume x --hold k1\necho ok"}'
+  '{"command":"cat <<'\''EOF'\''\narb instance trigger demo\nEOF"}'
+)
+
+# "<tool_name> <tool_input_json>"
+BLOCKED_MCP=(
+  'mcp__arbitron__instance_trigger {}'
+  'mcp__arbitron__instance_cancel {}'
+  'mcp__arbitron__instance_resume {"id": "11111111-1111-1111-1111-111111111111"}'
+  'mcp__plugin_arbitron_arbitron__instance_resume {"id": "11111111-1111-1111-1111-111111111111"}'
+  'mcp__arbitron__instance_resume {"id": "x", "hold": "k2"}'
+  'mcp__plugin_arbitron_arbitron__instance_trigger {}'
+  'mcp__plugin_arbitron_arbitron__schedule_run_now {}'
+)
+
+ALLOWED_MCP=(
+  'mcp__plugin_arbitron_arbitron__instance_list {}'
+  'mcp__arbitron__instance_resume {"id": "x", "hold": "k1"}'
+  'mcp__plugin_arbitron_arbitron__instance_resume {"id": "x", "hold": "k1"}'
+  'mcp__arbitron__instance_pause {"id": "x"}'
+  'mcp__plugin_arbitron_arbitron__instance_pause {"id": "x"}'
+)
+
+ALLOWED_COMMANDS=(
+  'arb instance resume x --hold k1'
+  'arb instance resume x --hold=k1'
+  'arb instance list'
+  'arb instance get x'
+  'arb trace get'
+  'arb instance pause x'
+  'git status'
+  'echo retry'
+  'echo arb retrying rerun_extra pre-trigger cancel2 run-nowish'
+  'echo myarb arb-extra arb_extra arb2 retry'
+  'echo arb RETRY'
+)
+
+PADDED_RESUME_INPUT='{"command":" \tarb instance resume x --hold k1\n "}'
+
+ASSIGNMENT_COMMAND='LABEL=${LABEL:-two words} arb instance trigger demo'
+DESCRIPTOR_COMMAND='arb instance {fd}>&2 trigger demo'
+CONTINUED_INPUT='{"command":"arb instance >\\\n&2 trigger demo"}'
+NESTED_COMMAND='bash -c "arb instance resume x --hold=k1 $(echo --hold=k2)"'
+
+setup() {
+  cd "$BATS_TEST_DIRNAME/../.." || return 1
+  HOME="$(mktemp -d)" || return 1
+  export HOME
+  mkdir -p "$HOME/.arbitron"
+}
+
+teardown() {
+  rm -rf "${HOME:?}"
+}
+
+write_flag() {
+  printf '%s' "$1" > "$HOME/.arbitron/maintenance"
+}
+
+bash_input() {
+  jq -cn --arg c "$1" '{command: $c}'
+}
+
+# hold_call <hook> <tool_name> <tool_input_json>: sets hold_status, hold_stderr.
+hold_call() {
+  hold_status=0
+  hold_stderr="$(printf '{"tool_name": "%s", "tool_input": %s}' "$2" "$3" \
+    | bash "$1" 2>&1 >/dev/null)" || hold_status=$?
+}
+
+expect_allowed() {
+  [ "$hold_status" -eq 0 ] || { echo "blocked ($hold_status): $1: $hold_stderr"; return 1; }
+}
+
+expect_refused() {
+  [ "$hold_status" -eq 2 ] || { echo "not blocked ($hold_status): $1: $hold_stderr"; return 1; }
+  [[ "$hold_stderr" == *".arbitron/maintenance"* ]] || { echo "flag not named: $1: $hold_stderr"; return 1; }
+}
+
+expect_blocked_k1() {
+  expect_refused "$1" || return 1
+  [[ "$hold_stderr" == *"arb instance resume <id> --hold k1"* ]] \
+    || { echo "allowed form missing: $1: $hold_stderr"; return 1; }
+}
+
+expect_no_keyed_resume() {
+  expect_refused "$1" || return 1
+  [[ "$hold_stderr" == *"no Bash keyed resume is available"* ]] \
+    || { echo "missing no-keyed-resume notice: $1: $hold_stderr"; return 1; }
+}
+
+@test "the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads" {
+  hold_call plugin/hooks/maintenance-hold.sh Bash '{"command": "arb instance trigger demo"}'
+  expect_allowed "trigger without flag"
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x"}'
+  expect_allowed "resume without flag"
+
+  write_flag "$FLAG_K1"
+
+  local c i
+  for c in "${BLOCKED_COMMANDS[@]}"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$c")"
+    expect_blocked_k1 "$c"
+  done
+  for i in "${BLOCKED_BASH_INPUTS[@]}"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$i"
+    expect_blocked_k1 "$i"
+  done
+  for c in "${BLOCKED_MCP[@]}"; do
+    hold_call plugin/hooks/maintenance-hold.sh "${c%% *}" "${c#* }"
+    expect_blocked_k1 "$c"
+  done
+  for c in "${ALLOWED_MCP[@]}"; do
+    hold_call plugin/hooks/maintenance-hold.sh "${c%% *}" "${c#* }"
+    expect_allowed "$c"
+  done
+  for c in "${ALLOWED_COMMANDS[@]}"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$c")"
+    expect_allowed "$c"
+  done
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$PADDED_RESUME_INPUT"
+  expect_allowed "$PADDED_RESUME_INPUT"
+
+  write_flag '{"who": "test", "why": "test", "hold": "k.1_a:b-c"}'
+  for c in 'arb instance resume A-1 --hold k.1_a:b-c' 'arb instance resume A-1 --hold=k.1_a:b-c'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$c")"
+    expect_allowed "$c"
+  done
+}
+
+@test "the maintenance hold hook blocks assignment expansions" {
+  write_flag "$FLAG_K1"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$ASSIGNMENT_COMMAND")"
+  expect_blocked_k1 "$ASSIGNMENT_COMMAND"
+}
+
+@test "the maintenance hold hook blocks descriptor redirections" {
+  write_flag "$FLAG_K1"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$DESCRIPTOR_COMMAND")"
+  expect_blocked_k1 "$DESCRIPTOR_COMMAND"
+}
+
+@test "the maintenance hold hook blocks continued redirections" {
+  write_flag "$FLAG_K1"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$CONTINUED_INPUT"
+  expect_blocked_k1 "$CONTINUED_INPUT"
+}
+
+@test "the maintenance hold hook blocks nested substitutions in a quoted resume" {
+  write_flag "$FLAG_K1"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$NESTED_COMMAND")"
+  expect_blocked_k1 "$NESTED_COMMAND"
+}
+
+@test "the maintenance hold hook allows every input without a flag" {
+  local c i
+  for c in "${BLOCKED_COMMANDS[@]}" "${ALLOWED_COMMANDS[@]}" \
+    "$ASSIGNMENT_COMMAND" "$DESCRIPTOR_COMMAND" "$NESTED_COMMAND" \
+    'arb instance resume A-1 --hold k.1_a:b-c' 'arb instance resume A-1 --hold=k.1_a:b-c'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$c")"
+    expect_allowed "$c"
+  done
+  for i in "${BLOCKED_BASH_INPUTS[@]}" "$PADDED_RESUME_INPUT" "$CONTINUED_INPUT"; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$i"
+    expect_allowed "$i"
+  done
+  for c in "${BLOCKED_MCP[@]}" "${ALLOWED_MCP[@]}" 'mcp__arbitron__instance_resume {"id": "x"}'; do
+    hold_call plugin/hooks/maintenance-hold.sh "${c%% *}" "${c#* }"
+    expect_allowed "$c"
+  done
+
+  run bash plugin/hooks/maintenance-hold.sh <<< 'not json'
+  [ "$status" -eq 0 ]
+}
+
+@test "the maintenance hold hook blocks on a flag that is not JSON and on input it cannot parse" {
+  local c
+
+  write_flag 'held'
+  for c in 'arb instance resume x' 'arb instance resume x --hold k1' 'arb instance trigger demo'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "$c")"
+    expect_no_keyed_resume "$c"
+  done
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance list')"
+  expect_allowed "list under non-JSON flag"
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "k1"}'
+  expect_no_keyed_resume "MCP resume under non-JSON flag"
+
+  local flag key
+  for flag in '{"who": "test", "why": "test"}|k1' '{"hold": 1}|1' '{"hold": "k1\n"}|k1' \
+    '{"hold": "k1"} {"hold": "k1"}|k1' '{"hold": ""}|'; do
+    write_flag "${flag%|*}"
+    key="${flag##*|}"
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "arb instance resume x --hold $key")"
+    expect_refused "Bash resume under $flag"
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume "{\"id\": \"x\", \"hold\": \"$key\"}"
+    expect_refused "MCP resume under $flag"
+  done
+
+  write_flag '{"hold": "k/1"}'
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k/1')"
+  expect_no_keyed_resume "key outside the Bash form"
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "k/1"}'
+  expect_allowed "MCP resume with k/1"
+
+  local input
+  for flag in 'held' "$FLAG_K1"; do
+    write_flag "$flag"
+    for input in 'not json' '' '[]' '{"tool_input": {}}' '{"tool_name": "Bash", "tool_input": {}}' \
+      '{"tool_name": "Bash", "tool_input": {"command": "git status"}} trailing'; do
+      run --separate-stderr bash plugin/hooks/maintenance-hold.sh <<< "$input"
+      [ "$status" -eq 2 ] || { echo "not blocked: $input"; return 1; }
+      [[ "$stderr" == *".arbitron/maintenance"* ]]
+    done
+  done
+}
+
+@test "claude loads the maintenance hold hook from the plugin" {
+  local h
+  h="$(mktemp -d)"
+  run --separate-stderr env -i PATH="$PATH" HOME="$h" claude plugin validate --json plugin
+  rm -rf "${h:?}"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .success == true
+    and any(.provides.hooks[];
+      .event == "PreToolUse" and .matcher == "Bash"
+      and (.command | contains("maintenance-hold.sh")))
+    and any(.provides.hooks[];
+      .event == "PreToolUse" and (.command | contains("maintenance-hold.sh"))
+      and (.matcher as $m
+        | ("mcp__arbitron__instance_resume" | test($m))
+        and ("mcp__plugin_arbitron_arbitron__instance_resume" | test($m))))'
+  [ -x plugin/hooks/maintenance-hold.sh ]
+}

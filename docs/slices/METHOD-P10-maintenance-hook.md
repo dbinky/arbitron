@@ -101,7 +101,7 @@ live.
 
 ## Task 1: Test and write the maintenance hook
 
-- [ ] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
+- [x] Add the root test `tests/arb/plugin-maintenance-hold.bats:the maintenance hold hook blocks every run action while the flag exists except its own keyed resume and passes reads`
   in a new file `tests/arb/plugin-maintenance-hold.bats`. Its `setup` `cd`s to
   the repository root (`$BATS_TEST_DIRNAME/../..`) and sets `HOME` to a fresh
   `mktemp -d` directory with an `.arbitron` folder; a local function
@@ -164,7 +164,7 @@ live.
   Also require exit 0 for `instance_pause` under both MCP names. Change
   the fixture's `"hold"` to `"k.1_a:b-c"` and require exit 0 for both
   exact Bash forms with that key and id `A-1`.
-- [ ] In the same file, add
+- [x] In the same file, add
   these four separate tests, each writing the `k1` flag from the root test,
   calling `hold_call` with `plugin/hooks/maintenance-hold.sh`, `Bash` and
   the stated literal command, and asserting exit 2 and stderr naming
@@ -207,9 +207,9 @@ live.
   matcher, as a regular expression, matches both
   `mcp__arbitron__instance_resume` and
   `mcp__plugin_arbitron_arbitron__instance_resume`).
-- [ ] Run `bats tests/arb/plugin-maintenance-hold.bats` and confirm all eight
+- [x] Run `bats tests/arb/plugin-maintenance-hold.bats` and confirm all eight
   tests fail.
-- [ ] Write `plugin/hooks/maintenance-hold.sh` (bash, `set -u`, `jq`): read
+- [x] Write `plugin/hooks/maintenance-hold.sh` (bash, `set -u`, `jq`): read
   stdin once; exit 0 when `$HOME/.arbitron/maintenance` does not exist; exit 2
   when the input does not parse; classify the call as described above,
   using whole-word textual matching and the exact full-string exception
@@ -222,10 +222,10 @@ live.
   `arb instance resume <id> --hold <key>` with the flag's actual key
   substituted as described above, to stderr and exit 2; exit 0 otherwise.
   It reads nothing from the flag but `"hold"`. Make it executable.
-- [ ] Write `plugin/hooks/hooks.json`: one `PreToolUse` entry with matcher
+- [x] Write `plugin/hooks/hooks.json`: one `PreToolUse` entry with matcher
   `Bash` and one with matcher
   `mcp__(arbitron|plugin_arbitron_arbitron)__(instance_(trigger|retry|rerun|resume|cancel)|schedule_run_now)`,
   each a `command` hook running `"${CLAUDE_PLUGIN_ROOT}/hooks/maintenance-hold.sh"`
   (the placeholder in double quotes).
-- [ ] Run `bats tests/arb/plugin-maintenance-hold.bats` and
+- [x] Run `bats tests/arb/plugin-maintenance-hold.bats` and
   `bats tests/arb/plugin-layout.bats`; both pass.
