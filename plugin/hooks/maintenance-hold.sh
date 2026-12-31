@@ -12,6 +12,7 @@ flag="${HOME-}/.arbitron/maintenance"
 # All matching happens inside jq, so the decoded strings are compared intact.
 # shellcheck disable=SC2016
 classify='
+  $docs[0] as $flags |
   def hold_key:
     if ($flags | length) == 1 and ($flags[0] | type) == "object"
       and ($flags[0].hold | type) == "string" and $flags[0].hold != ""
@@ -48,19 +49,32 @@ classify='
   end
 '
 
-# An unreadable or non-JSON flag yields no hold key. Only "hold" is kept: a whole
-# large flag would not fit in one jq argument.
-flags="$(jq -cs 'map(if type == "object" then {hold} else null end)' "$flag" 2>/dev/null)" || flags='[]'
+# jq also accepts numbers and literals that are not JSON (01, +1, .5, nan), so
+# check the flag's raw text first: with every well-formed string emptied, each
+# word left between the punctuation must be a JSON string, number or literal.
+# fromjson then checks the structure.
+# shellcheck disable=SC2016
+read_flag='
+  if (gsub("\"(?:[^\"\\\\\u0000-\u001f]++|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*+\""; "\"\"")
+      | [splits("[ \t\n\r{}\\[\\]:,]+")]
+      | all(.[]; test("\\A(?:|\"\"|true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\z")))
+  then [fromjson | if type == "object" then {hold} else null end]
+  else [] end
+'
+# An unreadable or non-JSON flag yields no hold key. Only "hold" is kept, and it
+# reaches later jq calls as a file: it may be too large for one argument.
+flags="$(jq -Rsc "$read_flag" "$flag" 2>/dev/null)" || flags='[]'
 
-if action="$(printf '%s' "$input" | jq -rs --argjson flags "$flags" "$classify" 2>/dev/null)"; then
+if action="$(printf '%s' "$input" | jq -rs --slurpfile docs <(printf '%s' "$flags") "$classify" 2>/dev/null)"; then
   [ -n "$action" ] || exit 0
 else
   action="this call"
 fi
 
 # The key, only when it fits the exact Bash form.
-key="$(jq -rn --argjson flags "$flags" '
-  if ($flags | length) == 1 and ($flags[0] | type) == "object"
+key="$(printf '%s' "$flags" | jq -r '
+  . as $flags
+  | if ($flags | length) == 1 and ($flags[0] | type) == "object"
     and ($flags[0].hold | type) == "string"
     and ($flags[0].hold | test("\\A[A-Za-z0-9._:-]+\\z"))
   then $flags[0].hold else empty end' 2>/dev/null)" || key=""

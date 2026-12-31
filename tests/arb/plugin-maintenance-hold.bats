@@ -351,3 +351,39 @@ expect_no_keyed_resume() {
   [ "$status" -eq 2 ]
   [[ "$stderr" == *"arb instance resume <id> --hold k1"* ]]
 }
+
+@test "the maintenance hold hook refuses keyed resumes under a flag with nonstandard JSON" {
+  local value flag
+  for value in '[01]' '00' '-01' '+1' '1.' '.5' '1.e3' 'nan' 'NaN' 'Infinity' '-Infinity' '["a", 01]'; do
+    flag="{\"hold\": \"k1\", \"paused\": $value}"
+    write_flag "$flag"
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+    expect_no_keyed_resume "Bash resume under $flag"
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "k1"}'
+    expect_refused "MCP resume under $flag"
+  done
+
+  printf '\357\273\277%s' "$FLAG_K1" > "$HOME/.arbitron/maintenance"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_no_keyed_resume "flag with a byte order mark"
+
+  write_flag '{"hold": "k1", "why": "01 +1 nan \"[.5]\" \\ \u0041", "n": [0, -0, 10, -1.5, 2e3, 4E-2, 1.0e+2, true, false, null, {}, []]}'
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_allowed "keyed resume under a valid flag"
+}
+
+@test "the maintenance hold hook passes reads under a very large hold value" {
+  local pad
+  pad="$(head -c 200000 /dev/zero | tr '\0' a)"
+  printf '{"hold": "%s"}' "$pad" > "$HOME/.arbitron/maintenance"
+
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'git status')"
+  expect_allowed "git status under a large hold value"
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_list '{}'
+  expect_allowed "MCP read under a large hold value"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "{\"command\": \"arb instance resume x --hold $pad\"}"
+  expect_allowed "keyed resume with the large hold value"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance trigger demo')"
+  expect_refused "trigger under a large hold value"
+  [[ "$hold_stderr" == *"arb instance resume <id> --hold $pad"* ]]
+}
