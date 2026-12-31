@@ -894,10 +894,10 @@ publication record.
   `shellcheck scripts/arb/lib/init.sh` green. The remaining gates run
   in the gate nodes (0196); the changed suite must pass under 0143.
   Verify only scoped paths changed and tick every completed step.
-- [ ] Before the task's implementation commit, run `make arb-samples`
+- [x] Before the task's implementation commit, run `make arb-samples`
   and include `samples/_lib/arb/init.sh` in the commit with
   `scripts/arb/lib/init.sh` (0206).
-- [ ] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+- [x] Verify `go test ./samples/ -run TestARBSamples_Root` passes
   before committing.
 
 NOTE: After this slice, item 6 of `scripts/arb/RESIDUAL-RISKS.md` needs
