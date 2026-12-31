@@ -3,6 +3,7 @@ package testprune
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -34,9 +35,68 @@ func command(ctx context.Context, timeout time.Duration, dir, name string, args 
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "", fmt.Errorf("%s timed out after %s", filepath.Base(name), timeout)
 	case err != nil:
-		return "", fmt.Errorf("%s: %w: %s\n%s", filepath.Base(name), err, stderr.String(), stdout.String())
+		return "", fmt.Errorf("%s: %w: %s\n%s", filepath.Base(name), err, stderr.String(), readable(stdout.String()))
 	}
 	return stdout.String(), nil
+}
+
+// event is one line of test2json output.
+type event struct{ Action, Test, Output string }
+
+// events decodes test2json output, keeping any other line as plain output.
+func events(stream string) []event {
+	var out []event
+	for line := range strings.Lines(stream) {
+		var e event
+		if json.Unmarshal([]byte(line), &e) != nil || e.Action == "" {
+			e = event{Action: "output", Output: line}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// readable is the text a run printed, whether or not it was sent as events.
+func readable(stream string) string {
+	var out strings.Builder
+	for _, e := range events(stream) {
+		out.WriteString(e.Output)
+	}
+	return out.String()
+}
+
+// outcomes returns the tests that passed, and those that skipped themselves or a
+// subtest, mapped to what skipped. A skip passes while covering nothing that it
+// would cover elsewhere, so it is evidence of nothing.
+func outcomes(stream string) (passed map[string]bool, skipped map[string]string) {
+	passed, skipped = map[string]bool{}, map[string]string{}
+	for _, e := range events(stream) {
+		top, _, _ := strings.Cut(e.Test, "/")
+		switch {
+		case e.Action == "skip" && e.Test != "":
+			skipped[top] = e.Test
+		case e.Action == "pass":
+			passed[e.Test] = true
+		}
+	}
+	return passed, skipped
+}
+
+// safeGOFLAGS refuses a GOFLAGS, from the environment or `go env -w`, that could
+// change which tests run or whether they run. The list is the one in
+// scripts/ops/go-test-rerun.sh.
+func safeGOFLAGS(ctx context.Context, timeout time.Duration) error {
+	flags, err := command(ctx, timeout, "", "go", "env", "GOFLAGS")
+	if err != nil {
+		return err
+	}
+	for _, f := range strings.Fields(flags) {
+		if f != "-trimpath" && !strings.HasPrefix(f, "-mod=") &&
+			!strings.HasPrefix(f, "-buildvcs=") && !strings.HasPrefix(f, "-tags=") {
+			return fmt.Errorf("GOFLAGS has %s (allowed: -mod= -buildvcs= -trimpath -tags=)", f)
+		}
+	}
+	return nil
 }
 
 // packageDir turns -pkg into an argument the go command reads as a directory,

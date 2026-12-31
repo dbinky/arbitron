@@ -21,6 +21,7 @@ type overlapResult struct {
 	Unique        []string   `json:"unique"`
 	SameFootprint [][]string `json:"same_footprint"`
 	FailedAlone   []string   `json:"failed_alone"`
+	Skipped       []string   `json:"skipped"`
 }
 
 // overlap runs every top-level test alone and compares what each one covers.
@@ -29,6 +30,15 @@ func overlap(ctx context.Context, pkg string, testTimeout, runTimeout time.Durat
 	if err != nil {
 		return nil, err
 	}
+	if err := safeGOFLAGS(ctx, runTimeout); err != nil {
+		return nil, err
+	}
+	// Resolved once, so building the tool never counts against a test.
+	test2json, err := command(ctx, runTimeout, "", "go", "tool", "-n", "test2json")
+	if err != nil {
+		return nil, err
+	}
+	test2json = strings.TrimSpace(test2json)
 	tmp, err := os.MkdirTemp("", "testprune-")
 	if err != nil {
 		return nil, err
@@ -51,6 +61,7 @@ func overlap(ctx context.Context, pkg string, testTimeout, runTimeout time.Durat
 
 	footprints := make([]blocks, len(names))
 	failures := make([]error, len(names))
+	skips := make([]bool, len(names))
 	slots := make(chan struct{}, parallelTests)
 	var wg sync.WaitGroup
 	for i, name := range names {
@@ -58,10 +69,15 @@ func overlap(ctx context.Context, pkg string, testTimeout, runTimeout time.Durat
 		wg.Go(func() {
 			defer func() { <-slots }()
 			profile := filepath.Join(tmp, fmt.Sprintf("%d.out", i))
-			_, failures[i] = command(ctx, testTimeout, dir, binary,
-				"-test.run="+exactly(name), "-test.count=1", "-test.paniconexit0",
+			output, err := command(ctx, testTimeout, dir, test2json, binary,
+				"-test.v=test2json", "-test.run="+exactly(name), "-test.count=1", "-test.paniconexit0",
 				"-test.timeout="+testTimeout.String(), "-test.coverprofile="+profile)
-			if failures[i] == nil {
+			passed, skipped := outcomes(output)
+			_, skips[i] = skipped[name]
+			if err == nil && !skips[i] && !passed[name] {
+				err = fmt.Errorf("%s did not run", name)
+			}
+			if failures[i] = err; err == nil {
 				footprints[i], failures[i] = covered(profile)
 			}
 		})
@@ -72,19 +88,25 @@ func overlap(ctx context.Context, pkg string, testTimeout, runTimeout time.Durat
 		return nil, err
 	}
 
-	passed := map[string]blocks{}
-	result := &overlapResult{Tests: []string{}, FailedAlone: []string{}}
+	footprint := map[string]blocks{}
+	var compared []string
+	result := &overlapResult{Tests: []string{}, FailedAlone: []string{}, Skipped: []string{}}
 	for i, name := range names {
 		if failures[i] != nil {
 			result.FailedAlone = append(result.FailedAlone, name)
 			continue
 		}
 		result.Tests = append(result.Tests, name)
-		passed[name] = footprints[i]
+		if skips[i] {
+			result.Skipped = append(result.Skipped, name)
+			continue
+		}
+		compared = append(compared, name)
+		footprint[name] = footprints[i]
 	}
-	result.GreedyKeep = greedyKeep(result.Tests, passed)
-	result.Unique = unique(result.Tests, passed)
-	result.SameFootprint = sameFootprint(result.Tests, passed)
+	result.GreedyKeep = greedyKeep(compared, footprint)
+	result.Unique = unique(compared, footprint)
+	result.SameFootprint = sameFootprint(compared, footprint)
 	return result, nil
 }
 

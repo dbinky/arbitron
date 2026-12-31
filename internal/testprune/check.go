@@ -27,6 +27,9 @@ func check(ctx context.Context, pkg, removeFile string, runTimeout time.Duration
 	if err != nil {
 		return nil, err
 	}
+	if err := safeGOFLAGS(ctx, runTimeout); err != nil {
+		return nil, err
+	}
 	listing, err := command(ctx, runTimeout, "", "go", "test", "-list=.", dir)
 	if err != nil {
 		return nil, err
@@ -38,21 +41,28 @@ func check(ctx context.Context, pkg, removeFile string, runTimeout time.Duration
 		}
 	}
 
+	// Package initialisation alone covers blocks, so coverage cannot judge this.
+	if len(batch) > 0 && len(batch) == len(known) {
+		return nil, fmt.Errorf("the batch removes every test in %s", pkg)
+	}
+
 	tmp, err := os.MkdirTemp("", "testprune-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	run := func(profile string, extra ...string) (blocks, error) {
+	run := func(profile string, extra ...string) (blocks, string, error) {
 		profile = filepath.Join(tmp, profile)
 		args := append([]string{"test", "-count=1", "-timeout=" + runTimeout.String(), "-coverprofile=" + profile}, extra...)
-		if _, err := command(ctx, runTimeout, "", "go", append(args, dir)...); err != nil {
-			return nil, err
+		output, err := command(ctx, runTimeout, "", "go", append(args, dir)...)
+		if err != nil {
+			return nil, "", err
 		}
-		return covered(profile)
+		got, err := covered(profile)
+		return got, output, err
 	}
 
-	full, err := run("full.out")
+	full, output, err := run("full.out", "-json")
 	if err != nil {
 		return nil, fmt.Errorf("the package run before removal: %w", err)
 	}
@@ -60,10 +70,13 @@ func check(ctx context.Context, pkg, removeFile string, runTimeout time.Duration
 	if len(batch) == 0 {
 		return result, nil
 	}
+	if err := allPassed(batch, output); err != nil {
+		return nil, err
+	}
 	if len(full) == 0 {
 		return nil, errors.New("the package run covered no blocks, so coverage cannot show a removal is safe")
 	}
-	reduced, err := run("reduced.out", "-skip="+exactly(batch...))
+	reduced, _, err := run("reduced.out", "-skip="+exactly(batch...))
 	if err != nil {
 		return nil, fmt.Errorf("the package run without the batch: %w", err)
 	}
@@ -74,6 +87,21 @@ func check(ctx context.Context, pkg, removeFile string, runTimeout time.Duration
 	}
 	slices.Sort(result.LostBlocks)
 	return result, nil
+}
+
+// allPassed requires every test of the batch to have run to the end, subtests
+// included.
+func allPassed(batch []string, output string) error {
+	passed, skipped := outcomes(output)
+	for _, name := range batch {
+		if what, ok := skipped[name]; ok {
+			return fmt.Errorf("%s skipped, so its coverage here proves nothing", what)
+		}
+		if !passed[name] {
+			return fmt.Errorf("%s did not pass in the package run, so its coverage is unknown", name)
+		}
+	}
+	return nil
 }
 
 // readBatch reads one test name per line, ignoring blank lines.

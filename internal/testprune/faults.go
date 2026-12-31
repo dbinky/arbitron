@@ -36,12 +36,15 @@ func (m mutant) String() string {
 // faults reports the mutants the old suite caught that the pruned suite is not
 // shown to catch. A timeout counts as a catch, as it does in harden's score.
 func faults(beforePath, afterPath string) (*faultsResult, error) {
+	if sameFile(beforePath, afterPath) {
+		return nil, fmt.Errorf("-before and -after are the same file: %s", beforePath)
+	}
 	before, err := readReport(beforePath)
 	if err != nil {
 		return nil, err
 	}
-	if len(before) == 0 {
-		return nil, fmt.Errorf("%s holds no mutants, so it cannot show a removal is safe", beforePath)
+	if !anyRan(before) {
+		return nil, fmt.Errorf("%s holds no mutant that ran, so it cannot show a removal is safe", beforePath)
 	}
 	after, err := readReport(afterPath)
 	if err != nil {
@@ -63,6 +66,24 @@ func faults(beforePath, afterPath string) (*faultsResult, error) {
 	slices.Sort(result.Lost)
 	slices.Sort(result.Incomplete)
 	return result, nil
+}
+
+// sameFile reports whether both paths name one existing file. A missing one is
+// left for readReport to report.
+func sameFile(a, b string) bool {
+	first, errA := os.Stat(a)
+	second, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(first, second)
+}
+
+// anyRan reports whether the tests were run against at least one mutant.
+func anyRan(mutants map[mutant]string) bool {
+	for _, status := range mutants {
+		if status == killed || status == lived || status == timedOut {
+			return true
+		}
+	}
+	return false
 }
 
 // readReport maps each mutant of a gremlins JSON report to its status.

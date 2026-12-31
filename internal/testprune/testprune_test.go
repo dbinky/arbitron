@@ -72,6 +72,9 @@ func module(t *testing.T, files map[string]string) {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
 	t.Chdir(dir)
+	// Keeps the developer's flags out, and lets the build cache reuse a fixture
+	// from one temporary directory to the next.
+	t.Setenv("GOFLAGS", "-trimpath")
 }
 
 func run(args ...string) (code int, stdout, stderr string) {
@@ -119,6 +122,7 @@ func TestRun_RefusesABatchThatLosesCoverage(t *testing.T) {
 		{"an empty batch", "\n", 0, checkReport{[]string{}, []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // Run only reads the fixture.
 			code, stdout, stderr := run("check", "-pkg", "./p", "-remove", batch(t, tc.batch))
 			require.Equal(t, tc.code, code, "stderr: %s", stderr)
 			var got checkReport
@@ -154,7 +158,45 @@ func TestNeeds(t *testing.T) {
 }
 `,
 		// A package with tests and no statements of its own.
-		"bare/bare_test.go": "package bare\n\nimport \"testing\"\n\nfunc TestElsewhere(t *testing.T) {}\n",
+		"bare/bare_test.go": `package bare
+
+import "testing"
+
+func TestElsewhere(t *testing.T) {}
+func TestOther(t *testing.T)     {}
+`,
+		// Tests that skip here prove nothing about what they cover elsewhere.
+		"skips/s.go": "package skips\n\nfunc One() int { return 1 }\n",
+		"skips/s_test.go": `package skips
+
+import "testing"
+
+func TestKeeps(t *testing.T) { One() }
+func TestSkips(t *testing.T) { t.Skip("no database") }
+func TestSub(t *testing.T) {
+	One()
+	t.Run("db", func(t *testing.T) { t.Skip("no database") })
+}
+`,
+		// TestMain keeps TestFiltered from ever running.
+		"filtered/f.go": "package filtered\n\nfunc One() int { return 1 }\n",
+		"filtered/f_test.go": `package filtered
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	flag.Set("test.run", "TestKeeps")
+	os.Exit(m.Run())
+}
+
+func TestKeeps(t *testing.T)    { One() }
+func TestFiltered(t *testing.T) { One() }
+`,
 	})
 
 	for _, tc := range []struct {
@@ -171,8 +213,13 @@ func TestNeeds(t *testing.T) {
 		{"a run that times out", "./p", "TestA\n", []string{"-run-timeout", "1ns"}, "timed out"},
 		{"coverage that proves nothing", "./bare", "TestElsewhere\n", nil, "covered no blocks"},
 		{"a package pattern", "./...", "TestA\n", nil, "not a directory"},
+		{"a test that skips", "./skips", "TestSkips\n", nil, "TestSkips skipped"},
+		{"a skipped subtest", "./skips", "TestSub\n", nil, "TestSub/db skipped"},
+		{"a test that never runs", "./filtered", "TestFiltered\n", nil, "TestFiltered did not pass"},
+		{"every test in the package", "./p", "TestA\nTestB\nTestC\nExampleSign\n", nil, "every test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			args := append([]string{"check", "-pkg", tc.pkg, "-remove", batch(t, tc.batch)}, tc.extra...)
 			code, stdout, stderr := run(args...)
 			assertError(t, code, stdout, stderr, tc.want)
@@ -189,7 +236,6 @@ func TestRun_Overlap(t *testing.T) {
 import (
 	"os"
 	"testing"
-	"time"
 )
 
 func TestB(t *testing.T) { Sign(2) }
@@ -203,22 +249,71 @@ func TestC(t *testing.T)     { Sign(-1) }
 func TestBoth(t *testing.T)  { Sign(1); Sign(-1) }
 func TestZero(t *testing.T)  { Sign(0) }
 func TestFails(t *testing.T) { Sign(0); t.Fatal("boom") }
-func TestHangs(t *testing.T) { time.Sleep(time.Hour) }
+func TestSkips(t *testing.T) { Sign(0); t.Skip("no database") }
+func TestSubSkips(t *testing.T) {
+	Sign(0)
+	t.Run("db", func(t *testing.T) { t.Skip("no database") })
+}
 `,
 		// The external test package may reuse a name; both run under it.
 		"p/x_test.go": "package p_test\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
 	})
 
-	code, stdout, stderr := run("overlap", "-pkg", "./p", "-test-timeout", "20s")
+	code, stdout, stderr := run("overlap", "-pkg", "./p")
 
 	require.Equal(t, 0, code, "stderr: %s", stderr)
 	assert.JSONEq(t, `{
-		"tests": ["TestA", "TestB", "TestBoth", "TestC", "TestZero"],
+		"tests": ["TestA", "TestB", "TestBoth", "TestC", "TestSkips", "TestSubSkips", "TestZero"],
 		"greedy_keep": ["TestBoth", "TestZero"],
 		"unique": ["TestZero"],
 		"same_footprint": [["TestA", "TestB"]],
-		"failed_alone": ["TestFails", "TestHangs"]
+		"failed_alone": ["TestFails"],
+		"skipped": ["TestSkips", "TestSubSkips"]
 	}`, stdout)
+}
+
+// The hanging test has a fixture of its own, so no test that must pass runs
+// under its short allowance.
+func TestRun_OverlapCutsOffAHangingTest(t *testing.T) {
+	module(t, map[string]string{
+		"p/p.go": fixtureSource,
+		"p/p_test.go": "package p\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\n" +
+			"func TestHangs(t *testing.T) { time.Sleep(time.Hour) }\n",
+	})
+
+	code, stdout, stderr := run("overlap", "-pkg", "./p", "-test-timeout", "1s")
+
+	require.Equal(t, 0, code, "stderr: %s", stderr)
+	assert.JSONEq(t, `{"tests": [], "greedy_keep": [], "unique": [], "same_footprint": [],
+		"failed_alone": ["TestHangs"], "skipped": []}`, stdout)
+}
+
+func TestRun_RefusesGOFLAGSThatCouldHideTests(t *testing.T) {
+	module(t, map[string]string{"p/p.go": fixtureSource, "p/p_test.go": fixtureTests})
+	remove := batch(t, "TestA\n")
+	check := []string{"check", "-pkg", "./p", "-remove", remove}
+
+	for _, tc := range []struct {
+		name    string
+		goflags string
+		args    []string
+		refused string
+	}{
+		{"a run filter", "-run=TestC", check, "-run=TestC"},
+		{"short mode", "-short", check, "-short"},
+		{"short mode in overlap", "-short", []string{"overlap", "-pkg", "./p"}, "-short"},
+		{"flags that cannot change which tests run", "-mod=mod -trimpath -buildvcs=false -tags=extra", check, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOFLAGS", tc.goflags)
+			code, stdout, stderr := run(tc.args...)
+			if tc.refused == "" {
+				assert.Equal(t, 0, code, "stderr: %s", stderr)
+				return
+			}
+			assertError(t, code, stdout, stderr, "GOFLAGS has "+tc.refused)
+		})
+	}
 }
 
 // report writes a gremlins JSON report holding one file's mutations, given as
@@ -290,7 +385,10 @@ func TestRun_RefusesBadInput(t *testing.T) {
 		{"an unreadable report", faults(good, "absent.json"), "absent.json"},
 		{"a report that is not JSON", faults(good, batch(t, "nope")), "invalid"},
 		{"JSON that is not a report", faults(good, batch(t, "{}")), "files"},
-		{"a before report with no mutants", faults(report(t), good), "no mutants"},
+		{"a before report with no mutants", faults(report(t), good), "no mutant that ran"},
+		{"a before report where nothing ran", faults(report(t, "1 1 X SKIPPED", "2 1 X NOT_COVERED", "3 1 X NOT_VIABLE"), good),
+			"no mutant that ran"},
+		{"one report as both sides", faults(good, good), "same file"},
 		{"an unknown status", faults(good, report(t, "4 7 ARITHMETIC_BASE RUNNABLE")), "RUNNABLE"},
 		{"a duplicate mutant", faults(report(t, "4 7 X KILLED", "4 7 X LIVED"), good), "twice"},
 		{"a mutant without a position", faults(good, batch(t,
