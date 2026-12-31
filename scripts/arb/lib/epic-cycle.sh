@@ -627,11 +627,23 @@ docs_only() {
   esac
 }
 
+# reuse_hold <run> <head>: 0 when the gate evidence of <run> may be acted on
+# now (trust.sh arb_reuse_authorize), with the run's evidence lock and, for a
+# reused pass, the commit's reuse lock held until reuse_release: nothing can
+# revoke the pass before the act is done. The waits are short: this runs
+# under the epic's state lock, and a finished review's evidence is idle.
+reuse_hold() {
+  : "${ARB_EVIDENCE_LOCK_WAIT:=60}" "${ARB_REUSE_LOCK_WAIT:=60}"
+  arb_evidence_lock "$1" && arb_reuse_authorize "$1" "$2" || { reuse_release; return 1; }
+}
+reuse_release() { arb_reuse_unlock; exec 6>&-; }
+
 # receipt <slice>: 0 when the slice's child is still the completed, approved
 # ARB-slice of its attempt with this review, the final ARB-review recorded one
 # SHA for finalize, the last gates and plan-keep, its gate summary under the
 # trusted root passes for that SHA, and a required judge ruled pass with a
-# family other than the doer's. Sets RHEAD, RPR.
+# family other than the doer's. Evidence that is another run's pass must still
+# count (reuse_hold). Sets RHEAD, RPR and RRUN (the review's run id).
 receipt() {
   _c="$(sf "$1" .child)"; _r="$(sf "$1" .review)"
   isv "$_c" "$UUID_ERE" && isv "$_r" "$UUID_ERE" || return 1
@@ -667,7 +679,9 @@ receipt() {
       and (.doer_family | fam) != "" and (.judge_family | fam) != "" and (.doer_family | fam) != (.judge_family | fam)' \
       "$_ev/judge.json" >/dev/null 2>&1 || return 1
   fi
-  return 0
+  RRUN="$_run"
+  reuse_hold "$RRUN" "$RHEAD" || return 1
+  reuse_release
 }
 
 # merge_pr <kind: plans|slice> <slice or ""> <pr> <head> <head ref>: the merge
@@ -713,6 +727,12 @@ owner_ready() {
 
 merge_pr() {
   merge_pre "$@" || return 1
+  # The slice's receipt once more, after the last read of the PR, and held
+  # until GitHub has answered: before any intent, so a pass revoked meanwhile
+  # leaves nothing sent.
+  if [ "$1" = slice ]; then
+    reuse_hold "$RRUN" "$4" || { set_slice "$2" blocked no_receipt; return 1; }
+  fi
   # The intent, then (after a maintenance check) its `sent` mark: an intent
   # never sent is no proof the dispatcher merged.
   _m='.plans.merging'; [ "$1" = plans ] || _m=".slices[\"$2\"].merging"
@@ -730,6 +750,7 @@ merge_pr() {
   if (cd "$TMP" && gh api -X PUT "repos/$REPO/pulls/$3/merge" -f sha="$4" -f merge_method=merge \
         -f commit_title="Merge pull request #$3 from $5" -f commit_message="") > "$TMP/m.json" 2> "$TMP/m.err" &&
      jq -e '.merged == true and (.sha | type) == "string"' "$TMP/m.json" >/dev/null 2>&1; then
+    reuse_release
     MERGED="$(jq -r .sha "$TMP/m.json")"
     isv "$MERGED" "$SHA_ERE" || unreachable "the merge answer"
     # GitHub's answer, kept before anything else is read: later cycles
@@ -753,6 +774,7 @@ merge_pr() {
     if [ "$1" = plans ]; then foreign_plans "$MERGED"; fi
     foreign_slice "$2" "$(jq -r '.merge_commit_sha // ""' "$TMP/done.json")"; save; return 1
   fi
+  reuse_release
   MERGED=""
   # No definite refusal (no answer, or a server error): the sent intent
   # stays whatever the PR now shows, and reconciliation resolves it.
@@ -960,7 +982,8 @@ for _s in $IDS; do
     '.slices[$s].checks = $c | .slices[$s].checks_for = {pr: $n, head: $h}'
   if [ "$MERGES" != auto ]; then
     owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
-    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; continue
+    reuse_hold "$RRUN" "$_h" || { set_slice "$_s" blocked no_receipt; continue; }
+    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; reuse_release; continue
   fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"

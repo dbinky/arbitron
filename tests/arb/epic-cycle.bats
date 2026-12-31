@@ -2267,3 +2267,86 @@ S
   [ "$(j .start.inputs.slug)" = ep-s01-a2 ]
   [ "$(sj '.slices.S01 | [(.checks // "none"), (.checks_for // "none")] | join(" ")')" = "none none" ]
 }
+
+# --- Reused gate evidence (decision 0166, item 1) --------------------------
+
+# reused_review: HEADF becomes a real commit whose pass, earned by another
+# run, was given to the review run; $T/given holds that evidence and $GEN the
+# commit's generation file.
+reused_review() {
+  local i w="$T/gw/work"
+  container_engine
+  mkdir -p "$T/gw"; mkrepo "$w"
+  git clone -q --bare "$w" "$T/gate-origin.git"
+  i="$(jq -nc --arg w "$w" --arg ws "$T/gw" --arg b "$(git -C "$w" rev-parse HEAD)" --arg u "file://$T/gate-origin.git" \
+    '{work_dir:$w, workspace:$ws, base_sha:$b, target:"main", branch:"arb/ep-s01-a1", run_id:"run-slice-0001", repo_url:$u}')"
+  git -C "$w" checkout -q -b arb/ep-s01-a1
+  gate_repo "$w"
+  HEADF="$(git -C "$w" rev-parse HEAD)"; GEN="$TR/reuse/$HEADF/generation"
+  gate_run "$i" '["pkg/"]' > "$T/prod.json"
+  gate_run "$(jq -c '.run_id = "run-review-0001"' <<< "$i")" '["pkg/"]' > "$T/given.json"
+  [ "$(jq -r .reused_from "$T/given.json")" = run-slice-0001 ]
+  cp -R "$TR/evidence/run-review-0001/$HEADF" "$T/given"; cp "$GEN" "$T/gen"
+}
+# review_again: S01 approved by that review, its pass valid again.
+review_again() {
+  approval; approved
+  cp "$T/given/summary.json" "$TR/evidence/run-review-0001/$HEADF/summary.json"
+  rm -f "$GEN" "$T/ghhook" "$T/gh/PUT_repos_o_r_pulls_81_merge.after"; cp "$T/gen" "$GEN"; chmod 600 "$GEN"
+  : > "$T/gh.log"
+}
+no_receipt() {
+  [ "$(sj '.slices.S01 | [.status, .blocker] | join(" ")')" = "blocked no_receipt" ]
+  [ "$(sj '.slices.S01.merging.sent // false')" = false ]
+  ! grep -q '^PUT' "$T/gh.log" || false
+}
+
+@test "a reused receipt must still be valid when dispatching a slice merge" {
+  local how reads
+  reused_review
+
+  # Valid: authorised, then merged, with the reuse lock held at the send.
+  review_again
+  cyc
+  [ "$(sj '.slices.S01 | [.status, .head] | join(" ")')" = "approved $HEADF" ]
+  green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
+  printf '#!/bin/sh\n[ "$1" = PUT ] || exit 0\nif flock -n "%s/.lock" true; then echo free; else echo held; fi > "%s/lock-at-put"\n' \
+    "$TR/reuse/$HEADF" "$T" > "$T/ghhook"; chmod +x "$T/ghhook"
+  : > "$T/gh.log"
+  cyc
+  [ "$(sj .slices.S01.status)" = merged ]
+  [ "$(cat "$T/lock-at-put")" = held ]
+  # How often that cycle read the PR before it sent: the last is the preflight.
+  reads="$(sed '/^PUT/,$d' "$T/gh.log" | grep -c '^GET repos/o/r/pulls/81$')"
+
+  for how in 'rm "$GEN"' 'chmod 0 "$GEN"'; do
+    # Before the head is authorised.
+    review_again
+    eval "$how"
+    cyc
+    no_receipt
+    # After it, while its checks ran.
+    review_again
+    cyc
+    [ "$(sj .slices.S01.head)" = "$HEADF" ]
+    eval "$how"
+    green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
+    cyc
+    no_receipt
+  done
+
+  # Between the receipt and the send, for a merge and for the owner's hint.
+  for MERGES in auto owner; do
+    review_again
+    green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
+    cat > "$T/ghhook" <<S
+#!/bin/sh
+[ "\$2" = repos_o_r_pulls_81 ] || exit 0
+[ "\$(grep -c '^GET repos/o/r/pulls/81\$' "$T/gh.log")" -lt "$reads" ] || rm -f "$GEN"
+S
+    chmod +x "$T/ghhook"
+    cyc
+    [ ! -e "$GEN" ]
+    no_receipt
+  done
+}
