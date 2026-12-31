@@ -116,7 +116,7 @@ This slice runs only after the 0120 gate change is merged and live.
   `bats tests/ops/redaction-check.bats`; the new self-scan and equivalence
   tests pass and the existing suite passes with all its tests unchanged.
 
-- [ ] Add the root test `tests/arb/plugin-skill-adopt.bats:the adopt skill file loads and names the seven setup steps the template and the redaction check`
+- [x] Add the root test `tests/arb/plugin-skill-adopt.bats:the adopt skill file loads and names the seven setup steps the template and the redaction check`
   in a new file `tests/arb/plugin-skill-adopt.bats`, which `load`s
   `plugin_skill` and `cd`s to the repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the adopt skill file loads and names the seven setup steps the template and the redaction check" {`
@@ -128,7 +128,7 @@ This slice runs only after the 0120 gate change is merged and live.
   `assert_has` for `methodology-template.md`, `redaction-check.sh`,
   `arb workflow list`, `arb connection list` and `arb profile list`;
   `assert_no_mcp_tool "$f"`.
-- [ ] In the same file, add
+- [x] In the same file, add
   `@test "the adopt template has one section for each section of the extensions page" {`
   (the `## ` headings of `plugin/skills/adopt/methodology-template.md`, in
   order, equal those of `docs/method/extensions.md`, and the template links
@@ -137,21 +137,21 @@ This slice runs only after the 0120 gate change is merged and live.
   (`cmp plugin/skills/adopt/redaction-check.sh scripts/ops/redaction-check.sh`
   succeeds and the copy is executable; on a `cmp` failure the diagnostic
   says to re-copy `scripts/ops/redaction-check.sh` into the plugin).
-- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` and confirm all three
+- [x] Run `bats tests/arb/plugin-skill-adopt.bats` and confirm all three
   tests fail.
 
-- [ ] Write `plugin/skills/adopt/methodology-template.md`: a title line, a
+- [x] Write `plugin/skills/adopt/methodology-template.md`: a title line, a
   sentence saying it defers to the method, then one `##` section per heading
   of `docs/method/extensions.md`, in order, each a short prompt for what the
   project writes there and a link to that section.
-- [ ] Copy the reworded `scripts/ops/redaction-check.sh` to
+- [x] Copy the reworded `scripts/ops/redaction-check.sh` to
   `plugin/skills/adopt/redaction-check.sh` byte for byte and keep it
   executable. The `cmp` test remains the drift guard for the portable copy.
   Run the pinned base checker over the reworded source, the portable copy
   and the new ops test file with the test denylist and require exit 0.
-- [ ] Write `plugin/skills/adopt/SKILL.md`: when to use it (a repository
+- [x] Write `plugin/skills/adopt/SKILL.md`: when to use it (a repository
   starting the method); the seven steps as `##` sections in the order above,
   with the commands each step runs; and the rule that it says what it will
   change on a server before changing it.
-- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` and
+- [x] Run `bats tests/arb/plugin-skill-adopt.bats` and
   `go test ./samples/ -count=1`; both pass.
