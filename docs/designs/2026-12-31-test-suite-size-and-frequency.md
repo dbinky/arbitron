@@ -1,6 +1,6 @@
 # Test suite size and run frequency
 
-- **Status:** Draft, for the owner's approval
+- **Status:** Approved by the owner, 2026-12-31
 - **Builds on:** decisions 0063, 0120, 0128, 0143, 0166, 0171, 0193 and 0196
 
 ## Intent
