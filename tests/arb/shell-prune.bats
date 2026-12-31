@@ -11,6 +11,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   arb_setup
+  declare -gA others=()
   PRUNE="$BATS_TEST_DIRNAME/../../scripts/ops/shell-prune.sh"
   R="$T/repo"
   export TMPDIR="$T/tmp" HOME="$T/home"
@@ -54,10 +55,10 @@ T "last" { [ -f scripts/pick.sh ]; }'
   cd "$R" || return 1
 }
 
-# Whatever a failed test left running: its background process and the suite's sleepers.
+# Whatever a failed test left running: its background processes and the suite's sleepers.
 teardown() {
   local p
-  [ -z "${other:-}" ] || kill "$other" 2>/dev/null || true
+  for p in "${others[@]}"; do kill "$p" 2>/dev/null || true; done
   [ ! -f "$T/pids" ] || while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$T/pids"
 }
 
@@ -89,14 +90,25 @@ prune() {
   [ -z "$(ls -A "$TMPDIR")" ]
 }
 
-# beside <seconds> <args>...: start the tool in a copy of the repository, for a run
-# that sleeps until its time limit. Then wait for "$other" and read $T/beside.*.
+# beside <name> <seconds> <mode> [patch-dir]: start the tool on s.bats and the
+# current batch, in a copy of the repository and with this time limit, and go on.
 beside() {
-  git clone -q "$R" "$T/beside"
-  mkdir "$T/beside.tmp"
-  (cd "$T/beside" && TMPDIR="$T/beside.tmp" SHELL_PRUNE_TIMEOUT="$1" exec bash "$PRUNE" "${@:2}") \
-    > "$T/beside.out" 2> "$T/beside.err" 3>&- &
-  other=$!
+  git clone -q "$R" "$T/$1"
+  mkdir "$T/$1.tmp"
+  cp "$T/remove" "$T/$1.remove"
+  (cd "$T/$1" && TMPDIR="$T/$1.tmp" SHELL_PRUNE_TIMEOUT="$2" exec bash "$PRUNE" "$3" tests/s.bats "$T/$1.remove" "${@:4}") \
+    > "$T/$1.out" 2> "$T/$1.err" 3>&- &
+  others[$1]=$!
+}
+
+# landed <name>: wait for that run, then set what prune sets.
+landed() {
+  status=0
+  wait "${others[$1]}" || status=$?
+  output="$(< "$T/$1.out")"
+  stderr="$(< "$T/$1.err")"
+  mapfile -t stderr_lines < "$T/$1.err"
+  [ -z "$(ls -A "$T/$1.tmp")" ]
 }
 
 # refused <text>: exit 2, one line on stderr holding <text>, nothing on stdout.
@@ -108,14 +120,15 @@ refused() {
 }
 
 @test "check refuses a batch that loses a covered line" {
+  batch "$A1" a2 b
+  beside most 1200 check
   batch "$A1" ""
-  prune check tests/s.bats "$T/remove"
+  prune check "$R/tests/s.bats" "$T/remove"
   [ "$status" -eq 0 ]
   [ "$(j '. | tojson')" = "{\"removed\":[\"a1 says \\\"apple\\\" (.*) [x]|y\"],\"lost_lines\":[],\"untraced\":[]}" ]
 
   # a1 and a2 cover for each other, and the two scripts called run.sh are not one.
-  batch "$A1" a2 b
-  prune check "$R/tests/s.bats" "$T/remove"
+  landed most
   [ "$status" -eq 1 ]
   [ "$(j '.lost_lines | map(sub("@[0-9a-f]{12}:"; "@DIGEST:")) | join(" ")')" = "outside/run.sh@DIGEST:1 outside/run.sh@DIGEST:1 scripts/pick.sh:2 scripts/pick.sh:3 scripts/pick.sh:5 scripts/twin1.sh=scripts/twin2.sh:1" ]
 }
@@ -196,8 +209,9 @@ T "other" { true; }'
 @test "a suite that fails, outlasts its limit or changes under tracing is refused" {
   local body text cmd
   : > "$T/empty"
+  batch
   suite 'T "slow" { [ -z "$(sh -c "echo \$BASH_VERSION")" ] || sleep 30; }'
-  beside 6 check tests/s.bats "$T/empty"
+  beside slow 6 check
   # The one test's body, then the message.
   while IFS='~' read -r body text; do
     echo "case: $body"
@@ -234,18 +248,15 @@ CASES
     [[ "$stderr, " == *": $cmd, "* ]]
   done < "$T/off"
 
-  status=0
-  wait "$other" || status=$?
-  [ "$status" -eq 2 ]
-  [ "$(cat "$T/beside.err")" = "shell-prune: the traced suite ran past its time limit of 6s" ]
+  landed slow
+  refused "the traced suite ran past its time limit of 6s"
 }
 
 @test "a kept test that needs a removed one to run the same way is refused" {
-  local sign text
+  local sign
   batch first
   # Without first, kept skips when its sh is not traced, then only when it is.
-  while read -r sign text; do
-    echo "case: $sign"
+  for sign in -n -z; do
     suite '
 setup() { cd "$BATS_TEST_DIRNAME/.."; }
 T "first" { touch "$BATS_FILE_TMPDIR/ready"; sh scripts/pick.sh a; }
@@ -253,12 +264,12 @@ T "kept" {
   [ -e "$BATS_FILE_TMPDIR/ready" ] || [ '"$sign"' "$(sh -c "echo \$BASH_VERSION")" ] || skip
   sh scripts/pick.sh a
 }'
-    prune check tests/s.bats "$T/remove"
-    refused "$text"
-  done <<'CASES'
--n skipped only without the batch: kept
--z tracing changed the result of: kept
-CASES
+    beside "kept$sign" 1200 check
+  done
+  landed kept-n
+  refused "skipped only without the batch: kept"
+  landed kept-z
+  refused "tracing changed the result of: kept"
 }
 
 @test "faults sorts each patch and refuses the batch for any it cannot clear" {
@@ -287,7 +298,7 @@ T "d" {
   [ ! -e stray ]
 }
 T "idle" { sh scripts/pick.sh a; }'
-  mkdir "$T/p" "$T/slow"
+  mkdir "$T/p" "$T/p-slow" "$T/p-elsewhere" "$T/p-kept"
   patch ci scripts/limit.sh 's/echo ok/touch stray; git add stray; git commit -qm x; echo ok/'
   patch elsewhere scripts/pick.sh 's/apple/pear/'
   patch kept scripts/pick.sh 's/berry/plum/'
@@ -299,11 +310,15 @@ T "idle" { sh scripts/pick.sh a; }'
   printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
     > "$T/p/noop.patch"
 
-  mv "$T/p/slow.patch" "$T/slow/"
-  printf 'a2\n' > "$T/slow/remove"
-  beside 12 faults tests/s.bats "$T/slow/remove" "$T/slow"
-
+  mv "$T/p/slow.patch" "$T/p-slow"
+  cp "$T/p/kept.patch" "$T/p-kept"
+  cp "$T"/p/{kept,elsewhere}.patch "$T/p-elsewhere"
+  batch a2
+  beside slow 12 faults "$T/p-slow"
+  beside elsewhere 1200 faults "$T/p-elsewhere"
   batch a2 idle
+  beside idle 1200 faults "$T/p-kept"
+
   prune faults tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
   [ "$(j '.patches | join(" ")')" = 'broken.patch ci.patch elsewhere.patch kept.patch noop.patch only-a2.patch sole.patch unseen.patch' ]
@@ -315,27 +330,21 @@ T "idle" { sh scripts/pick.sh a; }'
   [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch","only-a2.patch"]' ]
   [ "$(j '.caught_by | tojson')" = '{"ci.patch":["d"],"elsewhere.patch":["a1"],"kept.patch":["b"],"only-a2.patch":["c"],"sole.patch":[]}' ]
 
-  # A patch the batch does not catch, or a test that catches none, is enough.
-  rm "$T"/p/{broken,ci,noop,only-a2,sole,unseen}.patch
   batch a2
-  prune faults tests/s.bats "$T/remove" "$T/p"
-  [ "$status" -eq 1 ]
-  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["elsewhere.patch"]' ]
-  rm "$T/p/elsewhere.patch"
-  batch a2 idle
-  prune faults tests/s.bats "$T/remove" "$T/p"
-  [ "$status" -eq 1 ]
-  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["idle"]' ]
-
-  batch a2
-  prune faults tests/s.bats "$T/remove" "$T/p"
+  prune faults tests/s.bats "$T/remove" "$T/p-kept"
   [ "$status" -eq 0 ]
   [ "$(j '. | tojson')" = '{"patches":["kept.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":[],"caught_by":{"kept.patch":["b"]}}' ]
 
-  status=0
-  wait "$other" || status=$?
+  # A patch the batch does not catch, or a test that catches none, is enough.
+  landed elsewhere
   [ "$status" -eq 1 ]
-  [ "$(jq -c .incomplete "$T/beside.out")" = '["slow.patch"]' ]
+  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["elsewhere.patch"]' ]
+  landed idle
+  [ "$status" -eq 1 ]
+  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["idle"]' ]
+  landed slow
+  [ "$status" -eq 1 ]
+  [ "$(j '.incomplete | tojson')" = '["slow.patch"]' ]
 
   # A fault belongs in the code under test.
   patch cheat tests/s.bats 's/berry/plum/'
@@ -405,7 +414,7 @@ gone() {
   local sig pid i leave
   : > "$T/empty"
   sleep 120 3>&- &
-  other=$!
+  others[bystander]=$!
   # A child that ignores TERM and holds none of the run's files.
   leave="bash -c 'trap \"\" TERM; echo \$\$ >> $T/pids; exec sleep 60' >/dev/null 2>&1 3>&- & until [ -s $T/pids ]; do sleep 0.1; done"
 
@@ -439,5 +448,5 @@ gone() {
     gone
   done
 
-  kill -0 "$other"
+  kill -0 "${others[bystander]}"
 }
