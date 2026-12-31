@@ -49,3 +49,91 @@ setup() {
   if grep -qF -- ambiguous "$f"; then echo "found ambiguous"; return 1; fi
   assert_no_mcp_tool "$f"
 }
+
+# section <heading>: the text of one "## <heading>" section on a single line,
+# so a rule that wraps across lines still matches. Fails on a missing section.
+section() {
+  awk -v want="## $1" '
+    /^## / { on = ($0 == want); if (on) found = 1; next }
+    on { print }
+    END { exit(found ? 0 : 1) }
+  ' plugin/skills/pause/SKILL.md | tr '\n' ' ' | tr -s ' '
+}
+
+# section_has <heading> <literal>...: each literal is in that section.
+section_has() {
+  local heading="$1" text literal
+  shift
+  text="$(section "$heading")" || { echo "missing section: $heading"; return 1; }
+  for literal in "$@"; do
+    if ! grep -qF -- "$literal" <<<"$text"; then
+      echo "$heading lacks: $literal"
+      return 1
+    fi
+  done
+}
+
+@test "the hold refuses an existing flag and creates its own exclusively" {
+  section_has Hold 'only when no flag exists' 'If one exists, stop' \
+    'never removes a flag another session wrote' \
+    'the write fails if the file already exists' \
+    'valid JSON through every update'
+}
+
+@test "the example flag is valid JSON with an owner a reason a key and no pauses" {
+  local json
+  json="$(sed -n '/^ *```json$/,/^ *```$/p' plugin/skills/pause/SKILL.md | sed '1d;$d')"
+  [ -n "$json" ]
+  jq -e '(.who | type == "string") and (.why | type == "string")
+    and (.hold | type == "string") and .paused == []' <<<"$json"
+}
+
+@test "a failed sweep pauses nothing and still releases what was paused" {
+  section_has Pause 'Pause nothing from it' 'do not count it toward the drain' \
+    'before Act, abandon the change' 'after Act, the change is already made' \
+    'go on to keyed Resume and Release for every run on the record'
+}
+
+@test "an unreadable parent stops all further pausing but not the resume" {
+  section_has Pause 'If a parent cannot be read' 'pause nothing more' \
+    'go on to Resume and Release for what you have paused'
+}
+
+@test "a pause is recorded before the call and each outcome settles the entry" {
+  section_has Pause 'marked unconfirmed, before the call' \
+    'On success, mark the entry confirmed' \
+    'fails as not running, remove the entry' \
+    'server error or a lost response, keep it unconfirmed'
+}
+
+@test "the drain restarts on an active run and gives up on a missed cascade" {
+  section_has Drain 'at least ten seconds apart' 'each read in full' \
+    'the count starts again' 'on two consecutive sweeps' 'Do not pause it' \
+    'abandons the change without acting' 'goes on to Resume and Release'
+}
+
+@test "a lost flag or a failed resume is never resumed another way" {
+  section_has Resume 'confirmed and unconfirmed' \
+    'the flag is gone or carries another key, resume nothing more' \
+    'go on to Release' 'never resumes it another way' \
+    'name a cause only when that read establishes one' \
+    'report the outcome unknown'
+  section_has Release 'only if it still carries your key' \
+    'every run left untouched'
+  section_has Reconcile 'never resumes them' \
+    'report your observations as incomplete'
+}
+
+@test "every pause and resume command carries the hold key and no other action is named" {
+  local commands
+  commands="$(tr '\n' ' ' <plugin/skills/pause/SKILL.md | grep -oE '`arb instance [^`]*`')"
+  [ -n "$commands" ]
+  if grep -E '(pause|resume) <' <<<"$commands" | grep -vF -- '--hold <key>'; then
+    echo "unkeyed pause or resume"
+    return 1
+  fi
+  if grep -vE '^`arb instance (list|get|pause|resume)[ `]' <<<"$commands"; then
+    echo "action outside list, get, pause and resume"
+    return 1
+  fi
+}
