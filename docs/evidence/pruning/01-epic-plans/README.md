@@ -15,10 +15,16 @@ added (commit `6ae9d994`).
 | Before | 91 | about 245 |
 | Added: merges A, B and J, and three full runs | 6 | 29 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| After the removal | 68 | about 137 |
+| After the removal, if 38 stays | 69 | about 142 |
+| After the removal, if the owner approves removing 38 | 68 | about 137 |
 
-`plan-strict.bats` is new: 10 tests, 114 cases. The 29 protected tests are not
-touched.
+`plan-strict.bats` is new: 10 tests, 140 cases. 29 protected tests are left out of
+the batch.
+
+**Test 38 touches a protected category.** One of its cases repeats `scope_paths` with
+`.github/` added, so it is about what a slice may write. It is in `remove.txt` for the
+evidence runs only, and **is not removed unless the owner approves it by name**. The
+same case is in `plan-strict.bats` ("scope_paths twice").
 
 ## What this says about the suite
 
@@ -64,21 +70,26 @@ because something else refused its plan. Each accepted plan checks every field r
 
 | New test in `plan-strict.bats` | Old tests | Cases refused | Accepted |
 |---|---|---|---|
-| a good plan is read whole: every field, exactly | none; this suite's root test | 0 | 2 |
-| front matter is read exactly or refused | 38, 54, and the unknown key of 39 | 18 | 1 |
-| every field, and the front matter as a whole, is bounded | the rest of 39, 46, 58 | 9 | 0 |
+| a good plan is read whole: every field, exactly | none; this suite's root test | 0 | 3 |
+| front matter is read exactly or refused | 38, 54, and the unknown key of 39 | 26 | 1 |
+| every field, and the front matter as a whole, is bounded | the rest of 39, 46, 58 | 15 | 3 |
 | contract is bare true or false, once; anything else breaks the contract rule | 76, 77, 78 | 10 | 0 |
 | a plan that is not clean UTF-8 is refused, saying which | 55, 56 | 3 | 0 |
-| too many task headings, checkboxes or halt lines are refused | 40, 43 | 4 | 0 |
-| a step or halt line that is too long, or too much step text, is refused | 41 (first half), 45, 50 | 5 | 1 |
+| too many task headings, checkboxes or halt lines are refused | 40, 43 | 4 | 3 |
+| a step or halt line that is too long, or too much step text, is refused | 41 (first half), 45, 50 | 5 | 4 |
 | a task or step inside a fence is refused, and a fence closes only as Markdown closes it | 51, 52 | 8 | 2 |
 | a checkbox is exactly [ ], [x] or [n/a]; a bracket that is no link is refused | 53 | 9 | 1 |
 | a step that Markdown could hide or read otherwise is refused | 48, 49 | 39 | 2 |
 
 **A gap this closed.** The over-long values of 39 and 58 were meant to check the limit
 of each field, but they are so long that the 16 KiB limit on the front matter refuses them
-first. Those cases are kept, with their real reason. Four new ones, each one
-character over its field's limit, check the field limits.
+first. Those cases are kept, with their real reason. New cases, each one over a
+field's limit, check the field limits.
+
+Two more kinds of case are new: a value exactly at each limit is accepted, and the
+refusals no old test reached (no slice id, `root_test` or `scope_paths`; an unclosed
+list; a list with too many items; a stray line; no opening or closing `---`). One
+refusal still has no case here, a NUL byte, which a bash string cannot hold.
 
 ## What stays in full runs
 
@@ -87,7 +98,7 @@ The old tests also proved things about `epic-plans.sh`. Three new tests in
 
 | New test | Keeps |
 |---|---|
-| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for a `format` and a `contract` refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46) |
+| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for a `format` and a `contract` refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46). Its plans also keep what those runs proved through their input: one of over a megabyte (39, 41, 45, 58), a carriage return (38) and a byte that is not UTF-8 (55, 56) |
 | plans in every form the strict reader allows pass slice-check, read the same | The passing plans of 48, 49, 51, 52, 53 and 54, as six slices of one epic. `slice-check.sh` has its own reader, so the parser's answer alone does not settle these |
 | a halt line of 455 characters halts, its text cut to 300 | The second half of 41, unchanged |
 
@@ -103,19 +114,22 @@ itself), 75 and 79 (the contract flag in the result), and 57 and 73 (protected).
 checks a commit, adds a plan, and checks again in the same run; both rounds must
 pass.
 
-- *Still checked by:* merge J (from 59). Its last round corrects S02, leaves S01
-  unchanged after S01 already passed, and must pass. 72 ("epic-scope containment is by path component, not raw
-  prefix") does the same with S02 unchanged, including its dependency snapshot. 83
-  runs seven rounds on one commit.
+- *Still checked by:* merge J (from 59). Its last round corrects S02, adds S03 to the
+  index, leaves S01 unchanged after S01 already passed, and must pass. 72 ("epic-scope
+  containment is by path component, not raw prefix") does the same with S02
+  unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
+- *Only it does this:* it is the only test where a round follows a round that passed
+  as a whole, and the only old one that adds a slice to the index between rounds.
+  Merge J now adds a slice. After the removal, no test runs a second round after a
+  whole pass; the rounds before a pass in J, 72 and 83 are all rejects.
 - *Assertions only it makes:* none. Exit status 0 on a pass is asserted by 1, and
   after several rounds by 83.
-- *Doubt:* 59 and 72 reach this behavior on the way to their own point, so no test
-  would carry its name. Merge J replaces 59 and keeps its passing round in the same
-  run, with a comment that says what else that round proves.
+- *Doubt:* no other test carries the behavior's name. J has a comment that says what
+  its last round proves.
 
 ## Faults
 
-65 patches, each one small mistake. Every one applies, passes a syntax check of the
+69 patches, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -199,6 +213,10 @@ All in `epic-plans.bats`.
 | `refusal-without-its-slice` | the refused slice is named | 38 | refusals reported |
 | `refusal-exits-1` | a refusal is routed, exit 0 | 58 | refusals reported |
 | `refusal-reported-after-slice-check` | `slice-check.sh` does not run after a refusal | 39, 40 | refusals reported |
+| `plan-size-limit-64-kib` | a plan up to 2 MiB reaches the reader | 39, 41, 45 | refusals reported |
+| `plan-text-passed-as-an-argument` | a large plan is never a command argument | 39, 45, 58 | refusals reported |
+| `carriage-returns-stripped-before-the-reader` | the reader gets the committed bytes | 38 | refusals reported |
+| `bad-utf8-dropped-before-the-reader` | the same | 55, 56 | refusals reported |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
 | `halt-text-not-cut` | halt text is cut to 300 characters | 41 | halt line of 455 |
@@ -238,7 +256,7 @@ checks directly. This batch does not use that suite as evidence, so they stay.
 |---|---|---|---|
 | A | 14, 15, 16, 36 | the plans directory must hold exactly the index and the plans it lists | 5: listed plan missing; unlisted plan; `notes.txt`; a subdirectory; no index |
 | B | 18, 19 | an index that is not exactly this epic and its distinct slice ids is a reject | 18: the 7 and 11 bodies as they were |
-| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `Registry` and `runner.Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, which passes in the same run |
+| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `Registry` and `runner.Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, with a slice added, which passes in the same run |
 
 Each case checks exit status 0 and verdict `reject`, A and B also that the rule is
 exactly `index`. That is the stricter set where the old tests differed. A table
@@ -252,7 +270,7 @@ Merges C to I and K of the first proposal became tests of `plan-strict.bats`.
 | This suite's root test, driving `scripts/arb/lib/epic-plans.sh` | 1 |
 | Incident wording ("cannot poison a later round"); no record number is given | 8 |
 | Security: crafted commits, symlinks, and checking the committed bytes | 17, 22–26, 28–31, 35 |
-| Authorization: what a slice may write, including `.github/` | 57, 67–74, 80, 86–88 |
+| Authorization: what a slice may write, including `.github/` | 57, 67–74, 80, 86–88 (and 38, see the top) |
 | Authorization and trusted input: free variables, the epic branch, the init output | 5, 89, 91 |
 
 No title or comment in the suite names a decision, record or pull request.
@@ -274,5 +292,6 @@ owner's approval by name, and none is proposed here:
    `--with tests/arb/plan-strict.bats`. The parser is Perl, which `check` does not
    trace, so its patches are the only evidence for the moved cases.
 2. This record gets the SHA and the results of those runs.
-3. A commit that only removes the tests in `remove.txt`.
-4. Suite times before and after, for the report to the owner.
+3. The owner's answer on test 38. Without approval, it leaves `remove.txt` first.
+4. A commit that only removes the tests in `remove.txt`.
+5. Suite times before and after, for the report to the owner.
