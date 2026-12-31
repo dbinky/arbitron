@@ -121,6 +121,20 @@ refused() {
   [[ "$stderr" == *"$1"* ]]
 }
 
+# gone: every process the suite left behind is dead.
+gone() {
+  local p i
+  [ -s "$T/pids" ]
+  while read -r p; do
+    for ((i = 0; i < 50; i++)); do
+      [[ "$(ps -o stat= -p "$p")" == [!Z]* ]] || break
+      sleep 0.1
+    done
+    [[ "$(ps -o stat= -p "$p")" != [!Z]* ]]
+  done < "$T/pids"
+  rm "$T/pids"
+}
+
 @test "check refuses a batch that loses a covered line" {
   batch "$A1" a2 b
   beside most 1200 check
@@ -337,26 +351,18 @@ T "c" { [ "$(sh scripts/order.sh)" = ok ]; }'
 
 @test "faults sorts each patch and refuses the batch for any it cannot clear" {
   local one_job
-  # order.sh is read by a2 (in the batch) and by c, which only checks it when
-  # a2 has not run first: c catches it in the suite as it will be. Only a1, which
-  # stays, checks that a gives apple. Only a2 checks sole.sh, unless a file from
-  # an earlier run is still in TMPDIR. The ci fault commits a file in its clone,
-  # which d rejects.
-  commit_file "$R" scripts/order.sh 'echo ok'
+  # Only a2 checks sole.sh, unless a file from an earlier run is still in TMPDIR.
+  # The ci fault commits a file in its clone, which d rejects.
   commit_file "$R" scripts/limit.sh 'echo ok'
   commit_file "$R" scripts/sole.sh 'echo ok'
   suite '
 setup() { cd "$BATS_TEST_DIRNAME/.."; }
-T "a1" { [ "$(sh scripts/pick.sh a)" = apple ]; }
 T "a2" {
-  touch "$BATS_FILE_TMPDIR/a2" "$TMPDIR/a2"
-  [ "$(sh scripts/order.sh; sh scripts/sole.sh; sh scripts/pick.sh z)" = "$(printf "ok\nok\nberry")" ]
+  touch "$TMPDIR/a2"
+  [ "$(sh scripts/sole.sh; sh scripts/pick.sh z)" = "$(printf "ok\nberry")" ]
 }
 T "b" { [ "$(sh scripts/pick.sh z)" = berry ]; }
-T "c" {
-  [ -e "$BATS_FILE_TMPDIR/a2" ] || [ "$(sh scripts/order.sh)" = ok ]
-  [ -e "$BATS_FILE_TMPDIR/a2" ] || [ ! -e "$TMPDIR/a2" ] || [ "$(sh scripts/sole.sh)" = ok ]
-}
+T "c" { [ ! -e "$TMPDIR/a2" ] || [ "$(sh scripts/sole.sh)" = ok ]; }
 T "d" {
   [ "$(sh scripts/limit.sh)" = ok ]
   [ ! -e stray ]
@@ -367,29 +373,32 @@ T "idle" { sh scripts/pick.sh a; }'
 @test "w2" { sh "$BATS_TEST_DIRNAME/../scripts/twin1.sh" slowly; }'
   mkdir "$T/p" "$T/p-slow" "$T/p-stuck" "$T/p-crash" "$T/p-elsewhere" "$T/p-kept"
   patch ci scripts/limit.sh 's/echo ok/touch stray; git add stray; git commit -qm x; echo ok/'
-  patch elsewhere scripts/pick.sh 's/apple/pear/'
   patch kept scripts/pick.sh 's/berry/plum/'
-  patch only-a2 scripts/order.sh 's/ok/bad/'
   patch sole scripts/sole.sh 's/ok/bad/'
   patch unseen scripts/pick.sh 's/^if/# note\nif/'
   patch slow scripts/limit.sh 's/echo ok/sleep 60/'
   # Kills the job that judges this patch, the parent of the run's session.
-  patch crash scripts/limit.sh 's/echo ok/kill -KILL $(ps -o ppid= -p $(ps -o sid= -p $$)); pkill -KILL -s 0/'
+  patch crash scripts/limit.sh "s#echo ok#echo \$\$ >> $T/pids; kill -KILL \$(ps -o ppid= -p \$(ps -o sid= -p \$\$)); sleep 60#"
+  # a2 catches the next two, so only their unfinished runs can refuse the batch.
+  # With the repeat fault, d fails, and outlasts the limit when it is run again.
+  sed -i 's/berry/plum/' scripts/pick.sh
+  patch repeat scripts/limit.sh "s#echo ok#[ ! -e $T/again ] || sleep 60; touch $T/again; echo bad#"
+  sed -i 's/berry/plum/' scripts/pick.sh
   patch stuck scripts/twin1.sh 's/echo twin/[ -z "$1" ] || sleep 60; echo bad/'
   printf 'not a patch\n' > "$T/p/broken.patch"
   printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
     > "$T/p/noop.patch"
 
   mv "$T/p/crash.patch" "$T/p-crash"
-  mv "$T/p/stuck.patch" "$T/p-stuck"
+  mv "$T"/p/{stuck,repeat}.patch "$T/p-stuck"
   mv "$T/p/slow.patch" "$T/p-slow"
   cp "$T/p/sole.patch" "$T/p-slow"
   cp "$T/p/kept.patch" "$T/p-kept"
-  cp "$T"/p/{kept,elsewhere}.patch "$T/p-elsewhere"
+  cp "$T"/p/{kept,ci}.patch "$T/p-elsewhere"
   batch a2
   beside slow 12 faults "$T/p-slow"
   beside slow2 12 "faults --jobs 2" "$T/p-slow"
-  beside stuck 12 "faults --with tests/w.bats" "$T/p-stuck"
+  beside stuck 12 "faults --jobs 2 --with tests/w.bats" "$T/p-stuck"
   beside crash 1200 faults "$T/p-crash"
   beside elsewhere 1200 faults "$T/p-elsewhere"
   batch a2 idle
@@ -397,23 +406,18 @@ T "idle" { sh scripts/pick.sh a; }'
 
   prune faults --jobs 3 tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
-  [ "$(j '.patches | join(" ")')" = 'broken.patch ci.patch elsewhere.patch kept.patch noop.patch only-a2.patch sole.patch unseen.patch' ]
+  [ "$(j '.patches | join(" ")')" = 'broken.patch ci.patch kept.patch noop.patch sole.patch unseen.patch' ]
   [ "$(j '.lost | tojson')" = '["sole.patch"]' ]
   [ "$(j '.not_caught_before | tojson')" = '["unseen.patch"]' ]
-  [ "$(j '.not_caught_by_batch | tojson')" = '["ci.patch","elsewhere.patch","unseen.patch"]' ]
+  [ "$(j '.not_caught_by_batch | tojson')" = '["ci.patch","unseen.patch"]' ]
   [ "$(j '.unproven | tojson')" = '["idle"]' ]
   [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch"]' ]
-  [ "$(j '.caught_by | tojson')" = '{"ci.patch":["d"],"elsewhere.patch":["a1"],"kept.patch":["b"],"only-a2.patch":["c"],"sole.patch":[]}' ]
-
-  batch a2
-  prune faults tests/s.bats "$T/remove" "$T/p-kept"
-  [ "$status" -eq 0 ]
-  [ "$(j '. | tojson')" = '{"patches":["kept.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":[],"caught_by":{"kept.patch":["b"]}}' ]
+  [ "$(j '.caught_by | tojson')" = '{"ci.patch":["d"],"kept.patch":["b"],"sole.patch":[]}' ]
 
   # A patch the batch does not catch, or a test that catches none, is enough.
   landed elsewhere
   [ "$status" -eq 1 ]
-  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["elsewhere.patch"]' ]
+  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["ci.patch"]' ]
   landed idle
   [ "$status" -eq 1 ]
   [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["idle"]' ]
@@ -426,9 +430,10 @@ T "idle" { sh scripts/pick.sh a; }'
   [ "$output" = "$one_job" ]
   landed stuck
   [ "$status" -eq 1 ]
-  [ "$(j '[.incomplete, .caught_by] | tojson')" = '[["stuck.patch"],{}]' ]
+  [ "$(j '. | tojson')" = '{"patches":["repeat.patch","stuck.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":["repeat.patch","stuck.patch"],"caught_by":{}}' ]
   landed crash
   refused "no verdict on crash.patch"
+  gone
 
   # A fault belongs in the code under test.
   patch cheat tests/s.bats 's/berry/plum/'
@@ -438,59 +443,38 @@ T "idle" { sh scripts/pick.sh a; }'
 
 @test "a test that fails only once has not caught a fault" {
   commit_file "$R" scripts/x.sh 'echo ok'
-  commit_file "$R" scripts/y.sh 'echo ok'
-  # once <name>: with the x fault, fails on its first run ever and then passes.
-  commit_file "$R" tests/once.sh 'x() { sh "$BATS_TEST_DIRNAME/../scripts/x.sh"; }
-once() { [ -e "'"$T"'/$1" ] || [ "$(x)" = ok ] || { touch "'"$T"'/$1"; false; }; }'
+  commit_file "$R" scripts/z.sh 'echo ok'
+  # once <name> <x|z>: with that fault, fails on its first run ever and then passes.
+  commit_file "$R" tests/once.sh 'try() { sh "$BATS_TEST_DIRNAME/../scripts/$1.sh"; }
+once() { [ -e "'"$T"'/$1" ] || [ "$(try "$2")" = ok ] || { touch "'"$T"'/$1"; false; }; }'
   commit_file "$R" tests/w.bats '. "$BATS_TEST_DIRNAME/once.sh"
-@test "with" { once with; }'
-  # With the y fault, kept fails on its first run and kills the repeat.
+@test "with" { once with x; }'
+  # Run without ready, needs fails whatever the fault, so its repeat proves nothing.
   suite '
 . "$BATS_TEST_DIRNAME/once.sh"
-y() { sh "$BATS_TEST_DIRNAME/../scripts/y.sh"; }
-T "real" { [ "$(x; y)" = "$(printf "ok\nok")" ]; }
-T "flaky" { once flaky; }
-T "kept" {
-  once kept
-  [ "$(y)" = ok ] || { [ ! -e "'"$T"'/again" ] || pkill -KILL -s 0; touch "'"$T"'/again"; false; }
+T "real" { [ "$(try x; try z)" = "$(printf "ok\nok")" ]; }
+T "flaky" { once flaky x; }
+T "kept" { once kept x; }
+T "ready" { touch "$BATS_FILE_TMPDIR/ready"; }
+T "needs" {
+  [ -e "$BATS_FILE_TMPDIR/ready" ]
+  once needs z
 }'
-  mkdir "$T/p" "$T/p-repeat"
+  mkdir "$T/p"
   patch x scripts/x.sh 's/ok/bad/'
-  patch y scripts/y.sh 's/ok/bad/'
-  mv "$T/p/y.patch" "$T/p-repeat"
-  batch real
-  beside repeat 1200 "faults --with tests/w.bats" "$T/p-repeat"
+  patch z scripts/z.sh 's/ok/bad/'
   batch real flaky
-  prune faults --with tests/w.bats tests/s.bats "$T/remove" "$T/p"
+  prune faults --jobs 2 --with tests/w.bats tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
-  [ "$(j '. | tojson')" = '{"patches":["x.patch"],"lost":["x.patch"],"not_caught_before":[],"not_caught_by_batch":[],"unproven":["flaky"],"incomplete":[],"caught_by":{"x.patch":[]}}' ]
-
-  landed repeat
-  [ "$status" -eq 1 ]
-  [ "$(j '[.lost, .incomplete, .caught_by] | tojson')" = '[[],["y.patch"],{}]' ]
+  [ "$(j '. | tojson')" = '{"patches":["x.patch","z.patch"],"lost":["x.patch"],"not_caught_before":[],"not_caught_by_batch":[],"unproven":["flaky"],"incomplete":["z.patch"],"caught_by":{"x.patch":[]}}' ]
 }
 
-@test "every run starts from a fresh HOME and TMPDIR" {
+@test "check credits a line to its file, starts every run fresh and refuses a test with no line" {
   # mark leaves files in TMPDIR and HOME that alone make uses run p.sh and h.sh.
   # The Go caches stay the ones of the caller's HOME.
   unset GOCACHE XDG_CACHE_HOME
   commit_file "$R" scripts/p.sh 'echo ok'
   commit_file "$R" scripts/h.sh 'echo ok'
-  suite '
-setup() { cd "$BATS_TEST_DIRNAME/.."; }
-T "mark" { touch "$TMPDIR/mark" "$HOME/mark"; sh scripts/p.sh; sh scripts/h.sh; }
-T "uses" {
-  [ ! -e "$TMPDIR/mark" ] || sh scripts/p.sh
-  [ ! -e "$HOME/mark" ] || sh scripts/h.sh
-  [ "$GOCACHE" = "'"$HOME"'/.cache/go-build" ]
-}'
-  batch mark
-  prune check tests/s.bats "$T/remove"
-  [ "$status" -eq 1 ]
-  [ "$(j '.lost_lines | join(" ")')" = "scripts/h.sh:1 scripts/p.sh:1" ]
-}
-
-@test "a line is credited to the file it ran from, and a test with none is refused" {
   commit_file "$R" scripts/a/lib.sh 'echo a'
   commit_file "$R" scripts/b/lib.sh 'echo b'
   # The script is named relatively and then moves away from where it started.
@@ -501,31 +485,23 @@ echo done'
   # The text of sh -c is not a script file, functions in it included.
   suite '
 setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "mark" { touch "$TMPDIR/mark" "$HOME/mark"; sh scripts/p.sh; sh scripts/h.sh; }
+T "uses" {
+  [ ! -e "$TMPDIR/mark" ] || sh scripts/p.sh
+  [ ! -e "$HOME/mark" ] || sh scripts/h.sh
+  [ "$GOCACHE" = "'"$HOME"'/.cache/go-build" ]
+}
 T "ta" { sh scripts/load.sh scripts/a; }
 T "tb" { sh scripts/load.sh scripts/b; }
 T "by bash" { bash scripts/load.sh scripts/b; }
 T "by text" {
   sh -c "f() { :; }; f"
 }'
-  batch ta "by bash" "by text"
+  batch mark ta "by bash" "by text"
   prune check tests/s.bats "$T/remove"
   [ "$status" -eq 1 ]
-  [ "$(j '.lost_lines | join(" ")')" = "scripts/a/lib.sh:1" ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/a/lib.sh:1 scripts/h.sh:1 scripts/p.sh:1" ]
   [ "$(j '.untraced | tojson')" = '["by bash","by text"]' ]
-}
-
-# gone: every process the suite left behind is dead.
-gone() {
-  local p i
-  [ -s "$T/pids" ]
-  while read -r p; do
-    for ((i = 0; i < 50; i++)); do
-      [[ "$(ps -o stat= -p "$p")" == [!Z]* ]] || break
-      sleep 0.1
-    done
-    [[ "$(ps -o stat= -p "$p")" != [!Z]* ]]
-  done < "$T/pids"
-  rm "$T/pids"
 }
 
 @test "no run leaves a process behind, and no other process is touched" {

@@ -23,21 +23,26 @@
 # faults applies each <patch-dir>/*.patch alone and runs the batch, then the --with
 # suites, then, only if none of those caught it, the suite without the batch. The
 # tests that fail are run once more, on their own, and only those that fail both
-# times have caught the patch. It prints
+# times have caught the patch. That counts only if the same tests, on their own,
+# pass without the patch. It prints
 # {patches, lost, not_caught_before, not_caught_by_batch, unproven, incomplete,
 # caught_by}: lost are the patches only the batch caught, not_caught_before those
 # nothing caught, not_caught_by_batch those no test of the batch caught, unproven
 # the tests of the batch that caught no patch, and incomplete the patches that did
-# not apply or whose runs, repeats included, did not finish. caught_by are the kept
+# not apply, or with which some run (a repeat and its control included) did not
+# finish, ran other tests than it should, or proves nothing. caught_by are the kept
 # tests seen to catch each patch. It can be partial: once a --with test has caught
 # the patch, the main suite is not run.
 #
-# --jobs N judges up to N patches (1 to 4, default 1) at the same time. Use it only
-# with suites that share no fixed path or port: a clash looks like a catch if it
-# happens again in the repeat, which rules out most clashes but not all.
+# --jobs N judges up to N patches (1 to 4, default 1) at the same time. A test that
+# fails because of the other jobs looks like a catch if it fails again in the
+# repeat, which rules out most such cases but not all. So do not use it with tests
+# that share a fixed path or port, have tight deadlines of their own, or count or
+# kill processes by name.
 #
-# Exit 0: nothing lost. Exit 1: the batch is refused. Exit 2: bad input, or a
-# run that could not finish. SHELL_PRUNE_TIMEOUT limits each suite run, in
+# Exit 0: nothing lost. Exit 1: the batch is refused, also for an incomplete patch.
+# Exit 2: bad input, a run without a patch that did not finish or pass (but for the
+# control), or a patch without a verdict. SHELL_PRUNE_TIMEOUT limits each suite run, in
 # seconds (default 1200).
 #
 # Lines are traced by putting an sh on PATH that is bash --posix -x. Scripts
@@ -51,15 +56,37 @@ tmp=
 runner=  # the suite run not yet waited for
 session= # its session, until nothing of it is left
 
-# end_session: kill what remains of the run's session, and nothing outside it.
+# end_session: kill what remains of the run's session, and nothing outside it. Its
+# record goes with it, as the system may then use the id again.
 end_session() {
   local i
   [ -n "$session" ] || return 0
   for ((i = 0; i < 100; i++)); do
-    pkill -KILL -s "$session" 2>/dev/null || break
+    pkill -KILL -s "$session" 2>/dev/null || {
+      rm -f "$tmp"/session.*."$session"
+      break
+    }
     sleep 0.1
   done
   session=
+}
+
+# end_orphans: end the sessions of jobs that died without doing it. Each record is
+# named session.<pid of the job>.<session>.
+end_orphans() {
+  local record owner
+  for record in "$tmp"/session.*; do
+    [ -e "$record" ] || continue
+    session=${record##*.}
+    owner=${record%.*}
+    if [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"${owner##*.}"$'\n'* ]]; then
+      session=
+      continue
+    fi
+    # Also by pid, as in stop_run.
+    kill -KILL "$session" 2>/dev/null || true
+    end_session
+  done
 }
 
 # drop <dir>: delete it, even if a test made parts of it read-only.
@@ -88,6 +115,7 @@ cleanup() {
   mapfile -t workers < <(jobs -pr)
   [ "${#workers[@]}" -eq 0 ] || kill -TERM "${workers[@]}" 2>/dev/null
   wait 2>/dev/null
+  [ -z "$tmp" ] || end_orphans
   # A failure to tidy up must not become the exit status.
   [ -z "$tmp" ] || drop "$tmp"
   exit "$verdict"
@@ -225,7 +253,7 @@ chmod +x "$tmp/bin/sh"
 # Sets run_status; the TAP is in $work/tap and a traced run's trace in $work/trace.
 # Fails, running nothing, if the patch does not apply or changes nothing.
 run_suite() {
-  local path=$PATH args=(--tap --no-tempdir-cleanup)
+  local path=$PATH args=(--tap --no-tempdir-cleanup) owner=$BASHPID
   fresh_run
   if [ -n "${4:-}" ]; then
     git -C "$clone" apply "$4" 2>/dev/null || return 1
@@ -234,7 +262,7 @@ run_suite() {
   [ "$2" != traced ] || path=$tmp/bin:$PATH
   [ -z "$3" ] || args+=(--filter "$3")
   (
-    cd "$clone" || exit 125
+    cd "$clone" && : >"$tmp/session.$owner.$BASHPID" || exit 125
     # A background job ignores INT and QUIT; a suite may need them.
     PATH=$path TMPDIR=$work/t HOME=$work/home exec setsid env --default-signal=INT,QUIT "${go_env[@]}" \
       timeout -k 10 "$limit" bats "${args[@]}" "$1"
@@ -522,7 +550,7 @@ check() {
   if [ -s "$tmp/lost" ] || [ "${#untraced[@]}" -gt 0 ]; then verdict=1; else verdict=0; fi
 }
 
-# patched <patch> <suite> <filter or ''> <title>...: run it with one fault. Fails if
+# patched <patch or ''> <suite> <filter or ''> <title>...: run it with one fault. Fails if
 # the patch does not apply or changes nothing, the run does not finish, or it runs
 # other tests than these.
 patched() {
@@ -531,15 +559,21 @@ patched() {
 
 # caught <patch> <suite> <filter or ''> <title>...: set caught_by to the tests, as a
 # JSON array, that fail with the patch and fail again when run once more on their
-# own. Fails if either run is no evidence.
+# own. Fails if a run is no evidence, or if those tests do not pass on their own
+# without the patch: then their second failure says nothing about it.
 caught() {
-  local failed
+  local failed repeated alone
   caught_by='[]'
   patched "$@" || return 1
   [ "$run_status" -ne 0 ] || return 0
   mapfile -t failed < <(failures)
-  patched "$1" "$2" "$(only "${failed[@]}")" "${failed[@]}" || return 1
-  caught_by=$(failures | jq -Rnc '[inputs]')
+  alone=$(only "${failed[@]}")
+  patched "$1" "$2" "$alone" "${failed[@]}" || return 1
+  [ "$run_status" -ne 0 ] || return 0
+  repeated=$(failures | jq -Rnc '[inputs]') || return 1
+  patched '' "$2" "$alone" "${failed[@]}" || return 1
+  [[ $run_status -eq 0 && " ${states[*]} " != *' skip '* ]] || return 1
+  caught_by=$repeated
 }
 
 # judge <patch>: print {patch, batch, kept}: the tests that caught it in the batch
@@ -563,6 +597,12 @@ judge() {
   fi
   jq -nc --arg patch "${1##*/}" --argjson batch "$by_batch" --argjson kept "$by_kept" \
     '{patch: $patch, batch: $batch, kept: $kept}'
+}
+
+# settle <n>: wait until fewer than n jobs run, and clean up after any that died.
+settle() {
+  while [ "$(jobs -pr | wc -l)" -ge "$1" ]; do wait -n || true; done
+  end_orphans
 }
 
 # job <n>: judge patch n in a directory of its own.
@@ -598,10 +638,10 @@ faults() {
   # death is dropped.
   {
     for i in "${!patches[@]}"; do
-      while [ "$(jobs -pr | wc -l)" -ge "$max_jobs" ]; do wait -n || true; done
+      settle "$max_jobs"
       job "$i" &
     done
-    wait
+    settle 1
   } 2>/dev/null
   for i in "${!patches[@]}"; do
     [ -s "$tmp/$i.json" ] || die "no verdict on ${patches[$i]##*/}: $(cat "$tmp/$i.err")"
