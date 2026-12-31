@@ -81,6 +81,10 @@ no_case_failed() {
     $'---\n# a comment\nslice: "S02.b_c-d"\ntitle: Any: prose, [at] all\ndepends_on:\n  - S01\n  - \'S00\'\n\nroot_test: adapter/runner:TestDispatcher_Root
 entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\nproduces: [Dispatcher,Lease]\nconsumes: [ thing.Existing , Registry ]\ncontract: true\n---\n## Task 1: t\n- [ ] a step\n'
   reads 'the plan the tables below start from' "$READ" "$GOOD"
+  reads 'only the keys a plan must have' \
+    '{"ok": true, "slice": "S02", "depends_on": [], "scope_paths": ["adapter/"], "entry_point": null, "produces": [], "consumes": [],
+      "contract": "absent"}' \
+    $'---\nslice: S02\nroot_test: adapter/runner:TestDispatcher_Root\nscope_paths: adapter/\n---\n'
   no_case_failed
 }
 
@@ -104,6 +108,14 @@ entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\np
   front 'a consumed name without its package' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [.Existing]'
   front 'a consumed package without a name' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [thing.]'
   front 'a consumed name of three parts' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [a.b.c]'
+  front 'no slice id' format 'no slice id' 'slice: S02' '# no slice'
+  front 'no root test' format 'no root_test' 'root_test: adapter/runner:TestDispatcher_Root' '# no root test'
+  front 'no scope' format 'no scope_paths' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' '# no scope'
+  front 'an unclosed inline list' format 'an unclosed inline list' 'depends_on: [S01]' 'depends_on: [S01'
+  front 'a list item under no key' format 'a list item outside a block list' 'slice: S02' $'  - S01\nslice: S02'
+  front 'a line of prose' format 'not a "key: value"' 'slice: S02' $'slice: S02\nprose'
+  refused 'no opening line' format 'does not begin with a front-matter line' "${GOOD#$'---\n'}"
+  refused 'no closing line' format 'the front matter is not closed' "${GOOD/$'---\n\n# Slice'/'# Slice'}"
   local plan="${GOOD/'slice: S02'/$'slice: S02\ntitle: Fix the user\'s workflow'}"
   reads 'an apostrophe in the title, a block list' "$READ" "${plan/'depends_on: [S01]'/$'depends_on:\n  - S01'}"
   no_case_failed
@@ -122,6 +134,31 @@ entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\np
   front 'a root test of 301 characters' format 'a root_test entry is not' "$root" "root_test: a:$(times 299 T)"
   front 'a title of 301 characters' format 'the title is over 300 characters' 'slice: S02' $'slice: S02\ntitle: '"$(times 301 t)"
   front 'a dependency of 61 characters' format 'a depends_on entry is not a slice id' 'depends_on: [S01]' "depends_on: [$(times 61 d)]"
+  # So has each list, counted in items.
+  front '65 dependencies' format '"depends_on" has more than 64 items' 'depends_on: [S01]' "depends_on: [S0$(times 64 ',S1')]"
+  front '9 root tests' format '"root_test" has more than 8 items' "$root" "root_test: [a:T0$(times 8 ',a:T1')]"
+  front '33 scope entries' format '"scope_paths" has more than 32 items' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' \
+    "scope_paths: [a/$(times 32 ',b/')]"
+  front '65 produced names' format '"produces" has more than 64 items' 'produces: [Dispatcher]' "produces: [A$(times 64 ,B)]"
+  front '65 consumed names' format '"consumes" has more than 64 items' 'consumes: []' "consumes: [A$(times 64 ,B)]"
+  # Exactly at the limits.
+  local n200 id60 s200 deps scopes names
+  n200="$(times 200 n)" id60="$(times 60 i)" s200="$(times 199 s)/"
+  reads 'every value as long as it may be' \
+    "{\"ok\": true, \"slice\": \"$id60\", \"depends_on\": [\"$id60\"], \"scope_paths\": [\"$s200\"], \"entry_point\": \"$n200\",
+      \"produces\": [\"$n200\"], \"consumes\": [\"$n200\"], \"contract\": \"absent\"}" \
+    "---"$'\n'"slice: $id60"$'\n'"title: $(times 300 t)"$'\n'"depends_on: [$id60]"$'\n'"root_test: a:$(times 298 T)
+scope_paths: [$s200]"$'\n'"entry_point: $n200"$'\n'"produces: [$n200]"$'\n'"consumes: [$n200]"$'\n'"---"$'\n'
+  deps="$(seq -s, -f 'S%g' 64)" scopes="$(seq -s, -f 'a%g/' 32)" names="$(seq -s, -f 'N%g' 64)"
+  reads 'every list as long as it may be' \
+    "{\"ok\": true, \"slice\": \"S02\", \"depends_on\": [\"${deps//,/\",\"}\"], \"scope_paths\": [\"${scopes//,/\",\"}\"], \"entry_point\": null,
+      \"produces\": [\"${names//,/\",\"}\"], \"consumes\": [\"${names//,/\",\"}\"], \"contract\": \"absent\"}" \
+    $'---\nslice: S02\n'"depends_on: [$deps]"$'\n'"root_test: [$(seq -s, -f 'a:T%g' 8)]"$'\n'"scope_paths: [$scopes]
+produces: [$names]"$'\n'"consumes: [$names]"$'\n---\n'
+  # 16384 bytes from the first "---" to the end of the second.
+  local head="${FRONT%$'---\n\n# Slice'*}"
+  reads 'front matter of exactly 16 KiB' "$READ" "$head#$(times $((16384 - ${#head} - 6)) c)"$'\n---\n'
+  refused 'front matter of 16 KiB and a byte' format "$whole" "$head#$(times $((16384 - ${#head} - 5)) c)"$'\n---\n'
   no_case_failed
 }
 
@@ -153,6 +190,9 @@ entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\np
   adding '40 halt lines' 'more than 32 GAP: or DECISION: lines' "$(for i in $(seq 40); do printf 'GAP: g%s\n' "$i"; done)"
   adding '33 halt lines indented with em spaces' 'more than 32 GAP: or DECISION: lines' \
     "$(for i in $(seq 33); do printf '\xe2\x80\x83GAP: g%s\n' "$i"; done)"
+  reads '32 tasks' "$READ" "$FRONT$(times 32 $'## Task 1: t\n- [ ] s\n')"$'\n'
+  reads '500 checkboxes' "$READ" "$FRONT"$'## Task 1: t\n'"$(times 500 $'- [ ] s\n')"$'\n'
+  reads '32 halt lines' "$READ" "$GOOD$(times 32 $'GAP: g\n')"$'\n'
   no_case_failed
 }
 
@@ -164,6 +204,9 @@ entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\np
   adding '30 step lines over 32 KiB only in bytes' 'more than 32 KiB of checkbox lines' "$(times 30 "- [ ] $(times 400 $'\xe2\x82\xac')"$'\n')"
   adding 'a halt line of 100000 characters' 'line over 500 characters' "GAP: $(times 100000 h)"
   reads 'a halt line of 455 characters' "$READ" "${GOOD}GAP: $(times 450 h)"$'\n'
+  reads 'a halt line of 500 characters' "$READ" "${GOOD}GAP: $(times 495 h)"$'\n'
+  reads 'a step line of 500 characters' "$READ" "$GOOD- [ ] $(times 494 z)"$'\n'
+  reads 'exactly 32 KiB of step lines' "$READ" "$FRONT"$'## Task 1: t\n'"$(times 128 "- [ ] $(times 249 y)"$'\n')"$'\n'
   no_case_failed
 }
 
