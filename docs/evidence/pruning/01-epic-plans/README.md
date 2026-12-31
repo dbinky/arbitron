@@ -15,20 +15,20 @@ added (commit `6ae9d994`).
 | Before | 91 | about 245 |
 | Added: merges A, B and J, and three full runs | 6 | 29 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| After the removal, with 7 and 38 staying | 70 | about 144 |
-| After the removal, if the owner approves removing 38 | 69 | about 139 |
+| Removed in the end: the batch without 7 and 38 | 27 | 130 |
+| After the removal | 70 | about 144 |
 
-`plan-strict.bats` is new: 10 tests, 140 cases. 29 protected tests are left out of
+`plan-strict.bats` is new: 10 tests, 141 cases. 29 protected tests are left out of
 the batch.
 
 **Test 7 stays.** It is in `remove.txt` for the evidence runs only; the removal commit
 leaves it out. It is the only test where a round follows a round that passed as a
 whole, so it checks something distinct.
 
-**Test 38 touches a protected category.** One of its cases repeats `scope_paths` with
-`.github/` added, so it is about what a slice may write. It is in `remove.txt` for the
-evidence runs only, and **is not removed unless the owner approves it by name**. The
-same case is in `plan-strict.bats` ("scope_paths twice").
+**Test 38 stays too.** It touches a protected category: one of its cases repeats `scope_paths` with
+`.github/` added, so it is about what a slice may write. Like 7, it is in
+`remove.txt` for the evidence runs only, and the removal commit leaves it out. The same
+case is in `plan-strict.bats` ("scope_paths twice").
 
 ## What this says about the suite
 
@@ -92,12 +92,9 @@ field's limit, check the field limits.
 
 Two more kinds of case are new: a value exactly at each limit is accepted, and the
 refusals no old test reached (no slice id, `root_test` or `scope_paths`; an unclosed
-list; a list with too many items; a stray line; no opening or closing `---`). One
-refusal still has no case here, a NUL byte, which a bash string cannot hold. No full
-run of `epic-plans.sh` has ever sent one, before this batch or now. The later guards are
-tested in their own suites: "a plan holding a NUL byte is never approved" in
-`slice-check.bats` and "a plan holding a NUL byte at HEAD is refused" in
-`plan-progress.bats`.
+list; a list with too many items; a stray line; no opening or closing `---`; a NUL
+byte). No full run of `epic-plans.sh` has ever sent a NUL byte, before this batch or
+now; `slice-check.bats` and `plan-progress.bats` test the later guards against one.
 
 ## What stays in full runs
 
@@ -106,7 +103,7 @@ The old tests also proved things about `epic-plans.sh`. Three new tests in
 
 | New test | Keeps |
 |---|---|
-| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for a `format` and a `contract` refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46). Its plans also keep what those runs proved through their input: one of over a megabyte (39, 41, 45, 58), a carriage return (38) and a byte that is not UTF-8 (55, 56) |
+| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for a `format` and a `contract` refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46). Its plans also keep what those runs proved through their input. One is over a megabyte and refused at line 30,016, so a large plan (39, 41, 45, 58) and a long one (40) reach the reader whole. Five more are each refused only for a carriage return (38), bad UTF-8 (55, 56), a noncharacter (55), a form feed (54) or a tab (38, 49), so the reader gets the committed bytes |
 | plans in every form the strict reader allows pass slice-check, read the same | The passing plans of 48, 49, 51, 52, 53 and 54, as six slices of one epic. `slice-check.sh` has its own reader, so the parser's answer alone does not settle these |
 | a halt line of 455 characters halts, its text cut to 300 | The second half of 41, unchanged |
 
@@ -131,7 +128,7 @@ pass.
 
 ## Faults
 
-70 patches, each one small mistake. Every one applies, passes a syntax check of the
+74 patches, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -220,6 +217,10 @@ All in `epic-plans.bats`.
 | `plan-text-passed-as-an-argument` | a large plan is never a command argument | 39, 45, 58 | refusals reported |
 | `carriage-returns-stripped-before-the-reader` | the reader gets the committed bytes | 38 | refusals reported |
 | `bad-utf8-dropped-before-the-reader` | the same | 55, 56 | refusals reported |
+| `noncharacters-stripped-before-the-reader` | the same | 55 | refusals reported |
+| `control-characters-stripped-before-the-reader` | the same | 54 | refusals reported |
+| `tabs-expanded-before-the-reader` | the same | 49 | refusals reported |
+| `reader-sees-only-400-lines` | the reader sees every line | 40 | refusals reported |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
 | `halt-text-not-cut` | halt text is cut to 300 characters | 41 | halt line of 455 |
@@ -273,7 +274,7 @@ Merges C to I and K of the first proposal became tests of `plan-strict.bats`.
 | This suite's root test, driving `scripts/arb/lib/epic-plans.sh` | 1 |
 | Incident wording ("cannot poison a later round"); no record number is given | 8 |
 | Security: crafted commits, symlinks, and checking the committed bytes | 17, 22–26, 28–31, 35 |
-| Authorization: what a slice may write, including `.github/` | 57, 67–74, 80, 86–88 (and 38, see the top) |
+| Authorization: what a slice may write, including `.github/` | 57, 67–74, 80, 86–88 and 38, which is in `remove.txt` but stays |
 | Authorization and trusted input: free variables, the epic branch, the init output | 5, 89, 91 |
 
 No title or comment in the suite names a decision, record or pull request.
@@ -295,7 +296,5 @@ owner's approval by name, and none is proposed here:
    `--with tests/arb/plan-strict.bats`. The parser is Perl, which `check` does not
    trace, so its patches are the only evidence for the moved cases.
 2. This record gets the SHA and the results of those runs.
-3. The owner's answer on test 38. Without approval, it leaves `remove.txt` first.
-4. A commit that only removes the tests in `remove.txt`, without 7, and without 38
-   unless approved.
-5. Suite times before and after, for the report to the owner.
+3. A commit that only removes 27 tests: those in `remove.txt` without 7 and 38.
+4. Suite times before and after, for the report to the owner.
