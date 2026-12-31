@@ -6,6 +6,18 @@ setup() {
   cd "$BATS_TEST_DIRNAME/../.." || return 1
 }
 
+# The handoff line is followed by a closed fenced block naming one epic.
+# Kept outside the @test block: the wiring gate refuses a "}" word inside it.
+assert_handoff_names_one_epic() {
+  awk '
+    !seen { if ($0 == "Type this as your goal statement:") seen = 1; next }
+    fence == "" { if (match($0, /^(```+|~~~+)/)) { fence = substr($0, 1, RLENGTH); named = 0 } next }
+    index($0, fence) == 1 { if (named) found = 1; fence = ""; next }
+    /one epic/ { named = 1 }
+    END { exit(found ? 0 : 1) }
+  ' "$1"
+}
+
 @test "the ideate skill file loads and names the shared idea doc template and the goal handoff" {
   [ -f plugin/skills/ideate/SKILL.md ]
 
@@ -25,14 +37,7 @@ setup() {
   assert_has "$f" 'more than one shippable increment'
   assert_has "$f" 'taste or product-rule questions'
 
-  # The handoff line is followed by a closed fenced block naming one epic.
-  awk '
-    !seen { if ($0 == "Type this as your goal statement:") seen = 1; next }
-    fence == "" { if (match($0, /^(```+|~~~+)/)) { fence = substr($0, 1, RLENGTH); named = 0 } next }
-    index($0, fence) == 1 { if (named) found = 1; fence = ""; next }
-    /one epic/ { named = 1 }
-    END { exit(found ? 0 : 1) }
-  ' "$f"
+  assert_handoff_names_one_epic "$f"
 
   assert_no_mcp_tool "$f"
 }
