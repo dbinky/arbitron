@@ -1021,15 +1021,15 @@ timeouts_ok() {
   grep -qF "$(printf '\t./%s' "$d")" "$T/goargs"
 }
 
-@test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m" {
+@test "race: ARB_RACE_TEST_TIMEOUT defaults to 120m" {
   touch_go
   head_fail "$T/race.json"
   rerun_pass 1
   unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
   record_go_args
-  gates
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED"
   [ "$status" -eq 0 ]
-  timeouts_ok 300m 30m
+  timeouts_ok 120m 30m
 }
 
 @test "limits: a rejected value is printed as given, backslashes and all" {
@@ -3945,14 +3945,14 @@ exit "$rc"'
   [[ "$stderr" == *"insufficient evidence"* ]]
 }
 
-@test "repeat: the race limit defaults to 300m and a bad one stops before any run" {
+@test "repeat: the race limit defaults to 120m and a bad one stops before any run" {
   repeat_setup; all_runs pass; record_go_args
   REC="$REC"' | .race = true'
   unset ARB_RACE_TEST_TIMEOUT
   export ARB_GO_TEST_TIMEOUT=11m
   repeat
   [ "$status" -eq 0 ]
-  [ "$(grep -c $'\t-timeout\t300m\t-race\t' "$T/goargs")" = 20 ]
+  [ "$(grep -c $'\t-timeout\t120m\t-race\t' "$T/goargs")" = 20 ]
   rm "$T/goargs" "$(REPEAT_JSON)"
   export ARB_RACE_TEST_TIMEOUT=soon
   repeat

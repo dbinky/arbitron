@@ -53,7 +53,7 @@ The header of `lib/trust.sh` has the full statement. In short:
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`
-(default `300m`) for each run with `-race` (the race baseline at the base,
+(default `120m`) for each run with `-race` (the race baseline at the base,
 the head's race suite and its re-runs), `ARB_GO_TEST_TIMEOUT` (default `30m`)
 for every other run. Both must be `0` or a Go duration of at most `1000h`
 (no sign, a fraction of at most 9 digits); a set but empty value, or anything
