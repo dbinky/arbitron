@@ -11,6 +11,12 @@ scope_paths:
   - scripts/arb/lib/repro-check.sh
   - scripts/arb/lib/finalize-pr.sh
   - scripts/arb/lib/preamble.md
+  - samples/_lib/arb/finalize-pr.sh
+  - samples/_lib/arb/gates.sh
+  - samples/_lib/arb/preamble.md
+  - samples/_lib/arb/repro-check.sh
+  - samples/_lib/arb/slice-check.sh
+  - samples/_lib/arb/trust.sh
   - scripts/arb/README.md
   - tests/arb/slice-check.bats
   - tests/arb/gates.bats
@@ -114,3 +120,9 @@ before starting a Bats test-defect fix.
 - [ ] Write failing `bats defect plans are documented` in `tests/arb/preamble.bats`, reading the actual preamble and library README. Check for the one-root Go or `tests/arb/<file>.bats:<exact title>` test-defect form, the bound-file restriction, Go-only race declaration and continued Go-only epic rule. Ensure the former combined Go-only test-defect restriction is gone. Run it red against the existing files.
 - [ ] Update scripts/arb/lib/preamble.md and scripts/arb/README.md to describe 0203 item 1, the existing Bats entry-point/scope rules, the one bound file and two batches of 20 in the gate container under the semaphore, with race for Go only. Keep the epic and ordinary reproduction rules, trust model and other working rules. Run the preamble test green; reverting the new wording in either file must fail it, then restore the wording.
 - [ ] Run the root alone once more, all six touched Bats suites and `make test-arb` (full library shellcheck and Bats). The normal ARB-slice gates (including Go tests) and cross-family review must pass with the trusted gate copies per 0096. Restore all test mutations, keep the scripts POSIX sh, add no baseline entries, and record any failures also present at the base with a `NOTE:` line. The final diff must be within the declared scope and all steps ticked. The normal post-merge library sync installs the updated consumers together.
+
+## Task 6: Regenerate the bundled library copy
+
+- [ ] With the existing failing `TestARBSamples_Root/drift` and `TestARBSamples_Root/export_preserved` CI results as red evidence, run `make arb-samples` from the repository root, as required by [record 0206](../decisions/0206-a-generated-lib-copy-takes-its-source-rating.md). Expect the generated diff to contain only the six scoped files under `samples/_lib/arb/`, each byte-identical to its source under `scripts/arb/lib/`. The generator reads `internal/arbgen/table.json` and `docs/state/orchestrator/arbitron-export/` as inputs, and neither is expected to change. If any additional paths need to change, stop and request a widened scope.
+- [ ] Run `go test ./samples/ -run TestARBSamples_Root` and require all subtests to pass, including `drift` and `export_preserved`. The existing drift test is the proof of this task.
+- [ ] Commit the six regenerated files so the sources and their copies land in the same pull request. Check that the generated diff is within the declared scope.
