@@ -71,10 +71,19 @@ end_session() {
   session=
 }
 
+# start_time <pid>: when the process started, field 22 of its stat. The command
+# name, field 2, is in parentheses and may hold spaces and parentheses itself.
+start_time() {
+  local stat fields
+  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+  read -ra fields <<<"${stat##*) }"
+  printf '%s\n' "${fields[19]}"
+}
+
 # end_orphans: end the sessions of jobs that died without doing it. Each record is
-# named session.<pid of the job>.<session>.
+# named session.<pid of the job>.<session> and holds the start time of the leader.
 end_orphans() {
-  local record owner
+  local record owner started
   for record in "$tmp"/session.*; do
     [ -e "$record" ] || continue
     session=${record##*.}
@@ -83,8 +92,16 @@ end_orphans() {
       session=
       continue
     fi
-    # Also by pid, as in stop_run.
-    kill -KILL "$session" 2>/dev/null || true
+    if started=$(start_time "$session"); then
+      if [ "$started" != "$(<"$record")" ]; then
+        # Another process has the id, so nothing of the session is left.
+        rm -f "$record"
+        session=
+        continue
+      fi
+      # Also by pid, as in stop_run.
+      kill -KILL "$session" 2>/dev/null || true
+    fi
     end_session
   done
 }
@@ -253,7 +270,7 @@ chmod +x "$tmp/bin/sh"
 # Sets run_status; the TAP is in $work/tap and a traced run's trace in $work/trace.
 # Fails, running nothing, if the patch does not apply or changes nothing.
 run_suite() {
-  local path=$PATH args=(--tap --no-tempdir-cleanup) owner=$BASHPID
+  local path=$PATH args=(--tap --no-tempdir-cleanup) owner=$BASHPID leader started
   fresh_run
   if [ -n "${4:-}" ]; then
     git -C "$clone" apply "$4" 2>/dev/null || return 1
@@ -262,7 +279,9 @@ run_suite() {
   [ "$2" != traced ] || path=$tmp/bin:$PATH
   [ -z "$3" ] || args+=(--filter "$3")
   (
-    cd "$clone" && : >"$tmp/session.$owner.$BASHPID" || exit 125
+    leader=$BASHPID # not in $(), which has a pid of its own
+    cd "$clone" && started=$(start_time "$leader") || exit 125
+    printf '%s\n' "$started" >"$tmp/session.$owner.$leader" || exit 125
     # A background job ignores INT and QUIT; a suite may need them.
     PATH=$path TMPDIR=$work/t HOME=$work/home exec setsid env --default-signal=INT,QUIT "${go_env[@]}" \
       timeout -k 10 "$limit" bats "${args[@]}" "$1"
@@ -601,7 +620,10 @@ judge() {
 
 # settle <n>: wait until fewer than n jobs run, and clean up after any that died.
 settle() {
-  while [ "$(jobs -pr | wc -l)" -ge "$1" ]; do wait -n || true; done
+  while [ "$(jobs -pr | wc -l)" -ge "$1" ]; do
+    wait -n || true
+    end_orphans
+  done
   end_orphans
 }
 

@@ -379,6 +379,8 @@ T "idle" { sh scripts/pick.sh a; }'
   patch slow scripts/limit.sh 's/echo ok/sleep 60/'
   # Kills the job that judges this patch, the parent of the run's session.
   patch crash scripts/limit.sh "s#echo ok#echo \$\$ >> $T/pids; kill -KILL \$(ps -o ppid= -p \$(ps -o sid= -p \$\$)); sleep 60#"
+  # Beside it, a run that goes on until that job's session has been ended.
+  patch waits scripts/limit.sh "s#echo ok#for i in \$(seq 60); do [ -s $T/pids ] \&\& ! kill -0 \$(cat $T/pids) \&\& touch $T/ended \&\& break; sleep 0.3; done; echo ok#"
   # a2 catches the next two, so only their unfinished runs can refuse the batch.
   # With the repeat fault, d fails, and outlasts the limit when it is run again.
   sed -i 's/berry/plum/' scripts/pick.sh
@@ -389,7 +391,7 @@ T "idle" { sh scripts/pick.sh a; }'
   printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
     > "$T/p/noop.patch"
 
-  mv "$T/p/crash.patch" "$T/p-crash"
+  mv "$T"/p/{crash,waits}.patch "$T/p-crash"
   mv "$T"/p/{stuck,repeat}.patch "$T/p-stuck"
   mv "$T/p/slow.patch" "$T/p-slow"
   cp "$T/p/sole.patch" "$T/p-slow"
@@ -399,7 +401,7 @@ T "idle" { sh scripts/pick.sh a; }'
   beside slow 12 faults "$T/p-slow"
   beside slow2 12 "faults --jobs 2" "$T/p-slow"
   beside stuck 12 "faults --jobs 2 --with tests/w.bats" "$T/p-stuck"
-  beside crash 1200 faults "$T/p-crash"
+  beside crash 1200 "faults --jobs 2" "$T/p-crash"
   beside elsewhere 1200 faults "$T/p-elsewhere"
   batch a2 idle
   beside idle 1200 faults "$T/p-kept"
@@ -433,6 +435,7 @@ T "idle" { sh scripts/pick.sh a; }'
   [ "$(j '. | tojson')" = '{"patches":["repeat.patch","stuck.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":["repeat.patch","stuck.patch"],"caught_by":{}}' ]
   landed crash
   refused "no verdict on crash.patch"
+  [ -e "$T/ended" ]
   gone
 
   # A fault belongs in the code under test.
