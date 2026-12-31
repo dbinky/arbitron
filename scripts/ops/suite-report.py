@@ -41,7 +41,7 @@ def git(*args):
 
 def count_lines(commit, pattern, files):
     """The number of lines matching pattern in the files of commit."""
-    found = git("grep", "-h", "--no-color", "-E", pattern, commit, "--", f":(top){files}")
+    found = git("grep", "-a", "-h", "--no-color", "-E", pattern, commit, "--", f":(top){files}")
     if found.returncode not in (0, 1):  # 1: no match
         fail(f"git grep failed for {files}")
     return found.stdout.count(b"\n")
@@ -81,7 +81,7 @@ def main():
 
     resolved = git("rev-parse", "--verify", "--quiet", "--end-of-options", args.ref + "^{commit}")
     if resolved.returncode != 0:
-        fail(f"unknown ref: {args.ref!r}")
+        fail(f"unknown ref (or not a git repository): {args.ref!r}")
     commit = resolved.stdout.decode().strip()
     gate, total = node_hours(args.db, start, end)
     print(json.dumps({

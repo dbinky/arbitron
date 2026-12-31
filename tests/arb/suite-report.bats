@@ -20,6 +20,8 @@ func TestB(t *testing.T) {}'
   commit_file "$R" x.bats '@test "one" { true; }'
   # printf: bats rewrites any line of this file that starts with @test.
   commit_file "$R" tests/y.bats "$(printf '@test "%s" { true; }\n' two three)"
+  # A file git treats as binary is still counted line by line.
+  commit_file "$R" .gitattributes 'tests/y.bats binary'
   cd "$R"
 }
 
@@ -71,19 +73,23 @@ report() {
 
   report 2026-12-23 2026-12-31
   [ "$status" -eq 0 ]
-  [ "$(j .go_tests)" = 2 ] && [ "$(j .bats_tests)" = 3 ]
-  [ "$(j .gate_hours)" = 3.0 ] && [ "$(j .arb_hours)" = 4.0 ]
+  [ "$(j .go_tests)" = 2 ]
+  [ "$(j .bats_tests)" = 3 ]
+  [ "$(j .gate_hours)" = 3.0 ]
+  [ "$(j .arb_hours)" = 4.0 ]
   [ "$(j .gate_share)" = 0.75 ]
 
   report 2027-01-01 2027-02-01
   [ "$status" -eq 0 ]
-  [ "$(j .gate_hours)" = 6.0 ] && [ "$(j .arb_hours)" = 7.0 ]
+  [ "$(j .gate_hours)" = 6.0 ]
+  [ "$(j .arb_hours)" = 7.0 ]
   [ "$(j .gate_share)" = 0.86 ]
 
   # No node time at all, and a ref with no tests.
   report 2028-01-01 2028-02-01 "$(git rev-list --max-parents=0 HEAD)"
   [ "$status" -eq 0 ]
-  [ "$(j .go_tests)" = 0 ] && [ "$(j .bats_tests)" = 0 ]
+  [ "$(j .go_tests)" = 0 ]
+  [ "$(j .bats_tests)" = 0 ]
   [ "$(j '.gate_hours == 0 and .arb_hours == 0 and .gate_share == 0')" = true ]
 }
 
