@@ -20,12 +20,17 @@ import (
 // command runs name in dir and returns its stdout. The whole process group dies
 // with the timeout, so no test binary outlives its run.
 func command(ctx context.Context, timeout time.Duration, dir, name string, args ...string) (string, error) {
+	return commandEnv(ctx, timeout, dir, nil, name, args...)
+}
+
+// commandEnv is command with an environment; nil means the caller's.
+func commandEnv(ctx context.Context, timeout time.Duration, dir string, env []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 10 * time.Second
@@ -80,6 +85,17 @@ func outcomes(stream string) (passed map[string]bool, skipped map[string]string)
 		}
 	}
 	return passed, skipped
+}
+
+// started returns the top-level tests that ran.
+func started(stream string) map[string]bool {
+	ran := map[string]bool{}
+	for _, e := range events(stream) {
+		if e.Action == "run" && !strings.Contains(e.Test, "/") {
+			ran[e.Test] = true
+		}
+	}
+	return ran
 }
 
 // safeGOFLAGS refuses a GOFLAGS, from the environment or `go env -w`, that could

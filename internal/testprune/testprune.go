@@ -2,6 +2,9 @@
 // covers, what coverage a batch of removals would lose, and which planted faults
 // (gremlins mutants) the smaller suite no longer catches. A wrong "safe" answer
 // is the worst outcome, so anything it cannot judge is an error.
+//
+// check sees only the coverage of the package it is given. A test that is the
+// only cover of code in another package looks safe to remove.
 package testprune
 
 import (

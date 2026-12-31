@@ -3,7 +3,9 @@ package testprune
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,6 +27,8 @@ func Sign(n int) string {
 }
 `
 
+// Fixture tests are indented so that a count of `^func Test` leaves them out.
+//
 // A and B both cover the positive branch and C covers the negative one. The
 // zero branch is covered only by an example and a fuzz seed.
 const fixtureTests = `package p
@@ -34,9 +38,9 @@ import (
 	"testing"
 )
 
-func TestA(t *testing.T) { Sign(1) }
-func TestB(t *testing.T) { Sign(2) }
-func TestC(t *testing.T) { Sign(-1) }
+	func TestA(t *testing.T) { Sign(1) }
+	func TestB(t *testing.T) { Sign(2) }
+	func TestC(t *testing.T) { Sign(-1) }
 
 func ExampleSign() {
 	fmt.Println(Sign(0))
@@ -60,8 +64,8 @@ const (
 	zeroBlock     = "example.com/fix/p/p.go:10.2,10.15"
 )
 
-// module writes a throwaway module holding files and makes it the current
-// directory.
+// module commits a throwaway module holding files to a repository of its own and
+// makes it the current directory.
 func module(t *testing.T, files map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -72,6 +76,13 @@ func module(t *testing.T, files map[string]string) {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
 	t.Chdir(dir)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	for _, args := range [][]string{
+		{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture"},
+	} {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
 	// Keeps the developer's flags out, and lets the build cache reuse a fixture
 	// from one temporary directory to the next.
 	t.Setenv("GOFLAGS", "-trimpath")
@@ -105,31 +116,99 @@ type checkReport struct {
 }
 
 func TestRun_RefusesABatchThatLosesCoverage(t *testing.T) {
-	module(t, map[string]string{"p/p.go": fixtureSource, "p/p_test.go": fixtureTests, "p/fuzz_test.go": fixtureFuzz})
+	module(t, map[string]string{
+		"p/p.go": fixtureSource, "p/p_test.go": fixtureTests, "p/fuzz_test.go": fixtureFuzz,
+		"state/s.go": "package state\n\nfunc InPackage() {\n\t_ = 1\n}\n\nfunc InHome() {\n\t_ = 1\n}\n\nfunc InTemp() {\n\t_ = 1\n}\n",
+		// TestReads covers what TestMarks does if it finds the files TestMarks left.
+		"state/s_test.go": `package state
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var marks = map[string]func(){
+	"mark": InPackage,
+	filepath.Join(os.Getenv("HOME"), "mark"): InHome,
+	filepath.Join(os.TempDir(), "mark"): InTemp,
+}
+
+	func TestMarks(t *testing.T) {
+		for path, covers := range marks {
+			covers()
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	func TestReads(t *testing.T) {
+		if os.Getenv("GOMODCACHE") == "" {
+			t.Fatal("the caller's module cache is not passed on")
+		}
+		for path, covers := range marks {
+			if _, err := os.Stat(path); err == nil {
+				covers()
+			}
+		}
+	}
+`,
+	})
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	require.NoError(t, err)
+	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
 
 	for _, tc := range []struct {
 		name  string
+		pkg   string
 		batch string
 		code  int
 		want  checkReport
 	}{
-		{"one of two tests on a branch", "TestA\n", 0, checkReport{[]string{"TestA"}, []string{}}},
-		{"both tests on a branch", "TestA\n\nTestB\n", 1, checkReport{[]string{"TestA", "TestB"}, []string{positiveBlock}}},
-		{"the only test on a branch", "TestC\n", 1, checkReport{[]string{"TestC"}, []string{negativeBlock}}},
+		{"one of two tests on a branch", "./p", "TestA\n", 0, checkReport{[]string{"TestA"}, []string{}}},
+		{"both tests on a branch", "./p", "TestA\n\nTestB\n", 1, checkReport{[]string{"TestA", "TestB"}, []string{positiveBlock}}},
+		{"the only test on a branch", "./p", "TestC\n", 1, checkReport{[]string{"TestC"}, []string{negativeBlock}}},
 		// -skip must reach examples and fuzz seeds, or removing them looks safe.
-		{"the example and the fuzz seed on a branch", "ExampleSign\nFuzzSign\n", 1,
+		{"the example and the fuzz seed on a branch", "./p", "ExampleSign\nFuzzSign\n", 1,
 			checkReport{[]string{"ExampleSign", "FuzzSign"}, []string{zeroBlock}}},
-		{"an empty batch", "\n", 0, checkReport{[]string{}, []string{}}},
+		{"a test whose files make another cover for it", "./state", "TestMarks\n", 1, checkReport{[]string{"TestMarks"}, []string{
+			"example.com/fix/state/s.go:11.15,13.2", "example.com/fix/state/s.go:3.18,5.2", "example.com/fix/state/s.go:7.15,9.2"}}},
+		{"an empty batch", "./p", "\n", 0, checkReport{[]string{}, []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel() // Run only reads the fixture.
-			code, stdout, stderr := run("check", "-pkg", "./p", "-remove", batch(t, tc.batch))
+			code, stdout, stderr := run("check", "-pkg", tc.pkg, "-remove", batch(t, tc.batch))
 			require.Equal(t, tc.code, code, "stderr: %s", stderr)
 			var got checkReport
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got))
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// skipAware is a test file whose TestMain runs body once the flags are parsed.
+func skipAware(pkg, body string) string {
+	return "package " + pkg + `
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+	func TestMain(m *testing.M) {
+	flag.Parse()
+	` + body + `
+	os.Exit(m.Run())
+}
+
+	func TestGone(t *testing.T)  { One() }
+	func TestKeeps(t *testing.T) { One() }
+	func TestOther(t *testing.T) { One() }
+`
 }
 
 func TestRun_CheckRefusesWhatItCannotJudge(t *testing.T) {
@@ -141,8 +220,8 @@ func TestRun_CheckRefusesWhatItCannotJudge(t *testing.T) {
 
 import "testing"
 
-func TestGreen(t *testing.T) { One() }
-func TestRed(t *testing.T)   { t.Fatal("boom") }
+	func TestGreen(t *testing.T) { One() }
+	func TestRed(t *testing.T)   { t.Fatal("boom") }
 `,
 		// TestNeeds passes only when TestSets ran first.
 		"order/o.go": "package order\n\nvar ready bool\n\nfunc Set() { ready = true }\n",
@@ -150,8 +229,8 @@ func TestRed(t *testing.T)   { t.Fatal("boom") }
 
 import "testing"
 
-func TestSets(t *testing.T) { Set() }
-func TestNeeds(t *testing.T) {
+	func TestSets(t *testing.T) { Set() }
+	func TestNeeds(t *testing.T) {
 	if !ready {
 		t.Fatal("not ready")
 	}
@@ -162,8 +241,8 @@ func TestNeeds(t *testing.T) {
 
 import "testing"
 
-func TestElsewhere(t *testing.T) {}
-func TestOther(t *testing.T)     {}
+	func TestElsewhere(t *testing.T) {}
+	func TestOther(t *testing.T)     {}
 `,
 		// Tests that skip here prove nothing about what they cover elsewhere.
 		"skips/s.go": "package skips\n\nfunc One() int { return 1 }\n",
@@ -171,9 +250,9 @@ func TestOther(t *testing.T)     {}
 
 import "testing"
 
-func TestKeeps(t *testing.T) { One() }
-func TestSkips(t *testing.T) { t.Skip("no database") }
-func TestSub(t *testing.T) {
+	func TestKeeps(t *testing.T) { One() }
+	func TestSkips(t *testing.T) { t.Skip("no database") }
+	func TestSub(t *testing.T) {
 	One()
 	t.Run("db", func(t *testing.T) { t.Skip("no database") })
 }
@@ -188,15 +267,28 @@ import (
 	"testing"
 )
 
-func TestMain(m *testing.M) {
+	func TestMain(m *testing.M) {
 	flag.Parse()
 	flag.Set("test.run", "TestKeeps")
 	os.Exit(m.Run())
 }
 
-func TestKeeps(t *testing.T)    { One() }
-func TestFiltered(t *testing.T) { One() }
+	func TestKeeps(t *testing.T)    { One() }
+	func TestFiltered(t *testing.T) { One() }
 `,
+		"unskips/u.go":      "package unskips\n\nfunc One() int { return 1 }\n",
+		"unskips/u_test.go": skipAware("unskips", `flag.Set("test.skip", "")`),
+		"drops/d.go":        "package drops\n\nfunc One() int { return 1 }\n",
+		"drops/d_test.go": skipAware("drops", `if flag.Lookup("test.skip").Value.String() != "" {
+		flag.Set("test.run", "TestKeeps")
+	}`),
+	})
+
+	t.Run("uncommitted changes", func(t *testing.T) {
+		require.NoError(t, os.WriteFile("p/p.go", []byte(fixtureSource+"\n// edited\n"), 0o644))
+		code, stdout, stderr := run("check", "-pkg", "./p", "-remove", batch(t, "TestA\n"))
+		assertError(t, code, stdout, stderr, "uncommitted changes")
+		require.NoError(t, os.WriteFile("p/p.go", []byte(fixtureSource), 0o644))
 	})
 
 	for _, tc := range []struct {
@@ -216,6 +308,8 @@ func TestFiltered(t *testing.T) { One() }
 		{"a test that skips", "./skips", "TestSkips\n", nil, "TestSkips skipped"},
 		{"a skipped subtest", "./skips", "TestSub\n", nil, "TestSub/db skipped"},
 		{"a test that never runs", "./filtered", "TestFiltered\n", nil, "TestFiltered did not pass"},
+		{"a removed test that still runs", "./unskips", "TestGone\n", nil, "TestGone still ran"},
+		{"a kept test that no longer runs", "./drops", "TestGone\n", nil, "only one of the two runs: TestOther"},
 		{"every test in the package", "./p", "TestA\nTestB\nTestC\nExampleSign\n", nil, "every test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,19 +332,19 @@ import (
 	"testing"
 )
 
-func TestB(t *testing.T) { Sign(2) }
-func TestA(t *testing.T) {
+	func TestB(t *testing.T) { Sign(2) }
+	func TestA(t *testing.T) {
 	if _, err := os.ReadFile("testdata/one.txt"); err != nil {
 		t.Fatal(err)
 	}
 	Sign(1)
 }
-func TestC(t *testing.T)     { Sign(-1) }
-func TestBoth(t *testing.T)  { Sign(1); Sign(-1) }
-func TestZero(t *testing.T)  { Sign(0) }
-func TestFails(t *testing.T) { Sign(0); t.Fatal("boom") }
-func TestSkips(t *testing.T) { Sign(0); t.Skip("no database") }
-func TestSubSkips(t *testing.T) {
+	func TestC(t *testing.T)     { Sign(-1) }
+	func TestBoth(t *testing.T)  { Sign(1); Sign(-1) }
+	func TestZero(t *testing.T)  { Sign(0) }
+	func TestFails(t *testing.T) { Sign(0); t.Fatal("boom") }
+	func TestSkips(t *testing.T) { Sign(0); t.Skip("no database") }
+	func TestSubSkips(t *testing.T) {
 	Sign(0)
 	t.Run("db", func(t *testing.T) { t.Skip("no database") })
 }
@@ -278,7 +372,7 @@ func TestRun_OverlapCutsOffAHangingTest(t *testing.T) {
 	module(t, map[string]string{
 		"p/p.go": fixtureSource,
 		"p/p_test.go": "package p\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\n" +
-			"func TestHangs(t *testing.T) { time.Sleep(time.Hour) }\n",
+			"\tfunc TestHangs(t *testing.T) { time.Sleep(time.Hour) }\n",
 	})
 
 	code, stdout, stderr := run("overlap", "-pkg", "./p", "-test-timeout", "1s")
@@ -317,17 +411,22 @@ func TestRun_RefusesGOFLAGSThatCouldHideTests(t *testing.T) {
 }
 
 // report writes a gremlins JSON report holding one file's mutations, given as
-// "line column type status" with underscores for the spaces in a status.
+// "line column type status" with underscores for the spaces in a status. Its
+// counts are the ones gremlins gives: the total leaves out what did not run.
 func report(t *testing.T, mutations ...string) string {
 	t.Helper()
 	var entries []string
+	count := map[string]int{}
 	for _, m := range mutations {
 		f := strings.Fields(m)
+		count[f[3]]++
 		entries = append(entries, `{"line":`+f[0]+`,"column":`+f[1]+`,"type":"`+f[2]+
 			`","status":"`+strings.ReplaceAll(f[3], "_", " ")+`"}`)
 	}
-	return batch(t, `{"go_module":"example.com/fix","files":[{"file_name":"a.go","mutations":[`+
-		strings.Join(entries, ",")+`]}]}`)
+	return batch(t, fmt.Sprintf(`{"go_module":"example.com/fix","mutants_total":%d,"mutants_killed":%d,"mutants_lived":%d,
+		"mutants_not_viable":%d,"mutants_not_covered":%d,"files":[{"file_name":"a.go","mutations":[%s]}]}`,
+		count["KILLED"]+count["LIVED"]+count["NOT_VIABLE"], count["KILLED"], count["LIVED"],
+		count["NOT_VIABLE"], count["NOT_COVERED"], strings.Join(entries, ",")))
 }
 
 func TestRun_Faults(t *testing.T) {
@@ -349,8 +448,9 @@ func TestRun_Faults(t *testing.T) {
 		{"killed then missing", at("KILLED"), nil, 1, nil, []string{mutant}},
 		{"another mutator is another mutant", at("KILLED"), []string{"4 7 INVERT_NEGATIVES KILLED"}, 1, nil, []string{mutant}},
 		{"lived before", at("LIVED"), nil, 0, nil, nil},
-		// A timeout is a catch too, as harden's score.sh counts it.
-		{"timed out then timed out", at("TIMED_OUT"), at("TIMED_OUT"), 0, nil, nil},
+		// Before, a timeout is a catch, as harden's score.sh counts it. After, it
+		// may only be a slow machine.
+		{"timed out then timed out", at("TIMED_OUT"), at("TIMED_OUT"), 1, nil, []string{mutant}},
 		{"timed out then killed", at("TIMED_OUT"), at("KILLED"), 0, nil, nil},
 		{"timed out then lived", at("TIMED_OUT"), at("LIVED"), 1, []string{mutant}, nil},
 		{"timed out then missing", at("TIMED_OUT"), nil, 1, nil, []string{mutant}},
@@ -370,6 +470,12 @@ func TestRun_Faults(t *testing.T) {
 
 func TestRun_RefusesBadInput(t *testing.T) {
 	good := report(t, "4 7 ARITHMETIC_BASE KILLED")
+	edited := func(old, new string) string {
+		data, err := os.ReadFile(good)
+		require.NoError(t, err)
+		require.Contains(t, string(data), old)
+		return batch(t, strings.Replace(string(data), old, new, 1))
+	}
 	faults := func(before, after string) []string { return []string{"faults", "-before", before, "-after", after} }
 
 	for _, tc := range []struct {
@@ -393,6 +499,10 @@ func TestRun_RefusesBadInput(t *testing.T) {
 		{"a duplicate mutant", faults(report(t, "4 7 X KILLED", "4 7 X LIVED"), good), "twice"},
 		{"a mutant without a position", faults(good, batch(t,
 			`{"files":[{"file_name":"a.go","mutations":[{"type":"X","status":"KILLED"}]}]}`)), "line"},
+		{"a file without a mutant list", faults(edited(`"files":[`, `"files":[{"file_name":"b.go"},`), good), "b.go has no mutations list"},
+		{"a count that disagrees with the mutants", faults(good, edited(`"mutants_lived":0`, `"mutants_lived":1`)), "mutants_lived is 1"},
+		{"a total that disagrees with the mutants", faults(edited(`"mutants_total":1`, `"mutants_total":2`), good), "mutants_total is 2"},
+		{"reports of two modules", faults(good, edited("example.com/fix", "example.com/other")), "example.com/other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := run(tc.args...)
