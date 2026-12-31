@@ -160,7 +160,7 @@
 # tries.
 #
 # TIME LIMITS. Every go test runs with exactly one -timeout, chosen from its
-# arguments by one helper (go_test): ARB_RACE_TEST_TIMEOUT (default 300m)
+# arguments by one helper (go_test): ARB_RACE_TEST_TIMEOUT (default 120m)
 # when they hold -race (the race baseline recording at the base, the head's
 # race suite, the race gate's re-runs), ARB_GO_TEST_TIMEOUT (default 30m)
 # for every other run. Package directories reach go test one argument each
@@ -359,7 +359,7 @@ duration_ok() {
 }
 # An unset limit takes its default; a set but empty one is bad input.
 GO_TIMEOUT="${ARB_GO_TEST_TIMEOUT-30m}"
-RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-300m}"
+RACE_TIMEOUT="${ARB_RACE_TEST_TIMEOUT-120m}"
 duration_ok "$GO_TIMEOUT" || die "ARB_GO_TEST_TIMEOUT is not a Go duration: $GO_TIMEOUT"
 duration_ok "$RACE_TIMEOUT" || die "ARB_RACE_TEST_TIMEOUT is not a Go duration: $RACE_TIMEOUT"
 BASELINE_OS="${ARB_BASELINE_OS:-linux}"

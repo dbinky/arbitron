@@ -1021,15 +1021,59 @@ timeouts_ok() {
   grep -qF "$(printf '\t./%s' "$d")" "$T/goargs"
 }
 
-@test "race: ARB_RACE_TEST_TIMEOUT defaults to 300m" {
+@test "race: ARB_RACE_TEST_TIMEOUT defaults to 120m" {
   touch_go
   head_fail "$T/race.json"
   rerun_pass 1
   unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
   record_go_args
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2" "${@:3}"' _ "$(snap)" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED"
+  [ "$status" -eq 0 ]
+  timeouts_ok 120m 30m
+}
+
+@test "race: a partial timeout override keeps the other limit's default" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  record_go_args
+  # Only the ordinary limit is set: race runs still default to 120m.
+  unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+  export ARB_GO_TEST_TIMEOUT=11m
   gates
   [ "$status" -eq 0 ]
-  timeouts_ok 300m 30m
+  timeouts_ok 120m 11m
+  # Only the race limit is set: ordinary runs still default to 30m.
+  rm -f "$T/trusted/baselines/$BASE.json" "$T/goargs" "$T/rerun.n"
+  unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+  export ARB_RACE_TEST_TIMEOUT=7m
+  gates
+  [ "$status" -eq 0 ]
+  timeouts_ok 7m 30m
+}
+
+@test "race: boundary race limits reach every -race run unchanged" {
+  touch_go
+  head_fail "$T/race.json"
+  rerun_pass 1
+  record_go_args
+  local v
+  for v in 0 1h30m 1000h; do
+    rm -f "$T/trusted/baselines/$BASE.json" "$T/goargs" "$T/rerun.n"
+    unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+    export ARB_RACE_TEST_TIMEOUT="$v"
+    gates
+    [ "$status" -eq 0 ]
+    timeouts_ok "$v" 30m
+  done
+}
+
+@test "race: missing go fails the race gate, never passes" {
+  touch_go
+  rm "$T/stubs/go"
+  gates . --only race
+  [ "$(gs race)" = fail ]
+  [[ "$(gd race)" == *"not found"* ]]
 }
 
 @test "limits: a rejected value is printed as given, backslashes and all" {
@@ -3945,14 +3989,14 @@ exit "$rc"'
   [[ "$stderr" == *"insufficient evidence"* ]]
 }
 
-@test "repeat: the race limit defaults to 300m and a bad one stops before any run" {
+@test "repeat: the race limit defaults to 120m and a bad one stops before any run" {
   repeat_setup; all_runs pass; record_go_args
   REC="$REC"' | .race = true'
   unset ARB_RACE_TEST_TIMEOUT
   export ARB_GO_TEST_TIMEOUT=11m
   repeat
   [ "$status" -eq 0 ]
-  [ "$(grep -c $'\t-timeout\t300m\t-race\t' "$T/goargs")" = 20 ]
+  [ "$(grep -c $'\t-timeout\t120m\t-race\t' "$T/goargs")" = 20 ]
   rm "$T/goargs" "$(REPEAT_JSON)"
   export ARB_RACE_TEST_TIMEOUT=soon
   repeat
@@ -3960,6 +4004,25 @@ exit "$rc"'
   [ -z "$output" ]
   [ ! -e "$T/goargs" ]
   [ ! -e "$(REPEAT_JSON)" ]
+}
+
+@test "repeat: a set but empty race limit is refused and a zero limit reaches every run" {
+  repeat_setup; all_runs pass; record_go_args
+  REC="$REC"' | .race = true'
+  unset ARB_GO_TEST_TIMEOUT ARB_RACE_TEST_TIMEOUT
+  export ARB_RACE_TEST_TIMEOUT=
+  repeat
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *'ARB_RACE_TEST_TIMEOUT is not a Go duration:'* ]]
+  [ ! -e "$T/goargs" ]
+  [ ! -e "$(REPEAT_JSON)" ]
+  export ARB_GO_TEST_TIMEOUT=11m
+  export ARB_RACE_TEST_TIMEOUT=0
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(grep -c $'\t-timeout\t0\t-race\t' "$T/goargs")" = 20 ]
+  [ "$(grep -c $'\t-timeout\t11m\t' "$T/goargs" || true)" = 0 ]
 }
 
 @test "repeat: counts explicit root passes and failures" {
