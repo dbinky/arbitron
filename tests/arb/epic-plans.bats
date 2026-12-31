@@ -59,6 +59,25 @@ ep() { run_lib epic-plans.sh "$(snap | jq -c "${SNAPF:-.}")" --init-key init --e
 
 viol() { j '[.violations[].rule] | unique | join(",")'; }
 
+# restart: back to the kickoff commit's plans, for the next case of a table.
+restart() {
+  git -C "$WORK" reset -q --hard "$KICKOFF"
+  git -C "$WORK" clean -fdq
+}
+
+# rejected <case> <rules>: note the case in FAILED unless the last run was a
+# routed reject for exactly these rules. A table ends with no_case_failed.
+rejected() {
+  if [ "$status" -ne 0 ] || [ "$(j .verdict)" != reject ] || [ "$(viol)" != "$2" ]; then
+    FAILED+="$1: exit $status, printed ${output:0:400}"$'\n'
+  fi
+}
+
+no_case_failed() {
+  printf '%s' "${FAILED:-}"
+  [ -z "${FAILED:-}" ]
+}
+
 # --- success ---------------------------------------------------------------
 
 @test "two good plans: pass, both ready, the check recorded against the commit" {
@@ -223,6 +242,36 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
   [ "$(viol)" = index ]
 }
 
+@test "the plans directory must hold exactly the index and the plans it lists" {
+  KICKOFF="$HEAD_SHA"
+  index S01 S02 S09
+  commit missing
+  ep
+  rejected 'a listed plan is missing' index
+  restart
+  plan S05 '[]' 'adapter/runner/' Five
+  commit extra
+  ep
+  rejected 'a plan is not listed' index
+  restart
+  printf 'x\n' > "$D/notes.txt"
+  commit notes
+  ep
+  rejected 'a file that is no plan' index
+  restart
+  mkdir -p "$D/sub"
+  printf 'x\n' > "$D/sub/S06.md"
+  commit subdir
+  ep
+  rejected 'a subdirectory' index
+  restart
+  git -C "$WORK" rm -q "$D/index.json"
+  commit noindex
+  ep
+  rejected 'no index at all' index
+  no_case_failed
+}
+
 @test "a symlinked plan is a reject" {
   mv "$D/S02.md" "$WORK/S02.md"
   ln -s ../../../S02.md "$D/S02.md"
@@ -261,6 +310,26 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
     [ "$(j .verdict)" = reject ]
     [ "$(viol)" = index ]
   done
+}
+
+@test "an index that is not exactly this epic and its distinct slice ids is a reject" {
+  for body in 'not json' '{"epic":"other","slices":["S01","S02"]}' '{"epic":"ep","slices":"S01"}' \
+              '{"epic":"ep","slices":["S01","S01","S02"]}' '{"epic":"ep","slices":["../S01","S02"]}' \
+              '{"epic":"ep","slices":["S01","S02"]}{"epic":"ep","slices":[]}' '{"epic":"ep","slices":[]}' \
+              '{"epic":"ep","slices":["S01","S02\n"]}' '{"epic":"ep","slices":["S01","S02"],"epic":"other"}' \
+              '{"epic":"other","slices":["S01","S02"],"epic":"ep"}' '{"epic":"ep","slices":["S09"],"slices":["S01","S02"]}' \
+              '{"epic":"ep","slices":["S01","S02"],"note":"x"}' \
+              '{"epic":{"ignored":1},"epic":"ep","slices":["S01","S02"]}' \
+              '{"epic":"ep","slices":[["S09"]],"slices":["S01","S02"]}' \
+              '{"epic":"ep","slices":{"a":"S09"},"slices":["S01","S02"]}' \
+              '{"epic":"other","slices":["S01","S02"],"\u0065pic":"ep"}' \
+              '{"\u0065pic":"ep","slices":["S01","S02"]}' '{"epic":"ep","slices":["S0\u0031","S02"]}'; do
+    printf '%s\n' "$body" > "$D/index.json"
+    commit "index $body"
+    ep
+    rejected "$body" index
+  done
+  no_case_failed
 }
 
 @test "an index spread over lines with JSON whitespace passes" {
@@ -513,6 +582,45 @@ fm() { sed -i "$2" "$D/$1.md"; }
 # no_evidence: slice-check never ran in this run (its records live here).
 no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 
+# What the strict reader refuses is tested in plan-strict.bats; here, only what
+# this check does with a refusal.
+@test "plans the strict reader refuses are each reported, and slice-check runs on none" {
+  # Good plans on both sides of the refused ones.
+  plan S03 '[]' 'adapter/runner/' Three
+  fm S03 's/^slice: S03$/&\nextra_key: x/'
+  plan S04 '[]' 'adapter/runner/' Four
+  fm S04 's/^slice: S04$/&\ncontract: maybe/'
+  index S01 S03 S04 S02
+  commit refused
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ]
+  [ "$(j '.slices | length')" -eq 0 ]
+  [ "$(j '.violations | length')" -eq 2 ]
+  [ "$(j '.violations[0] | "\(.slice) \(.rule): \(.detail)"')" = 'S03 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  [ "$(j '.violations[1] | "\(.slice) \(.rule): \(.detail)"')" = 'S04 contract: contract must be bare true or false' ]
+  no_evidence
+}
+
+@test "plans in every form the strict reader allows pass slice-check, read the same" {
+  # slice-check has its own, lenient reader, so its answer on these forms is
+  # not settled by plan-strict.bats.
+  hide $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [a](guide.md)\nRun ``go test`` here, then `x`.\n***\n> a quote\n1. a numbered item\n- > [note] quoted prose\n\xef\xbc\x91. [note] prose\n\n* * *\n- - -\n_ _ _\n1. [a](b.md)\n2. [c](d.md)\n\n3. [e](f.md)\nprose\n\n4. [g](h.md)\n```\nx\n```\n5. [i](j.md)\n- [empty]()'
+  fm S02 "s/^slice: S02\$/&\ntitle: Fix the user's workflow/"
+  fm S02 's/^depends_on: \[S01\]$/depends_on:\n  - S01/'
+  plan S03 '[]' 'adapter/runner/' Boxes $'- [n/a] skipped\n- [a link](https://example.com)\n- [guide](guide.md "Guide")\n- [g2](g.md \'T\')\n- [x] done\n1. [a](b.md)\n- [ ]'
+  plan S04 '[]' 'adapter/runner/' Nested '   - [ ] a sub-step where a<b'
+  plan S05 '[]' 'adapter/runner/' Fence $'```sh\n#a comment, not a heading\necho ok\n```'
+  plan S06 '[]' 'adapter/runner/' TabCloser $'```sh\necho ok\n```\t\n- [ ] a step after the fence'
+  index S01 S02 S03 S04 S05 S06
+  commit forms
+  ep
+  j '.violations[]'
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '[.slices[] | "\(.id)=\(.status)"] | join(" ")')" = "S01=ready S02=ready S03=ready S04=ready S05=ready S06=ready" ]
+  [ "$(j '.slices[1].depends_on | join(",")')" = S01 ]
+}
+
 @test "every field slice-check reads is bounded before it runs" {
   LONG="$(printf 'c%.0s' $(seq 200000))"
   for e in "s/^consumes: \\[\\]\$/consumes: [$LONG]/" \
@@ -555,6 +663,17 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
   [ "$(j .verdict)" = reject ]
   [[ "$(viol)" == *format* ]]
   no_evidence
+  plan S01 '[]' 'adapter/runner/' Registry "GAP: $(printf 'h%.0s' $(seq 450))"
+  commit long-halt
+  ep
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '.slices[0].status')" = halted ]
+  [ "$(j '.slices[0].halts[0].text | length')" -le 300 ]
+  [ "$(wc -c < "$ARB_TRUSTED_ROOT/epics/ep/checks/run-0001/$HEAD_SHA.json")" -lt 20000 ]
+  [ "$(find "$ARB_TRUSTED_ROOT/evidence" -type f -size +20k | wc -l)" -eq 0 ]
+}
+
+@test "a halt line of 455 characters halts, its text cut to 300" {
   plan S01 '[]' 'adapter/runner/' Registry "GAP: $(printf 'h%.0s' $(seq 450))"
   commit long-halt
   ep
@@ -859,6 +978,29 @@ hide() {
   ep
   [ "$(j .verdict)" = reject ]
   [[ "$(j '[.violations[] | select(.slice == "S02") | .detail] | join(" ")')" == *"entry_point is not produced"* ]]
+}
+
+@test "an entry point only an undeclared sibling produces is a reject; declared, it passes" {
+  for entry in Registry runner.Registry; do
+    plan S02 '[]' 'adapter/runner/' Dispatcher
+    fm S02 "s/^entry_point: Dispatcher\$/entry_point: $entry/"
+    [ "$entry" != Registry ] || fm S02 's/driving Dispatcher$/driving Registry/'
+    commit "undeclared $entry"
+    ep
+    if [ "$status" -ne 0 ] || [ "$(j .verdict)" != reject ] ||
+       [[ "$(j '[.violations[] | select(.slice == "S02") | .detail] | join(" ")')" != *"entry_point is not produced"* ]]; then
+      FAILED+="$entry: exit $status, printed ${output:0:400}"$'\n'
+    fi
+  done
+  no_case_failed
+  # The same run again, only S02 corrected: this also proves that a later round
+  # re-checks an unchanged plan (S01) and can pass.
+  plan S02 '[S01]' 'adapter/runner/' Dispatcher
+  fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
+  commit declared
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
 }
 
 @test "an entry point defined on the base passes, even if an unrelated sibling also lists it" {
