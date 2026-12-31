@@ -344,14 +344,15 @@ sub scan {
       next unless $a =~ /::/ || ($a =~ tr/:/:/) >= 7;
       next if $a eq "::" || $a eq "::1";
       my @g = grep { length } split /:/, $a;
-      # One hextet beside "::" counts when it has a digit (fe80::, ::2) or the
-      # "::" leads (::abcd); "word::" alone is too common in prose and code.
+      # One hextet beside "::" counts when it has a digit (as in a link-local
+      # prefix) or the "::" leads (even before letters only); "word::" alone is
+      # too common in prose and code.
       next unless @g >= 2 || (@g == 1 && ($g[0] =~ /\d/ || $a =~ /^::/));
       $c{ip} = 1; last;
     }
   }
   $c{hostname} = 1 if $t =~ /(?i)\b[a-z0-9][a-z0-9-]*\.(?:local|lan|internal|home\.arpa|localdomain|ts\.net)\b(?![A-Za-z0-9-]|\.[A-Za-z0-9])/;
-  $c{"home-path"} = 1 if $t =~ m{(?:^|[^A-Za-z0-9_~.])(?:/home/(?!arbitron\b)[A-Za-z_][A-Za-z0-9_.-]*|/Users/(?!Shared\b)[A-Za-z][^/\s]*|/root(?:/|(?![A-Za-z0-9_.-])))}
+  $c{"home-path"} = 1 if $t =~ m{(?:^|[^A-Za-z0-9_~.])(?:/home/(?!arbitron\b)[A-Za-z_][A-Za-z0-9_.-]*|/Users/(?!Shared\b)[A-Za-z][^/\s]*|[/]root(?:/|(?![A-Za-z0-9_.-])))}
                        || $t =~ /(?i)\b[A-Z]:\\\\?Users\\\\?[^\\\s]+/;
   while ($t =~ /([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g) {
     my ($u, $d) = ($1, $2);

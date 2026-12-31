@@ -53,7 +53,7 @@ This slice runs only after the 0120 gate change is merged and live.
 
 ## Task 1: Test and write the skill and its files
 
-- [ ] In a new `tests/ops/redaction-check-self.bats`, add
+- [x] In a new `tests/ops/redaction-check-self.bats`, add
   `@test "the redaction check accepts its own source" {` which changes to
   the repository root (`$BATS_TEST_DIRNAME/../..`), points
   `ARB_REDACT_DENYLIST` at an empty file in `BATS_TEST_TMPDIR`, runs
@@ -61,7 +61,7 @@ This slice runs only after the 0120 gate change is merged and live.
   and asserts exit 0 and the clean verdict. Run this test alone before
   changing the source and confirm it fails with the three findings (two
   `ip`, one `home-path`).
-- [ ] In the same new ops suite add
+- [x] In the same new ops suite add
   `@test "the reworded redaction check detects exactly what the base did" {`.
   Extract the old script with
   `git show f8c42cb81b1f7cd2391aca3ae2ab0310b565c7e2:scripts/ops/redaction-check.sh`
@@ -104,7 +104,7 @@ This slice runs only after the 0120 gate change is merged and live.
   fixture values out of diagnostics and committed files; scan the new test
   file with the base script and require exit 0. Run the equivalence test
   before the edit and confirm it passes, establishing the reference corpus.
-- [ ] Reword only the three offending lines in `scripts/ops/redaction-check.sh`.
+- [x] Reword only the three offending lines in `scripts/ops/redaction-check.sh`.
   In the two comments near the IPv6 single-hextet check, describe the
   link-local and leading-double-colon examples in words, retaining the
   explanation of the digit and position conditions. In the `home-path`
@@ -112,7 +112,7 @@ This slice runs only after the 0120 gate change is merged and live.
   `[/]` (or `\x2f`) so the source contains no literal superuser home path.
   Keep the same match, boundaries, alternatives, exclusions and categories.
   Leave every other pattern and all script behavior intact.
-- [ ] Run `bats tests/ops/redaction-check-self.bats` and
+- [x] Run `bats tests/ops/redaction-check-self.bats` and
   `bats tests/ops/redaction-check.bats`; the new self-scan and equivalence
   tests pass and the existing suite passes with all its tests unchanged.
 
