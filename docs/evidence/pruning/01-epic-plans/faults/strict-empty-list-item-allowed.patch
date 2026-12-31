@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..3e2646ad 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -282,7 +282,6 @@ for my $i (0 .. $#lines) {
+   # the container that directly owns the content: a list item when the
+   # prefix ends in a list marker
+   my $item = $pre =~ /(?:[-*+]|[0-9]{1,9}[.)])[ \t]*\z/;
+-  bad("line $n: an empty list item (its content would start on a later line)") if $item && $content =~ /\A[ \t]*\z/;
+   if ($pre ne '') {
+     bad("line $n: a heading after indentation or a list or quote marker") if $content =~ /\A#{1,6}(?:[ \t]|\z)/;
+     bad("line $n: a fence after indentation or a list or quote marker") if $content =~ /\A(?:`{3,}|~{3,})/;

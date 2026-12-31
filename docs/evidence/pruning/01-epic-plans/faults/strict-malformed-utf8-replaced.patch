@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..3978ebb4 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -106,7 +106,7 @@ defined $bytes or exit 1;
+ 
+ bad("the plan holds a NUL byte") if $bytes =~ /\0/;
+ bad("the plan holds a carriage return") if $bytes =~ /\r/;
+-my $text = eval { decode('UTF-8', $bytes, FB_CROAK | Encode::LEAVE_SRC) };
++my $text = eval { decode('UTF-8', $bytes, Encode::FB_DEFAULT | Encode::LEAVE_SRC) };
+ unless (defined $text) {
+   # Perl's strict decoder also refuses noncharacters (U+FDD0..U+FDEF and
+   # U+xFFFE/U+xFFFF), which are well-formed: tell the two apart.

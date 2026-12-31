@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..9bcb7895 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -105,7 +105,7 @@ my $bytes = <STDIN>;
+ defined $bytes or exit 1;
+ 
+ bad("the plan holds a NUL byte") if $bytes =~ /\0/;
+-bad("the plan holds a carriage return") if $bytes =~ /\r/;
++bad("the plan holds a carriage return", 'contract') if $bytes =~ /\r/;
+ my $text = eval { decode('UTF-8', $bytes, FB_CROAK | Encode::LEAVE_SRC) };
+ unless (defined $text) {
+   # Perl's strict decoder also refuses noncharacters (U+FDD0..U+FDEF and

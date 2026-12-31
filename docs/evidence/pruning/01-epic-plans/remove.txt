@@ -1,1 +1,29 @@
 a later correction round in the same run re-checks unchanged plans
+an index entry with no plan file is a reject
+a plan file the index does not list is a reject
+anything else in the plans directory is a reject
+a malformed index is a reject
+an index id with a trailing newline, duplicate keys or extra fields is a reject
+no index at all is a reject
+front matter slice-check would read lossily is a format reject
+every field slice-check reads is bounded before it runs
+many task headings, checkboxes or halt lines in a small plan are a bounded reject
+a halt line over 500 characters is a format reject; a long one under it is cut, and halts
+halt lines indented with Unicode spaces count toward the cap
+a long step line, or too much step text, is a format reject before slice-check
+front matter over 16 KiB is a format reject before slice-check
+work hidden in a list-item fence, indented code or raw HTML is a format reject
+Markdown-ambiguous lines holding the only work are a format reject
+the checkbox total is counted in bytes, not characters
+a fence closed by a line with a trailing tab is closed
+tasks or steps inside a fence are a format reject
+a checkbox marker that is not exactly [ ], [x] or [n/a] is a format reject
+front matter tokens are exact: empty slots refused, prose apostrophes kept
+a Unicode noncharacter is refused with its own diagnostic
+a plan that is not valid UTF-8 is a format reject, so no halt hides
+an over-long id or dependency name is a routed reject
+an entry point produced only by an undeclared sibling is a reject
+a qualified entry point matched only by an undeclared sibling's name is a reject
+a contract flag that is not exactly true or false, or given twice, is a reject
+an unknown key naming contract is a format violation, a bad contract value a contract one
+a malformed contract list is a contract violation

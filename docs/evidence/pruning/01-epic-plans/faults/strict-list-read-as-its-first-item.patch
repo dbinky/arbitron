@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..09b90f9b 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -190,7 +190,7 @@ sub unquote {
+ sub scalar_of {
+   my ($k) = @_;
+   return undef unless exists $raw{$k};
+-  bad("\"$k\" must be one value, not a list") if ref $raw{$k};
++  return $raw{$k}[0] if ref $raw{$k};
+   return $raw{$k};
+ }
+ 

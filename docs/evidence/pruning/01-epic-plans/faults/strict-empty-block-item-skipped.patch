@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..4438e3df 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -142,7 +142,7 @@ for my $i (1 .. $close - 1) {
+   if ($l =~ /\A +- +(.*?) *\z/) {
+     bad("line $n: a list item outside a block list") unless defined $block;
+     my $v = unquote($1);
+-    bad("line $n: an empty list item") if $v eq '';
++    next if $v eq '';
+     push @{ $raw{$block} }, $v;
+     next;
+   }

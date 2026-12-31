@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index e0f60118..5b363433 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -535,7 +535,7 @@ elif [ -n "$ENTRY" ]; then
+        ! jq -e --arg c "$ENTRY" --arg n "$n" 'select(.produces | index($c) != null or index($n) != null)' "$TMP/others.ndjson" 2>/dev/null | grep -q .; then
+     _rc=0; defined_on_base "$n" "$q" || _rc=$?
+     [ "$_rc" -le 1 ] || exit 1
+-    [ "$_rc" -eq 0 ] || viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
++    [ "$_rc" -eq 0 ] || [ -n "$q" ] || viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
+   fi
+ fi
+ 

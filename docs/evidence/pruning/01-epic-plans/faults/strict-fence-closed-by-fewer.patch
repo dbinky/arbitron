@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..59f61c3c 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -258,7 +258,7 @@ for my $i (0 .. $#lines) {
+   bad("line $n: an HTML comment in the body") if $l =~ /<!--/;
+   if (defined $fence) {
+     my ($c, $len) = @$fence;
+-    if ($l =~ /\A\Q$c\E{$len,}[ \t]*\z/) { $fence = undef; next }
++    if ($l =~ /\A\Q$c\E{3,}[ \t]*\z/) { $fence = undef; next }
+     bad("line $n: an indented fence-like line inside a fence") if $l =~ /\A[ \t]+(?:`{3,}|~{3,})/;
+     bad("line $n: a heading line inside a fenced block (slice-check ends a task there)") if $l =~ /\A[ \t]*#{1,6}(?:[ \t]|\z)/;
+     bad("line $n: a checkbox inside a fenced block") if $l =~ /\A[ \t]*[-*+][ \t]+\[/;

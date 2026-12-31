@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..b74cdc4c 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -300,7 +300,7 @@ for my $i (0 .. $#lines) {
+     bad("line $n: a list item starting \"[\" that is neither exactly \"- [ ]\", \"- [x]\" or \"- [n/a]\" nor a complete link");
+   }
+ }
+-bad("more than 32 task headings") if $tasks > 32;
++bad("more than 32 task headings") if $tasks > 320;
+ bad("more than 500 checkbox lines") if $boxes > 500;
+ bad("more than 32 GAP: or DECISION: lines") if $halts > 32;
+ 
