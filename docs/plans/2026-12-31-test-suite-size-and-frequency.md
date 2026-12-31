@@ -33,8 +33,8 @@ mutation testing).
   `samples/_lib/arb/` copies in `scope_paths`, runs `make arb-samples`, and checks
   the pairs with `cmp` (0206).
 - Slices that edit `tests/arb/gates.bats` run one at a time.
-- In bats, put one assertion on each line. `[ a ] && [ b ]` never fails a test
-  unless it is the last command.
+- In bats, put one assertion on each line. In `[ a ] && [ b ]`, a failing
+  first check is ignored unless the line is the test's last command.
 - Each task gets a fresh implementer and a fresh reviewer. Changes reach `main`
   only through a pull request with green CI.
 - Subagents never touch the live server, its library, its database or its
