@@ -585,30 +585,40 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 # What the strict reader refuses is tested in plan-strict.bats; here, only what
 # this check does with a refusal.
 @test "plans the strict reader refuses are each reported, and slice-check runs on none" {
-  # Good plans before and between the refused ones; the last one is refused. The
-  # bytes reach the reader whole: over a megabyte of them, a carriage return, a byte
-  # that is not UTF-8.
-  plan S03 '[]' 'adapter/runner/' Three "- [ ] $(printf 'xadapter/runner:TestRegistry_Rootx %.0s' $(seq 40000))"
+  # Good plans before and between the refused ones; the last one is refused.
+  # S03 is over a megabyte and refused near its end, so the reader must see all
+  # of it. S05 to S09 are each refused only for the bytes named, so the reader
+  # must get them as committed.
+  plan S03 '[]' 'adapter/runner/' Three "$(printf 'xadapter/runner:TestRegistry_Rootx prose %s\n' $(seq 30000); printf -- '- [ ] %s' "$(printf 'z%.0s' $(seq 600))")"
   plan S04 '[]' 'adapter/runner/' Four
   fm S04 's/^slice: S04$/&\ncontract: maybe/'
   plan S05 '[]' 'adapter/runner/' Five
   fm S05 's/^slice: S05$/&\r/'
   plan S06 '[]' 'adapter/runner/' Six $'GAP: \xff undecided'
-  plan S07 '[]' 'adapter/runner/' Seven
-  fm S07 's/^slice: S07$/&\nextra_key: x/'
-  index S01 S03 S04 S05 S02 S06 S07
+  plan S07 '[]' 'adapter/runner/' Seven $'text \xef\xbf\xbf here'
+  plan S08 '[]' 'adapter/runner/' Eight
+  fm S08 's/^slice: S08$/&\ntitle: a form\ffeed/'
+  plan S09 '[]' 'adapter/runner/' Nine
+  fm S09 's/^slice: S09$/&\ntitle: a\ttab/'
+  plan S10 '[]' 'adapter/runner/' Ten
+  fm S10 's/^slice: S10$/&\nextra_key: x/'
+  index S01 S03 S04 S05 S02 S06 S07 S08 S09 S10
   commit refused
   [ "$(wc -c < "$D/S03.md")" -gt 1000000 ]
   ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(j '.slices | length')" -eq 0 ]
-  [ "$(j '.violations | length')" -eq 5 ]
-  [ "$(j '.violations[0] | "\(.slice) \(.rule): \(.detail)"')" = 'S03 format: line 16: a checkbox line over 500 characters' ]
-  [ "$(j '.violations[1] | "\(.slice) \(.rule): \(.detail)"')" = 'S04 contract: contract must be bare true or false' ]
-  [ "$(j '.violations[2] | "\(.slice) \(.rule): \(.detail)"')" = 'S05 format: the plan holds a carriage return' ]
-  [ "$(j '.violations[3] | "\(.slice) \(.rule): \(.detail)"')" = 'S06 format: the plan is not valid UTF-8' ]
-  [ "$(j '.violations[4] | "\(.slice) \(.rule): \(.detail)"')" = 'S07 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  [ "$(j '.violations | length')" -eq 8 ]
+  refusal() { j ".violations[$1] | \"\\(.slice) \\(.rule): \\(.detail)\""; }
+  [ "$(refusal 0)" = 'S03 format: line 30016: a checkbox line over 500 characters' ]
+  [ "$(refusal 1)" = 'S04 contract: contract must be bare true or false' ]
+  [ "$(refusal 2)" = 'S05 format: the plan holds a carriage return' ]
+  [ "$(refusal 3)" = 'S06 format: the plan is not valid UTF-8' ]
+  [[ "$(refusal 4)" == 'S07 format: the plan holds a Unicode noncharacter'* ]]
+  [ "$(refusal 5)" = 'S08 format: line 3: a control character in the front matter' ]
+  [ "$(refusal 6)" = 'S09 format: line 3: a control character in the front matter' ]
+  [ "$(refusal 7)" = 'S10 format: line 3: the key "extra_key" is not one a slice plan uses' ]
   no_evidence
 }
 
