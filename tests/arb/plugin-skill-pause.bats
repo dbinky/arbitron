@@ -156,3 +156,10 @@ section_has() {
     'do not write the flag, pause or make the change' \
     'your own copy of the pause record' 'still pending under your key'
 }
+
+@test "a refused unconfirmed resume claims no absent pause without evidence" {
+  section_has Resume \
+    'For an unconfirmed entry, say it was a pause you could not confirm' \
+    'only when that read establishes it' \
+    'leave ownership uncertain'
+}

@@ -138,8 +138,9 @@ its current pause still carries your key.
   refusal alone does not establish that your key is gone (a run held by an
   ancestor's cascade is also refused), so name a
   cause only when that read establishes one, such as a terminal state. For an
-  unconfirmed entry, say it was a pause you could not confirm and found no pause
-  of your own on.
+  unconfirmed entry, say it was a pause you could not confirm. Say you found no
+  pause of your own on it only when that read establishes it; otherwise report
+  the refusal and the observed state, and leave ownership uncertain.
 - Any other error, such as a transport or server error or a lost response:
   report the outcome unknown, since your pause may still be in place, and never
   resume the run another way.
