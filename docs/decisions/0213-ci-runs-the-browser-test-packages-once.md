@@ -5,10 +5,10 @@
 
 ## Decision
 
-The first Go step in CI leaves out `cmd/arbitron` and `adapter/renderreview`. `test-render` runs both whole, with a browser. `make test` is unchanged.
+The first Go step in CI leaves out `cmd/arbitron` and `adapter/renderreview`. `test-render` runs both whole, with a browser. A separate `-run '^TestBrowserGate_'` line keeps five tests in the ordinary CI Go step. `make test` is unchanged.
 
-The change lands only after a comparison of both runs' JSON results shows that every test that passes in the first run also runs in the second, so no test is lost.
+In the green CI log for commit `cc3a663d`, every test in the two packages that passes without a browser also passes with one, except those five `TestBrowserGate_*` tests, which skip themselves when a browser is required.
 
 ## Consequences
 
-Accepted cost: the ordinary CI Go step no longer covers these two packages, so a failure there shows up later in the job. See Part A3 of [the design](../designs/2026-12-31-test-suite-size-and-frequency.md).
+Accepted cost: apart from those five tests, the ordinary CI Go step no longer covers these two packages, so a failure there shows up later in the job. See Part A3 of [the design](../designs/2026-12-31-test-suite-size-and-frequency.md).

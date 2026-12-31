@@ -12,7 +12,7 @@ The testing rule is, word for word:
 > behave differently; put variations of one behavior in a table. Before adding a
 > test, look for an existing one to extend.
 
-It replaces the scenario-category rule in `CONTRIBUTING.md`, `AGENTS.md` and the ARB plan, doer and review prompts. Test-first development stays. Reviewers may ask for a duplicate test to be merged, as well as for a missing one to be added. Test counts and gate share are recorded monthly in the orchestrator's books.
+It replaces the old rule in `CONTRIBUTING.md` and `AGENTS.md` now; the ARB plan, doer and review prompts change in later work. Test-first development stays. Reviewers may ask for a duplicate test to be merged, as well as for a missing one to be added. Test counts and gate share are recorded monthly in the orchestrator's books.
 
 ## Consequences
 

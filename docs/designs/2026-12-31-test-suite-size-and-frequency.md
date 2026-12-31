@@ -163,7 +163,10 @@ keep the cheaper one, and keep at least one end-to-end test for each wired path.
 It already exists. A pruning slice lists each removed test as an
 `ARB-ALLOW delete-test <key>` step in its approved plan, and the tamper gate
 rejects any other removal. The plan carries the evidence for both conditions. A
-judge from another model family reviews it, as for any slice.
+judge from another model family reviews it, as for any slice. Batches built by
+subagents under decision 0216 instead list each removal and its evidence in the
+batch's record under `docs/evidence/pruning/`; a fresh reviewer reruns the checks,
+and a reviewer from another model family checks the pull request.
 
 ### Order
 
