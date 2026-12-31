@@ -43,7 +43,7 @@ them to) and every skill in `pluginSkillDocs()`. This slice runs only after the
 
 ## Task 1: Enforce the arb-only contract and switch the three skills to arb
 
-- [ ] Add the root test `tests/arb/plugin-skills-arb-only.bats:every plugin skill names real arb commands and no MCP tool`
+- [x] Add the root test `tests/arb/plugin-skills-arb-only.bats:every plugin skill names real arb commands and no MCP tool`
   in a new file `tests/arb/plugin-skills-arb-only.bats`, which `load`s
   `plugin_skill` and `cd`s to the repository root (`$BATS_TEST_DIRNAME/../..`).
   The root test is
@@ -59,32 +59,32 @@ them to) and every skill in `pluginSkillDocs()`. This slice runs only after the
   `plugin/skills/*/SKILL.md` it calls `assert_no_mcp_tool`, requires
   `assert_has "$f" "arb "`, and requires that the file contains neither
   `MCP tool` nor `MCP server is connected`.
-- [ ] Run `bats tests/arb/plugin-skills-arb-only.bats` and confirm the root
+- [x] Run `bats tests/arb/plugin-skills-arb-only.bats` and confirm the root
   test fails.
-- [ ] In `plugin/skills/workflow-running/SKILL.md`, delete the "MCP tool"
+- [x] In `plugin/skills/workflow-running/SKILL.md`, delete the "MCP tool"
   column from every command table, and replace the paragraph that begins
   "If `arb` is not available but the Arbitron MCP server is connected" with:
   "If `arb` is not on PATH, install it with Arbitron's installer; every
   command below needs it." In the sentence ending "and the MCP tool it
   corresponds to.", end it at "lists every command." instead. Keep the
   heading `## Using `arb` (recommended)` and every `arb` command line.
-- [ ] In `plugin/skills/workflow-authoring/SKILL.md`, delete the "MCP tool"
+- [x] In `plugin/skills/workflow-authoring/SKILL.md`, delete the "MCP tool"
   column, replace the sentence "If only the Arbitron MCP server is connected,
   use the MCP tool in the same row; it returns the same JSON." with "If `arb`
   is not on PATH, install it with Arbitron's installer.", and delete the
   sentence "The MCP `workflow_read_file` result is a JSON object; the file
   text is its `content` field."
-- [ ] In `plugin/skills/workflow-scheduling/SKILL.md`, delete the "MCP tool"
+- [x] In `plugin/skills/workflow-scheduling/SKILL.md`, delete the "MCP tool"
   column and replace the sentence "If only the Arbitron MCP server is
   connected, use the MCP tool in the same row; it returns the same JSON."
   with "If `arb` is not on PATH, install it with Arbitron's installer."
-- [ ] In `docs/ideas/arbitron-method.md` §4.3, change the Connection row's
+- [x] In `docs/ideas/arbitron-method.md` §4.3, change the Connection row's
   second cell to "The `arb` CLI (§4.4); the skills name no MCP tool, and the
   Arbitron MCP server stays available to other clients".
-- [ ] In `tests/release/docs_commands.bats`, test "arb docs keep MCP
+- [x] In `tests/release/docs_commands.bats`, test "arb docs keep MCP
   documented as supported", delete the two `grep -qF` lines that check
   `workflow_list` and `interactive_send_message` in the workflow-running
   skill, and keep its other lines unchanged.
-- [ ] Run `bats tests/arb/plugin-skills-arb-only.bats`,
+- [x] Run `bats tests/arb/plugin-skills-arb-only.bats`,
   `bats tests/release/docs_commands.bats`, `bats tests/arb/plugin-layout.bats`
   and `go test ./samples/ -count=1`; all pass.

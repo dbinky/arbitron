@@ -37,7 +37,7 @@ This slice runs only after the 0120 gate change is merged and live.
 
 ## Task 1: Test and write the skill
 
-- [ ] Add the root test `tests/arb/plugin-skill-catch-me-up.bats:the catch-me-up skill file loads and names the ledger the commands and the five report sections`
+- [x] Add the root test `tests/arb/plugin-skill-catch-me-up.bats:the catch-me-up skill file loads and names the ledger the commands and the five report sections`
   in a new file `tests/arb/plugin-skill-catch-me-up.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the catch-me-up skill file loads and names the ledger the commands and the five report sections" {` runs `[ -f plugin/skills/catch-me-up/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/catch-me-up/SKILL.md`, and then
@@ -49,8 +49,8 @@ This slice runs only after the 0120 gate change is merged and live.
   `assert_has "$f" "starts, retries and cancels nothing"` and
   `assert_has "$f" "writes nothing to the ledger"`;
   and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-skill-catch-me-up.bats` and confirm the root test fails.
-- [ ] Write `plugin/skills/catch-me-up/SKILL.md`: when to use it (returning
+- [x] Run `bats tests/arb/plugin-skill-catch-me-up.bats` and confirm the root test fails.
+- [x] Write `plugin/skills/catch-me-up/SKILL.md`: when to use it (returning
   to a project, or before an orchestrator check-in); how to find the ledger
   from the project's methodology doc, falling back to the layout in
   `docs/method/ledger.md`; what to read, in order (STATUS, the in-flight list,
@@ -59,4 +59,4 @@ This slice runs only after the 0120 gate change is merged and live.
   report template with the five sections as `##` headings; and the rule, in
   those words, that it starts, retries and cancels nothing and writes nothing
   to the ledger.
-- [ ] Run `bats tests/arb/plugin-skill-catch-me-up.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-catch-me-up.bats` and `go test ./samples/ -count=1`; both pass.
