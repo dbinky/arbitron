@@ -15,11 +15,15 @@ added (commit `6ae9d994`).
 | Before | 91 | about 245 |
 | Added: merges A, B and J, and three full runs | 6 | 29 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| After the removal, if 38 stays | 69 | about 142 |
-| After the removal, if the owner approves removing 38 | 68 | about 137 |
+| After the removal, with 7 and 38 staying | 70 | about 144 |
+| After the removal, if the owner approves removing 38 | 69 | about 139 |
 
 `plan-strict.bats` is new: 10 tests, 140 cases. 29 protected tests are left out of
 the batch.
+
+**Test 7 stays.** It is in `remove.txt` for the evidence runs only; the removal commit
+leaves it out. It is the only test where a round follows a round that passed as a
+whole, so it checks something distinct.
 
 **Test 38 touches a protected category.** One of its cases repeats `scope_paths` with
 `.github/` added, so it is about what a slice may write. It is in `remove.txt` for the
@@ -89,7 +93,11 @@ field's limit, check the field limits.
 Two more kinds of case are new: a value exactly at each limit is accepted, and the
 refusals no old test reached (no slice id, `root_test` or `scope_paths`; an unclosed
 list; a list with too many items; a stray line; no opening or closing `---`). One
-refusal still has no case here, a NUL byte, which a bash string cannot hold.
+refusal still has no case here, a NUL byte, which a bash string cannot hold. No full
+run of `epic-plans.sh` has ever sent one, before this batch or now. The later guards are
+tested in their own suites: "a plan holding a NUL byte is never approved" in
+`slice-check.bats` and "a plan holding a NUL byte at HEAD is refused" in
+`plan-progress.bats`.
 
 ## What stays in full runs
 
@@ -108,28 +116,22 @@ protected test: its checkout has carriage returns, which the parser refuses.
 These candidates stay as they are: 42, 44 and 47 (limits `epic-plans.sh` applies
 itself), 75 and 79 (the contract flag in the result), and 57 and 73 (protected).
 
-## Plain removal
+## Test 7, first proposed for removal, stays
 
 **7, "a later correction round in the same run re-checks unchanged plans".** It
 checks a commit, adds a plan, and checks again in the same run; both rounds must
 pass.
 
-- *Still checked by:* merge J (from 59). Its last round corrects S02, adds S03 to the
-  index, leaves S01 unchanged after S01 already passed, and must pass. 72 ("epic-scope
-  containment is by path component, not raw prefix") does the same with S02
-  unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
-- *Only it does this:* it is the only test where a round follows a round that passed
-  as a whole, and the only old one that adds a slice to the index between rounds.
-  Merge J now adds a slice. After the removal, no test runs a second round after a
-  whole pass; the rounds before a pass in J, 72 and 83 are all rejects.
-- *Assertions only it makes:* none. Exit status 0 on a pass is asserted by 1, and
-  after several rounds by 83.
-- *Doubt:* no other test carries the behavior's name. J has a comment that says what
-  its last round proves.
+- *Only it does this:* no other test runs a round after one that passed as a whole; the
+  rounds before a pass in J, 72 and 83 are all rejects. So **it stays**.
+- *What others also check:* merge J's last round corrects S02, adds S03 to the index,
+  leaves S01 unchanged after S01 already passed, and must pass. 72 does the same with
+  S02 unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
+  That is why its seven patches are caught by other tests too.
 
 ## Faults
 
-69 patches, each one small mistake. Every one applies, passes a syntax check of the
+70 patches, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -208,6 +210,7 @@ All in `epic-plans.bats`.
 | Patch in `faults/` | What must hold, and does not | Batch tests that caught it | New tests that caught it |
 |---|---|---|---|
 | `refusal-ignored-beside-a-good-plan` | one refusal rejects the epic | 38, 40 | refusals reported |
+| `last-refusal-ignored` | the last plan in the index is checked like the others | 38 | refusals reported |
 | `refusal-always-format` | the parser's rule is reported | 78 | refusals reported |
 | `refusal-detail-lost` | the parser's detail is reported | 55 | refusals reported |
 | `refusal-without-its-slice` | the refused slice is named | 38 | refusals reported |
@@ -293,5 +296,6 @@ owner's approval by name, and none is proposed here:
    trace, so its patches are the only evidence for the moved cases.
 2. This record gets the SHA and the results of those runs.
 3. The owner's answer on test 38. Without approval, it leaves `remove.txt` first.
-4. A commit that only removes the tests in `remove.txt`.
+4. A commit that only removes the tests in `remove.txt`, without 7, and without 38
+   unless approved.
 5. Suite times before and after, for the report to the owner.
