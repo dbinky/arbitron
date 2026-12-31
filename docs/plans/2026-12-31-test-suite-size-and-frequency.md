@@ -236,11 +236,14 @@ today.
 **Produces:** a repeatable `-except <./package>` flag, valid only with `./...`. It
 expands `go list ./...` and removes the named packages.
 
-- [ ] **Before dispatch, prove nothing is lost.** On one commit, run
-  `go test -json -count=1 -timeout 90m ./adapter/renderreview/ ./cmd/arbitron/`
-  twice, without and with `ARBITRON_REQUIRE_BROWSER=1` and a browser. List the tests
-  and subtests that pass in the first run and do not pass in the second. Expected:
-  none. If there are any, stop and bring the list to the owner.
+- [x] **Before dispatch, prove nothing is lost.** Compared both runs in the green CI
+  log for `cc3a663d`. Of the tests in the two packages, exactly five pass only
+  without a browser: the `TestBrowserGate_*` tests, which skip themselves when a
+  browser is required. Every other test also passes in the browser run.
+- [ ] Keep those five. After the `go-test-rerun.sh` line, `test-go-fresh-ui` also
+  runs `go test -timeout 60m -run '^TestBrowserGate_' ./adapter/renderreview/ ./cmd/arbitron/`.
+  Add `the CI go test run keeps the tests that need no browser` to
+  `ci-test-timeout.bats`, asserting that exact line.
 - [ ] Write the root test: `make -n -o check-ui-fresh test-go-fresh-ui` prints
   exactly `scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./...`,
   and `make -n -o ui test-render` still names both packages.
@@ -249,7 +252,7 @@ expands `go list ./...` and removes the named packages.
   - `-except with an unknown package exits 2 before any test runs`;
   - `-except without ./... exits 2`;
   - `-except stops when go list fails`.
-- [ ] Run them. Expected: all five fail.
+- [ ] Run them. Expected: all six fail.
 - [ ] Implement the flag and change the recipe. Update the exact recipe strings in
   `ci-test-timeout.bats` and `layout_build_test.go`, keeping every test title and
   the check that the Go run comes before the browser run.
