@@ -200,11 +200,10 @@ import (
 )
 
 	func TestMain(m *testing.M) {
-	flag.Parse()
-	` + body + `
-	os.Exit(m.Run())
-}
-
+		flag.Parse()
+		` + body + `
+		os.Exit(m.Run())
+	}
 	func TestGone(t *testing.T)  { One() }
 	func TestKeeps(t *testing.T) { One() }
 	func TestOther(t *testing.T) { One() }
@@ -412,7 +411,8 @@ func TestRun_RefusesGOFLAGSThatCouldHideTests(t *testing.T) {
 
 // report writes a gremlins JSON report holding one file's mutations, given as
 // "line column type status" with underscores for the spaces in a status. Its
-// counts are the ones gremlins gives: the total leaves out what did not run.
+// counts are the ones gremlins gives: only killed, lived and not viable are in
+// its total.
 func report(t *testing.T, mutations ...string) string {
 	t.Helper()
 	var entries []string

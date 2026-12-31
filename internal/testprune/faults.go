@@ -148,7 +148,7 @@ func readReport(path string) (module string, mutants map[mutant]string, err erro
 		given *int
 		found int
 	}{
-		// gremlins leaves the mutants it did not finish out of its total.
+		// gremlins' total is these three, without timed out, uncovered or skipped.
 		{"mutants_total", report.Total, count[killed] + count[lived] + count[notViable]},
 		{"mutants_killed", report.Killed, count[killed]},
 		{"mutants_lived", report.Lived, count[lived]},
