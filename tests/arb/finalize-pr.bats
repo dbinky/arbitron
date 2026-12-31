@@ -889,3 +889,62 @@ refused_for() {
   findef
   refused_for "exactly its test file"
 }
+
+# --- Reused gate evidence (decision 0166, item 1) --------------------------
+
+# reused: HEAD passes the gates in run-prod, and run-0001 is given that pass.
+reused() {
+  local i scope='["pkg/", "a.txt"]'
+  HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
+  i="$(snap | jq -c .init)"
+  gate_run "$(jq -c '.run_id = "run-prod"' <<< "$i")" "$scope" > "$T/prod.json"
+  gate_run "$i" "$scope" > "$T/given.json"
+  [ "$(jq -r '[.verdict, .run_id, .reused_from] | join(" ")' "$T/given.json")" = "pass run-0001 run-prod" ]
+}
+
+@test "reused evidence must still be valid when finalizing" {
+  container_engine
+  gate_repo "$WORK"
+  reused
+  local ev store runs
+  ev="$(EVROOT)"; store="$T/trusted/reuse/$HEAD_SHA"
+
+  # Revoked by another run's failing tamper gate; the evidence is untouched.
+  cp "$ev/summary.json" "$T/before"
+  gate_run "$(snap | jq -c '.init | .run_id = "run-late"')" '["docs/"]' --only tamper > "$T/late.json"
+  [ "$(jq -r .verdict "$T/late.json")" = fail ]
+  cmp "$ev/summary.json" "$T/before"
+  fin
+  refused
+  [[ "$stderr" == *"no longer valid"* ]]
+
+  # Provenance that does not vouch for this summary.
+  reused
+  mv "$ev/reuse.json" "$T/reuse.json"
+  fin
+  refused
+  cp "$T/reuse.json" "$ev/reuse.json"
+  jq '.tier = "R3"' "$ev/summary.json" > "$T/x"; cp "$T/x" "$ev/summary.json"
+  fin
+  refused
+
+  # Valid: pushed, with the commit's reuse lock held as the push lands.
+  reused
+  printf '#!/bin/sh\nif flock -n "%s/.lock" true; then echo free; else echo held; fi > "%s/lock-at-push"\n' "$store" "$T" \
+    > "$T/origin.git/hooks/pre-receive"
+  chmod +x "$T/origin.git/hooks/pre-receive"
+  fin
+  [ "$status" -eq 0 ]
+  [ "$(remote_sha arb/feat-x)" = "$HEAD_SHA" ]
+  [ "$(cat "$T/lock-at-push")" = held ]
+
+  # A commit scan that refuses the history ends the pass for every run.
+  git -C "$WORK" commit -q --allow-empty -m BLOCKME
+  reused
+  fin
+  [ "$status" -eq 3 ]
+  runs="$(container_runs)"
+  gate_run "$(snap | jq -c '.init | .run_id = "run-next"')" '["pkg/", "a.txt"]' > "$T/next.json"
+  [ "$(jq -r '.verdict + " " + (has("reused_from") | tostring)' "$T/next.json")" = "pass false" ]
+  [ "$(container_runs)" -gt "$runs" ]
+}
