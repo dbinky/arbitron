@@ -585,8 +585,8 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 # What the strict reader refuses is tested in plan-strict.bats; here, only what
 # this check does with a refusal.
 @test "plans the strict reader refuses are each reported, and slice-check runs on none" {
-  # Good plans between refused ones, the first and the last included. The bytes
-  # reach the reader whole: over a megabyte of them, a carriage return, a byte
+  # Good plans before and between the refused ones; the last one is refused. The
+  # bytes reach the reader whole: over a megabyte of them, a carriage return, a byte
   # that is not UTF-8.
   plan S03 '[]' 'adapter/runner/' Three "- [ ] $(printf 'xadapter/runner:TestRegistry_Rootx %.0s' $(seq 40000))"
   plan S04 '[]' 'adapter/runner/' Four
@@ -596,7 +596,7 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
   plan S06 '[]' 'adapter/runner/' Six $'GAP: \xff undecided'
   plan S07 '[]' 'adapter/runner/' Seven
   fm S07 's/^slice: S07$/&\nextra_key: x/'
-  index S03 S01 S04 S05 S06 S02 S07
+  index S01 S03 S04 S05 S02 S06 S07
   commit refused
   [ "$(wc -c < "$D/S03.md")" -gt 1000000 ]
   ep
