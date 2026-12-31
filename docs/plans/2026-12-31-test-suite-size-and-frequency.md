@@ -33,6 +33,8 @@ mutation testing).
   `samples/_lib/arb/` copies in `scope_paths`, runs `make arb-samples`, and checks
   the pairs with `cmp` (0206).
 - Slices that edit `tests/arb/gates.bats` run one at a time.
+- In bats, put one assertion on each line. `[ a ] && [ b ]` never fails a test
+  unless it is the last command.
 - Each task gets a fresh implementer and a fresh reviewer. Changes reach `main`
   only through a pull request with green CI.
 - Subagents never touch the live server, its library, its database or its
@@ -129,8 +131,10 @@ printing one JSON object: `{go_tests, bats_tests, gate_hours, arb_hours, gate_sh
   gate node outside the period). Assert:
 
   ```bash
-  [ "$(j .go_tests)" = 2 ] && [ "$(j .bats_tests)" = 3 ]
-  [ "$(j .gate_hours)" = 3.0 ] && [ "$(j .arb_hours)" = 4.0 ]
+  [ "$(j .go_tests)" = 2 ]
+  [ "$(j .bats_tests)" = 3 ]
+  [ "$(j .gate_hours)" = 3.0 ]
+  [ "$(j .arb_hours)" = 4.0 ]
   [ "$(j .gate_share)" = 0.75 ]
   ```
 
