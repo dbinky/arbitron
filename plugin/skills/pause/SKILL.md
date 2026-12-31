@@ -36,6 +36,13 @@ This skill only observes listings, so it can prove none of that.
 The key under `"hold"` is your evidence of ownership. The `"paused"` list only
 says which runs to try. Keep the file valid JSON through every update.
 
+Keep your own copy of the pause record, the same entries as `"paused"`, in your
+session. Before each flag update, each pause and Act, read the flag and check
+that it still carries your key under `"hold"`. If the flag is gone or carries
+another key, do not write the flag, pause or make the change: go on to Resume
+and Release, and report every entry in your copy as still pending under your
+key. If Act has already happened, report that too.
+
 ## Pause
 
 A sweep reads `arb instance list --include-dismissed` with `--state` set to
@@ -56,7 +63,10 @@ Take the running and waiting runs of one sweep parents first, following
 1. Read the run and each of its ancestors again with `arb instance get`. If a
    parent cannot be read, you could not check whether the run is a child: pause
    nothing more, stop, report that run, and go on to Resume and Release for
-   what you have paused.
+   what you have paused. This holds for any failed `arb instance get`, for the
+   run itself or an ancestor, while ordering or just before a pause, since the
+   server fails a run's own read when it cannot check its parent. If this is
+   before Act, abandon the change.
 2. Go on only if the run is still running or waiting and has no paused ancestor.
    A run that an ancestor's cascade holds is left to that ancestor.
 3. Add it to the flag's `"paused"` list, marked unconfirmed, before the call:
@@ -111,6 +121,8 @@ it as not accounted for.
 Resume while its own flag still stands, so that no other session can begin a
 hold before you are done. Read the `"paused"` list and the key from your flag,
 and take the entries, confirmed and unconfirmed, most recently recorded first.
+If the flag is no longer yours, take the entries from your own copy only to
+report them.
 
 Before each call, check that the flag still carries your key under `"hold"`. If
 the flag is gone or carries another key, resume nothing more, report the entries
@@ -119,16 +131,18 @@ still pending under its key, and go on to Release. Otherwise call
 its current pause still carries your key.
 
 - Success: report the run as resumed.
-- A failed resume: the run is left untouched, and the skill
+- The server answers with a conflict: the run is left untouched, and the skill
   never resumes it another way. Report that the server
   refused the keyed resume, with the error
   `arb` returned and the state a follow-up `arb instance get` confirms. The
-  refusal says only that the current pause does not carry your key, so name a
+  refusal alone does not establish that your key is gone (a run held by an
+  ancestor's cascade is also refused), so name a
   cause only when that read establishes one, such as a terminal state. For an
   unconfirmed entry, say it was a pause you could not confirm and found no pause
   of your own on.
-- Any other error, such as a server error or a lost response: report the
-  outcome unknown, since your pause may still be in place.
+- Any other error, such as a transport or server error or a lost response:
+  report the outcome unknown, since your pause may still be in place, and never
+  resume the run another way.
 
 ## Release
 

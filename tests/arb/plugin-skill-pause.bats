@@ -137,3 +137,22 @@ section_has() {
     return 1
   fi
 }
+
+@test "a failed detail read of the run or an ancestor stops pausing" {
+  section_has Pause 'for the run itself or an ancestor' \
+    'while ordering or just before a pause' 'pause nothing more' \
+    'before Act, abandon the change'
+}
+
+@test "only a server conflict is a refused resume and it does not prove the key is gone" {
+  section_has Resume 'The server answers with a conflict: the run is left untouched' \
+    'does not establish that your key is gone' \
+    'a transport or server error' 'report the outcome unknown'
+}
+
+@test "lost ownership stops flag updates pauses and the change" {
+  section_has Hold 'Before each flag update, each pause and Act' \
+    'the flag is gone or carries another key' \
+    'do not write the flag, pause or make the change' \
+    'your own copy of the pause record' 'still pending under your key'
+}
