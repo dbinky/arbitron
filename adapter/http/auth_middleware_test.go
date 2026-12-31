@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -489,7 +490,7 @@ func TestAuthMiddleware_Stop_NoToucher_SafeNoOp(t *testing.T) {
 // GetDefaultUser returns an error (e.g. DB unavailable at startup), local mode
 // fails closed with a 500: this is a server-state failure (we cannot establish
 // the default identity), distinct from a 401 (caller presented no credential).
-// The sync.Once caches the error permanently, so subsequent requests also fail.
+// Every request fails for as long as the lookup does.
 func TestAuthMiddleware_Local_DefaultUserError_ServerError(t *testing.T) {
 	mw := NewAuthMiddleware(identity.ModeLocal, "arbitron_session", nil, nil, &errUserRepo{newFakeUserRepo()}, identity.GroupConfig{DefaultGroup: "default"})
 	probe := &identityProbe{}
@@ -501,6 +502,113 @@ func TestAuthMiddleware_Local_DefaultUserError_ServerError(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, rec.Code, "request %d must be a server error", i)
 		assert.False(t, probe.called, "handler must never run when GetDefaultUser fails")
 	}
+}
+
+// scriptedUserRepo runs lookup for each GetDefaultUser call, passing the 1-based
+// call number, so a test can fail or stall chosen lookups.
+type scriptedUserRepo struct {
+	*fakeUserRepo
+	calls  atomic.Int32
+	lookup func(ctx context.Context, call int32) error
+}
+
+func (r *scriptedUserRepo) GetDefaultUser(ctx context.Context) (uuid.UUID, error) {
+	if err := r.lookup(ctx, r.calls.Add(1)); err != nil {
+		return uuid.Nil, err
+	}
+	return r.defaultID, nil
+}
+
+// serveLocal sends one request through h and returns the response status.
+func serveLocal(ctx context.Context, h http.Handler) int {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/instances", nil).WithContext(ctx))
+	return rec.Code
+}
+
+func newLocalHandler(users instance.UserRepository) http.Handler {
+	mw := NewAuthMiddleware(identity.ModeLocal, "arbitron_session", nil, nil, users, identity.GroupConfig{DefaultGroup: "default"})
+	return mw.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity.MustFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+}
+
+// A client that gives up on the first request after startup must not leave
+// local mode failing every later request until the server is restarted.
+func TestAuthMiddleware_Local_CancelledFirstRequest_NextSucceeds(t *testing.T) {
+	users := &scriptedUserRepo{fakeUserRepo: newFakeUserRepo(), lookup: func(ctx context.Context, _ int32) error { return ctx.Err() }}
+	h := newLocalHandler(users)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, http.StatusInternalServerError, serveLocal(cancelled, h), "the cancelled request itself fails closed")
+	assert.Equal(t, http.StatusOK, serveLocal(context.Background(), h), "the next request must resolve the identity afresh")
+}
+
+// A transient database failure clears as soon as the database recovers.
+func TestAuthMiddleware_Local_TransientLookupError_Recovers(t *testing.T) {
+	users := &scriptedUserRepo{fakeUserRepo: newFakeUserRepo(), lookup: func(_ context.Context, call int32) error {
+		if call <= 2 {
+			return errors.New("database is locked")
+		}
+		return nil
+	}}
+	h := newLocalHandler(users)
+
+	assert.Equal(t, http.StatusInternalServerError, serveLocal(context.Background(), h))
+	assert.Equal(t, http.StatusInternalServerError, serveLocal(context.Background(), h))
+	assert.Equal(t, http.StatusOK, serveLocal(context.Background(), h))
+}
+
+// Once resolved, the identity is kept: later requests neither query the
+// database again nor depend on it being available.
+func TestAuthMiddleware_Local_ResolvedIdentityIsKept(t *testing.T) {
+	users := &scriptedUserRepo{fakeUserRepo: newFakeUserRepo(), lookup: func(_ context.Context, call int32) error {
+		if call > 1 {
+			return errors.New("db unavailable")
+		}
+		return nil
+	}}
+	h := newLocalHandler(users)
+
+	for i := range 3 {
+		assert.Equal(t, http.StatusOK, serveLocal(context.Background(), h), "request %d", i)
+	}
+	assert.Equal(t, int32(1), users.calls.Load(), "only the first request may query the default user")
+}
+
+// A stalled first lookup holds up only its own request.
+func TestAuthMiddleware_Local_StalledLookup_DoesNotBlockOthers(t *testing.T) {
+	stalled := make(chan struct{})
+	users := &scriptedUserRepo{fakeUserRepo: newFakeUserRepo(), lookup: func(ctx context.Context, call int32) error {
+		if call == 1 {
+			close(stalled)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}}
+	h := newLocalHandler(users)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan int, 1)
+	go func() { first <- serveLocal(ctx, h) }()
+	<-stalled
+
+	second := make(chan int, 1)
+	go func() { second <- serveLocal(context.Background(), h) }()
+	select {
+	case code := <-second:
+		assert.Equal(t, http.StatusOK, code)
+	case <-time.After(10 * time.Second):
+		t.Error("second request blocked behind the first request's stalled lookup")
+	}
+
+	cancel()
+	assert.Equal(t, http.StatusInternalServerError, <-first)
+	assert.Equal(t, http.StatusOK, serveLocal(context.Background(), h), "the late failure must not discard the resolved identity")
 }
 
 // ---- bearer-token branch (Phase 2) ----

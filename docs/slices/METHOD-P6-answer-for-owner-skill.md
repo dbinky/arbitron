@@ -38,9 +38,9 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Test and write the skill
 
-- [ ] Add the root test `tests/arb/plugin-skill-answer-for-owner.bats:the answer-for-owner skill file loads and names the six steps and the interactive commands`
+- [x] Add the root test `tests/arb/plugin-skill-answer-for-owner.bats:the answer-for-owner skill file loads and names the six steps and the interactive commands`
   in a new file `tests/arb/plugin-skill-answer-for-owner.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the answer-for-owner skill file loads and names the six steps and the interactive commands" {` runs `[ -f plugin/skills/answer-for-owner/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/answer-for-owner/SKILL.md`, and then
@@ -53,11 +53,8 @@ This slice runs only after the 0120 gate change is merged and live.
   `assert_has` for `cites the record`, `provisional` and `becomes a decision
   request`;
   and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-skill-answer-for-owner.bats` and confirm the root test fails.
-
-## Task 2: Write the skill
-
-- [ ] Write `plugin/skills/answer-for-owner/SKILL.md`: when it applies (an
+- [x] Run `bats tests/arb/plugin-skill-answer-for-owner.bats` and confirm the root test fails.
+- [x] Write `plugin/skills/answer-for-owner/SKILL.md`: when it applies (an
   interactive design step waiting on the owner, which the owner has not kept
   for themself; any other interactive step is left to the owner); Read the
   step (`arb instance get`, `arb interactive history`); Find the record (the
@@ -69,4 +66,4 @@ This slice runs only after the 0120 gate change is merged and live.
   becomes a decision request, drafted with the `decision-request` skill, and
   the step is left waiting); Journal (one line per answer, with its citation
   and whether it was provisional).
-- [ ] Run `bats tests/arb/plugin-skill-answer-for-owner.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-answer-for-owner.bats` and `go test ./samples/ -count=1`; both pass.

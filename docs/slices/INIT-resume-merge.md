@@ -3,7 +3,7 @@ slice: INIT-resume-merge
 title: a resumed ARB work branch merges its target at init; a conflict halts
 root_test: tests/arb/init.bats:resume merges the new target commits into the work branch
 entry_point: scripts/arb/lib/init.sh
-scope_paths: [scripts/arb/lib/init.sh, tests/arb/init.bats, scripts/arb/README.md, docs/slices/INIT-resume-merge.md]
+scope_paths: [scripts/arb/lib/init.sh, samples/_lib/arb/init.sh, tests/arb/init.bats, scripts/arb/README.md, docs/slices/INIT-resume-merge.md]
 produces: []
 consumes: []
 ---
@@ -301,6 +301,11 @@ publication record.
   to the gate nodes (0196); the changed suite must be green under
   decision 0143. Record baseline failures with a NOTE line,
   without changing baselines or waiving gates.
+- [n/a] Before the task's implementation commit, run `make arb-samples`
+  and include `samples/_lib/arb/init.sh` in the commit with
+  `scripts/arb/lib/init.sh` (0206).
+- [n/a] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+  before committing.
 
 ## Task 2. Decide and apply the resume merge in a neutral Git repository
 
@@ -594,6 +599,11 @@ publication record.
   and require exactly one passing result. Run `bats tests/arb/init.bats`
   and `shellcheck scripts/arb/lib/init.sh`; both must be green. The
   remaining gate suites run in the gate nodes under 0196 and 0143.
+- [n/a] Before the task's implementation commit, run `make arb-samples`
+  and include `samples/_lib/arb/init.sh` in the commit with
+  `scripts/arb/lib/init.sh` (0206).
+- [n/a] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+  before committing.
 
 ## Task 3. Decide the merge before publishing it with Git alone
 
@@ -884,6 +894,11 @@ publication record.
   `shellcheck scripts/arb/lib/init.sh` green. The remaining gates run
   in the gate nodes (0196); the changed suite must pass under 0143.
   Verify only scoped paths changed and tick every completed step.
+- [ ] Before the task's implementation commit, run `make arb-samples`
+  and include `samples/_lib/arb/init.sh` in the commit with
+  `scripts/arb/lib/init.sh` (0206).
+- [ ] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+  before committing.
 
 NOTE: After this slice, item 6 of `scripts/arb/RESIDUAL-RISKS.md` needs
 to describe the protected local merge operations. That document is

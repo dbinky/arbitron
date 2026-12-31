@@ -52,9 +52,9 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: The skill's contract and implementation
 
-- [ ] Add the root test `tests/arb/plugin-skill-decision-request.bats:the decision-request skill file loads and names the draft publish and close steps`
+- [x] Add the root test `tests/arb/plugin-skill-decision-request.bats:the decision-request skill file loads and names the draft publish and close steps`
   in a new file `tests/arb/plugin-skill-decision-request.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the decision-request skill file loads and names the draft publish and close steps" {` runs `[ -f plugin/skills/decision-request/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/decision-request/SKILL.md`, and then
@@ -69,11 +69,9 @@ This slice runs only after the 0120 gate change is merged and live.
   `originate with the owner`; `assert_has` for `default after 24 hours` and
   `still waits for the owner`;
   and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-skill-decision-request.bats` and confirm the root test fails.
+- [x] Run `bats tests/arb/plugin-skill-decision-request.bats` and confirm the root test fails.
 
-## Task 2: Write the skill
-
-- [ ] Write `plugin/skills/decision-request/SKILL.md`: when a gap needs a
+- [x] Write `plugin/skills/decision-request/SKILL.md`: when a gap needs a
   request (a question the written record does not settle: a product
   decision, an unresolved contract question, a choice the plan or design
   leaves open, widening a fixed scope, or an irreversible step, as
@@ -95,4 +93,4 @@ This slice runs only after the 0120 gate change is merged and live.
   downstream docs updated; other sessions told); each step
   linking `docs/method/decision-requests.md` for the detail, and the blocked
   run named with `arb instance get`.
-- [ ] Run `bats tests/arb/plugin-skill-decision-request.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-decision-request.bats` and `go test ./samples/ -count=1`; both pass.

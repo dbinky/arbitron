@@ -49,7 +49,7 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Test and write the ideate skill
 
 - [ ] Add the root test `tests/arb/plugin-skill-ideate.bats:the ideate skill file loads and names the shared idea doc template and the goal handoff`
   in a new file `tests/arb/plugin-skill-ideate.bats`, which `load`s `plugin_skill` and `cd`s to the
@@ -66,9 +66,6 @@ This slice runs only after the 0120 gate change is merged and live.
   template) that names one epic;
   and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-skill-ideate.bats` and confirm the root test fails.
-
-## Task 2: Write the skill
-
 - [ ] Write `plugin/skills/ideate/SKILL.md`: when to use it; how to brainstorm
   (grounded in the repository, one question at a time, no plan until the
   owner says "make it happen"); the idea doc, written from the shared

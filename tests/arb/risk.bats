@@ -209,6 +209,113 @@ area_of() { risk_paths "$1"; [ "$status" -eq 0 ]; j '.paths[0].area + " " + .pat
   [ "$(j .tier)" = R1 ]
 }
 
+# --- Generated ARB library copies (decision 0206)
+
+@test "a generated lib copy changed with its source takes the source rating" {
+  mkrepo "$T/w"
+  commit_file "$T/w" scripts/arb/lib/risk.sh 'echo old'
+  commit_file "$T/w" samples/_lib/arb/risk.sh 'echo old'
+  base="$(git -C "$T/w" rev-parse HEAD)"
+  commit_file "$T/w" scripts/arb/lib/risk.sh 'echo new'
+  commit_file "$T/w" samples/_lib/arb/risk.sh 'echo new'
+  input="$(jq -nc --arg w "$T/w" --arg b "$base" '{work_dir:$w, base_sha:$b}')"
+  run --separate-stderr bash -c 'printf "%s" "$1" | sh "$2"' _ "$input" "$BATS_TEST_DIRNAME/../../scripts/arb/lib/risk.sh"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -s 'length')" = 1 ]
+  [ "$(printf '%s' "$output" | jq -c '.paths')" = '[{"path":"samples/_lib/arb/risk.sh","area":"tooling","tier":"R2"},{"path":"scripts/arb/lib/risk.sh","area":"tooling","tier":"R2"}]' ]
+  [ "$(printf '%s' "$output" | jq -c '.areas')" = '[{"area":"tooling","tier":"R2","paths":2}]' ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j '.r3_area_names | length')" = 0 ]
+  [ "$(j .dials.owner_approval)" = false ]
+  [ "$(j '.dials.owner_approval_areas | length')" = 0 ]
+  [ "$(j '.dials | [.judges, .harden.enabled, .harden.threshold, .refine, .race, .canary, .owner_approval] | map(tostring) | join(" ")')" = "1 true 70 short true true false" ]
+  [ "$(j '.dials.judge_rule')" = "one family other than the author's" ]
+}
+
+@test "a generated lib copy alone keeps shared lib approval" {
+  mkrepo "$T/w"
+  commit_file "$T/w" scripts/arb/lib/risk.sh 'echo old'
+  commit_file "$T/w" samples/_lib/arb/risk.sh 'echo old'
+  base="$(git -C "$T/w" rev-parse HEAD)"
+  commit_file "$T/w" samples/_lib/arb/risk.sh 'echo new'
+  run_lib risk.sh "$(jq -nc --arg w "$T/w" --arg b "$base" '{work_dir:$w, base_sha:$b}')"
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths | length')" = 1 ]
+  [ "$(j '.paths[0] | .path + " " + .area + " " + .tier')" = "samples/_lib/arb/risk.sh shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths samples/_lib/arb/risk.sh
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths | length')" = 1 ]
+  [ "$(j '.paths[0] | .path + " " + .area + " " + .tier')" = "samples/_lib/arb/risk.sh shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+}
+
+@test "path mode pairs generated copies by their full relative path" {
+  risk_paths ./samples/_lib/arb/nested/x.sh samples/_lib/arb/nested/x.sh scripts/arb/lib/nested/x.sh samples/_lib/arb/nested/x.sh
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '.paths')" = '[{"path":"samples/_lib/arb/nested/x.sh","area":"tooling","tier":"R2"},{"path":"scripts/arb/lib/nested/x.sh","area":"tooling","tier":"R2"}]' ]
+  [ "$(printf '%s' "$output" | jq -c '.areas')" = '[{"area":"tooling","tier":"R2","paths":2}]' ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j '.r3_area_names | length')" = 0 ]
+  [ "$(j .dials.owner_approval)" = false ]
+  [ "$(j '.dials.owner_approval_areas | length')" = 0 ]
+  [ "$(j .dials.canary)" = true ]
+
+  risk_paths samples/_lib/arb/nested/x.sh scripts/arb/lib/nested/x.sh adapter/sqlite/migrations/0001_x.sql
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths | length')" = 3 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/nested/x.sh") | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(j '.paths[] | select(.path == "scripts/arb/lib/nested/x.sh") | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = db-schema ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = db-schema ]
+}
+
+@test "an unrelated source does not lower a generated copy rating" {
+  risk_paths samples/_lib/arb/risk.sh scripts/arb/other/risk.sh
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/risk.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh.bak
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/risk.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh samples/_lib/arb/other.sh
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths | length')" = 3 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/risk.sh") | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(j '.paths[] | select(.path == "scripts/arb/lib/risk.sh") | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/other.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+}
+
 # --- Errors
 
 @test "stdin that is not JSON exits 2 with nothing on stdout" {
@@ -299,4 +406,260 @@ risk_scope() { run_lib risk.sh "$(jq -nc --argjson s "$(paths_json "$@")" '{scop
   [ "$status" -eq 2 ]
   risk_scope /abs/
   [ "$status" -eq 2 ]
+}
+
+
+# --- Generated ARB library copies in scope mode (decision 0206)
+
+@test "scope mode pairs a generated copy with its source scope" {
+  for args in \
+    "samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh" \
+    "scripts/arb/lib/risk.sh samples/_lib/arb/risk.sh" \
+    "samples/_lib/arb/risk.sh ./scripts/arb/lib/risk.sh"; do
+    # shellcheck disable=SC2086
+    risk_scope $args
+    [ "$status" -eq 0 ]
+    [ "$(j .tier)" = R2 ]
+    [ "$(j .r3_areas)" = 0 ]
+    [ "$(j '.r3_area_names | length')" = 0 ]
+    [ "$(j '.areas | length')" = 1 ]
+    [ "$(j '.areas[0] | .area + " " + .tier')" = "tooling R2" ]
+    [ "$(j '.scope[] | select(.entry == "scripts/arb/lib/risk.sh") | .areas | map(.area + " " + .tier) | join(",")')" = "tooling R2" ]
+    [ "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas')" = "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "scripts/arb/lib/risk.sh") | .areas')" ]
+  done
+
+  for src in scripts/arb/lib/nested/ scripts/arb/lib/nested; do
+    risk_scope samples/_lib/arb/nested/x.sh "$src"
+    [ "$status" -eq 0 ]
+    [ "$(j .tier)" = R2 ]
+    [ "$(j .r3_areas)" = 0 ]
+    [ "$(j '.r3_area_names | length')" = 0 ]
+    [ "$(j '.areas | length')" = 1 ]
+    [ "$(j '.areas[0] | .area + " " + .tier')" = "tooling R2" ]
+    [ "$(printf '%s' "$output" | jq -c --arg s "$src" '.scope[] | select(.entry == $s) | .areas')" = '[{"area":"tooling","tier":"R2"}]' ]
+    [ "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "samples/_lib/arb/nested/x.sh") | .areas')" = '[{"area":"tooling","tier":"R2"}]' ]
+  done
+
+  run_lib risk.sh "$(jq -nc '{scope:["samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"],files:["samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"]}')"
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j '.r3_area_names | length')" = 0 ]
+  [ "$(j '.areas | length')" = 1 ]
+  [ "$(j '.areas[0] | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(j '.scope[] | select(.entry == "scripts/arb/lib/risk.sh") | .areas | map(.area + " " + .tier) | join(",")')" = "tooling R2" ]
+  [ "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas')" = '[{"area":"tooling","tier":"R2"}]' ]
+  [ "$(printf '%s' "$output" | jq 'has("dials")')" = false ]
+}
+
+@test "scope mode keeps unpaired generated copies at shared lib risk" {
+  risk_scope samples/_lib/arb/risk.sh
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  run_lib risk.sh "$(jq -nc '{scope:["samples/_lib/arb/risk.sh"],files:["scripts/arb/lib/risk.sh"]}')"
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/arb/nested/x.sh scripts/arb/lib/other/
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/nested/x.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/arb/risk.sh scripts/arb/lib/risk
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/arb/risk.sh scripts/arb/lib/other.sh
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh samples/_lib/arb/other.sh
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | map(.area + " " + .tier) | join(",")')" = "tooling R2" ]
+  [ "$(j '.scope[] | select(.entry == "scripts/arb/lib/risk.sh") | .areas | map(.area + " " + .tier) | join(",")')" = "tooling R2" ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/other.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh/
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/risk.sh") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+
+  risk_scope samples/_lib/ scripts/arb/lib/
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+}
+
+@test "other shared lib paths keep shared lib risk" {
+  for p in samples/_lib/risk.sh samples/_lib/arbish/risk.sh; do
+    risk_paths "$p" scripts/arb/lib/risk.sh
+    [ "$status" -eq 0 ]
+    [ "$(j '.paths[] | select(.path == "'"$p"'") | .area + " " + .tier')" = "shared-lib R3" ]
+    [ "$(j .tier)" = R3 ]
+    [ "$(j .r3_areas)" = 1 ]
+    [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+    [ "$(j .dials.owner_approval)" = true ]
+    [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+    risk_scope "$p" scripts/arb/lib/risk.sh
+    [ "$status" -eq 0 ]
+    [ "$(j .tier)" = R3 ]
+    [ "$(j .r3_areas)" = 1 ]
+    [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+    [ "$(j '.scope[] | select(.entry == "'"$p"'") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+  done
+
+  risk_paths samples/_lib/arb/ scripts/arb/lib/
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+
+  risk_scope samples/_lib/arb/ scripts/arb/lib/
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j '.scope[] | select(.entry == "samples/_lib/arb/") | .areas | any(.area == "shared-lib" and .tier == "R3")')" = true ]
+}
+
+# --- Generated ARB library copies: unhappy paths and edges
+
+@test "scope mode pairs generated copy directories with their covering source directories" {
+  for args in \
+    "samples/_lib/arb/nested/ scripts/arb/lib/nested/" \
+    "samples/_lib/arb/nested/ scripts/arb/lib/nested" \
+    "./samples/_lib/arb/nested/ ./scripts/arb/lib/nested/"; do
+    # shellcheck disable=SC2086
+    risk_scope $args
+    [ "$status" -eq 0 ]
+    [ "$(j .tier)" = R2 ]
+    [ "$(j .r3_areas)" = 0 ]
+    [ "$(j '.r3_area_names | length')" = 0 ]
+    [ "$(j '.areas | length')" = 1 ]
+    [ "$(j '.areas[0] | .area + " " + .tier')" = "tooling R2" ]
+    [ "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "samples/_lib/arb/nested/") | .areas')" = '[{"area":"tooling","tier":"R2"}]' ]
+  done
+
+  run_lib risk.sh "$(jq -nc '{scope:["samples/_lib/arb/nested/","scripts/arb/lib/nested/"],files:["samples/_lib/arb/nested/x.sh","scripts/arb/lib/nested/x.sh"]}')"
+  [ "$status" -eq 0 ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j '.areas | length')" = 1 ]
+  [ "$(j '.areas[0] | .area + " " + .tier')" = "tooling R2" ]
+  [ "$(printf '%s' "$output" | jq -c '.scope[] | select(.entry == "samples/_lib/arb/nested/") | .areas')" = '[{"area":"tooling","tier":"R2"}]' ]
+}
+
+@test "generated lib pairing rejects unsafe generated paths and malformed scope input" {
+  for input in \
+    '{"paths":["samples/_lib/arb/../risk.sh","scripts/arb/lib/risk.sh"]}' \
+    '{"paths":["/samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"]}' \
+    '{"scope":["samples/_lib/arb/../risk.sh","scripts/arb/lib/risk.sh"]}' \
+    '{"scope":["/samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"]}' \
+    '{"scope":["samples/_lib/arb\\risk.sh","scripts/arb/lib/risk.sh"]}' \
+    '{"scope":"samples/_lib/arb/risk.sh"}' \
+    '{"scope":null}' \
+    '{"scope":["samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"],"files":"scripts/arb/lib/risk.sh"}'; do
+    run_lib risk.sh "$input"
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+  done
+}
+
+@test "diff mode generated lib pairing fails closed on bad refs" {
+  mkrepo "$T/w"
+  base="$(git -C "$T/w" rev-parse HEAD)"
+  run_lib risk.sh "$(jq -nc --arg w "$T/w" --arg b "$base" '{work_dir:$w, base_sha:$b, head:"no-such-ref"}')"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  run_lib risk.sh "$(jq -nc --arg w "$T/w" '{work_dir:$w}')"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+}
+
+@test "diff mode generated lib pairing fails closed when git fails" {
+  mkrepo "$T/w"
+  isolate_path
+  stub git 'exit 128'
+  run_lib risk.sh "$(jq -nc --arg w "$T/w" '{work_dir:$w, base_sha:"HEAD"}')"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+}
+
+@test "diff mode changing only the source leaves the copy untouched" {
+  mkrepo "$T/w"
+  commit_file "$T/w" scripts/arb/lib/risk.sh 'echo old'
+  commit_file "$T/w" samples/_lib/arb/risk.sh 'echo old'
+  base="$(git -C "$T/w" rev-parse HEAD)"
+  commit_file "$T/w" scripts/arb/lib/risk.sh 'echo new'
+  run_lib risk.sh "$(jq -nc --arg w "$T/w" --arg b "$base" '{work_dir:$w, base_sha:$b}')"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '.paths')" = '[{"path":"scripts/arb/lib/risk.sh","area":"tooling","tier":"R2"}]' ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j .dials.owner_approval)" = false ]
+  [ "$(j '.dials.owner_approval_areas | length')" = 0 ]
+  [ "$(j .dials.canary)" = false ]
+}
+
+@test "generated lib pairing in path mode ignores a matching scope" {
+  run_lib risk.sh "$(jq -nc '{paths:["samples/_lib/arb/risk.sh"],scope:["samples/_lib/arb/risk.sh","scripts/arb/lib/risk.sh"]}')"
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths | length')" = 1 ]
+  [ "$(j '.paths[0] | .path + " " + .area + " " + .tier')" = "samples/_lib/arb/risk.sh shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j .r3_areas)" = 1 ]
+  [ "$(j '.r3_area_names | join(",")')" = shared-lib ]
+  [ "$(j .dials.owner_approval)" = true ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+}
+
+@test "generated lib pairing respects case and exact path suffixes" {
+  risk_paths samples/_lib/ARB/risk.sh scripts/arb/lib/risk.sh
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/ARB/risk.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths samples/_lib/arb/risk.sh scripts/arb/lib/Risk.sh
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/risk.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths samples/_lib/arb/risk.sh scripts/arb/lib/risk.sh/
+  [ "$status" -eq 0 ]
+  [ "$(j '.paths[] | select(.path == "samples/_lib/arb/risk.sh") | .area + " " + .tier')" = "shared-lib R3" ]
+  [ "$(j .tier)" = R3 ]
+  [ "$(j '.dials.owner_approval_areas | join(",")')" = shared-lib ]
+
+  risk_paths ./scripts/arb/lib/nested/x.sh ./samples/_lib/arb/nested/x.sh
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '.paths')" = '[{"path":"samples/_lib/arb/nested/x.sh","area":"tooling","tier":"R2"},{"path":"scripts/arb/lib/nested/x.sh","area":"tooling","tier":"R2"}]' ]
+  [ "$(j .tier)" = R2 ]
+  [ "$(j .r3_areas)" = 0 ]
+  [ "$(j .dials.owner_approval)" = false ]
 }

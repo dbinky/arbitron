@@ -49,7 +49,7 @@ so no inherited configuration (such as `CLAUDE_CONFIG_DIR`) can affect it,
 and a missing `claude` is a failure, not a skip. This slice
 runs only after the 0120 gate change is merged and live.
 
-## Task 1: The agent's contract, red
+## Task 1: The agent's contract and implementation
 
 - [ ] Add the root test `tests/arb/plugin-agent-orchestrator.bats:claude loads the orchestrator agent and it names the cycle the rules and the skills it drives`
   in a new file `tests/arb/plugin-agent-orchestrator.bats`, which `load`s
@@ -72,9 +72,6 @@ runs only after the 0120 gate change is merged and live.
   `arb instance list`; and `assert_no_mcp_tool "$f"`.
 - [ ] Run `bats tests/arb/plugin-agent-orchestrator.bats` and confirm the
   root test fails.
-
-## Task 2: Write the agent
-
 - [ ] Write `plugin/agents/orchestrator.md` with front matter `name:
   orchestrator` and a description that says it drives a goal through the
   Arbitron Method and keeps the ledger; the body: its role (link

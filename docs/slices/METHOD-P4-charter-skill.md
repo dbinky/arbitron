@@ -46,9 +46,9 @@ also checks that the file names no MCP tool (a rule these plugin slices set: the
 it name at least one real `arb` command and no command that does not exist.
 This slice runs only after the 0120 gate change is merged and live.
 
-## Task 1: The skill's contract, red
+## Task 1: Write and verify the charter skill
 
-- [ ] Add the root test `tests/arb/plugin-skill-charter.bats:the charter skill file loads and names the four document kinds the precedence and the goal handoff`
+- [x] Add the root test `tests/arb/plugin-skill-charter.bats:the charter skill file loads and names the four document kinds the precedence and the goal handoff`
   in a new file `tests/arb/plugin-skill-charter.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the charter skill file loads and names the four document kinds the precedence and the goal handoff" {` runs `[ -f plugin/skills/charter/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/charter/SKILL.md`, and then
@@ -62,15 +62,12 @@ This slice runs only after the 0120 gate change is merged and live.
   `Type this as your goal statement:` to be followed, before the end of the
   file, by a fenced block (the goal template) that names the whole charter;
   and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-skill-charter.bats` and confirm the root test fails.
-
-## Task 2: Write the skill
-
-- [ ] Write `plugin/skills/charter/SKILL.md`: when to use it (the three
+- [x] Run `bats tests/arb/plugin-skill-charter.bats` and confirm the root test fails.
+- [x] Write `plugin/skills/charter/SKILL.md`: when to use it (the three
   conditions of §4.2) and when `ideate` fits instead; the interview order
   (charter first, then increments, then phases, then the methodology doc);
   a template for each document kind; the precedence rule, written as
   `charter > increment > phase`; and the handoff, built with the `goal`
   skill: the exact line `Type this as your goal statement:` followed by the
   whole-charter goal in a fenced block, as the last thing the skill prints.
-- [ ] Run `bats tests/arb/plugin-skill-charter.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-charter.bats` and `go test ./samples/ -count=1`; both pass.

@@ -22,37 +22,34 @@ REST API, writes errors as one JSON object on stderr, and exits with a
 documented code: `0` success, `1` unexpected error, `2` usage, `3` not found,
 `4` not authorized, `5` rejected or conflict, `6` server unreachable or
 failing, `7` watched run failed or was cancelled, `8` timeout, `130`
-interrupted (the run keeps going). `arb commands --json` lists every command
-and the MCP tool it corresponds to.
+interrupted (the run keeps going). `arb commands --json` lists every command.
 
-If `arb` is not available but the Arbitron MCP server is connected, use the MCP
-tool in the same row. It returns the same JSON, and its errors are
-`{"error":{"code":…,"message":…}}` with the same codes. MCP has no event
-streaming tools; live observation is `arb` only.
+If `arb` is not on PATH, install it with Arbitron's installer; every command
+below needs it.
 
 ## Commands
 
 ### Discovery
 
-| Task                              | `arb` command              | MCP tool        |
-| --------------------------------- | -------------------------- | --------------- |
-| Find workflows                    | `arb workflow list`        | `workflow_list` |
-| Read definition and input schema  | `arb workflow get <name>`  | `workflow_get`  |
+| Task                              | `arb` command              |
+| --------------------------------- | -------------------------- |
+| Find workflows                    | `arb workflow list`        |
+| Read definition and input schema  | `arb workflow get <name>`  |
 
 ### Trigger
 
-| Task                 | `arb` command                                                                 | MCP tool           |
-| -------------------- | ----------------------------------------------------------------------------- | ------------------ |
-| Start a new instance | `arb instance trigger <workflow> --input key=value` (repeatable), `--inputs-json @inputs.json` for typed values, `--priority high`, `--quiet` to print only the id | `instance_trigger` |
+| Task                 | `arb` command                                                                 |
+| -------------------- | ----------------------------------------------------------------------------- |
+| Start a new instance | `arb instance trigger <workflow> --input key=value` (repeatable), `--inputs-json @inputs.json` for typed values, `--priority high`, `--quiet` to print only the id |
 
 ### Status and observation
 
-| Task                                  | `arb` command                       | MCP tool        |
-| ------------------------------------- | ----------------------------------- | --------------- |
-| Current state of one instance         | `arb instance get <instance-id>`    | `instance_get`  |
-| List instances                        | `arb instance list`                 | `instance_list` |
-| Follow an instance until it finishes  | `arb instance watch <instance-id>`  | none            |
-| Follow every event you can see        | `arb system watch`                  | none            |
+| Task                                  | `arb` command                       |
+| ------------------------------------- | ----------------------------------- |
+| Current state of one instance         | `arb instance get <instance-id>`    |
+| List instances                        | `arb instance list`                 |
+| Follow an instance until it finishes  | `arb instance watch <instance-id>`  |
+| Follow every event you can see        | `arb system watch`                  |
 
 `arb instance watch` prints one JSON event per line and exits when the run
 ends: `0` completed, `7` failed or cancelled. `--subtree` includes spawned
@@ -61,42 +58,42 @@ the run.
 
 ### Interactive
 
-| Task                                         | `arb` command                                      | MCP tool                      |
-| -------------------------------------------- | -------------------------------------------------- | ----------------------------- |
-| Send the user's message and wait for the reply | `arb interactive send <instance-id> "<message>"` | `interactive_send_message`    |
-| Load the conversation                         | `arb interactive history <instance-id>`          | `interactive_get_history`     |
-| End an interactive session early              | `arb interactive end <instance-id>`              | `interactive_end_session`     |
-| Abandon a parallel-group conflict resolution  | `arb interactive abandon <instance-id>`          | `interactive_abandon_session` |
+| Task                                         | `arb` command                                      |
+| -------------------------------------------- | -------------------------------------------------- |
+| Send the user's message and wait for the reply | `arb interactive send <instance-id> "<message>"` |
+| Load the conversation                         | `arb interactive history <instance-id>`          |
+| End an interactive session early              | `arb interactive end <instance-id>`              |
+| Abandon a parallel-group conflict resolution  | `arb interactive abandon <instance-id>`          |
 
 The message is the second argument, or `--file <path>` (`--file -` for stdin)
 for longer text. `--no-wait` returns as soon as the server accepts the message.
 
 ### Management
 
-| Task                           | `arb` command                                 | MCP tool                |
-| ------------------------------ | --------------------------------------------- | ----------------------- |
-| Pause a running instance       | `arb instance pause <instance-id>`            | `instance_pause`        |
-| Resume a paused instance       | `arb instance resume <instance-id>`           | `instance_resume`       |
-| Cancel an instance             | `arb instance cancel <instance-id>`           | `instance_cancel`       |
-| Retry with changed inputs      | `arb instance retry <instance-id>`            | `instance_retry`        |
-| Fresh run with the same inputs | `arb instance rerun <instance-id>`            | `instance_rerun`        |
-| Change priority                | `arb instance set-priority <instance-id> --priority <level>` (`high`, `normal` or `low`) | `instance_set_priority` |
+| Task                           | `arb` command                                 |
+| ------------------------------ | --------------------------------------------- |
+| Pause a running instance       | `arb instance pause <instance-id>`            |
+| Resume a paused instance       | `arb instance resume <instance-id>`           |
+| Cancel an instance             | `arb instance cancel <instance-id>`           |
+| Retry with changed inputs      | `arb instance retry <instance-id>`            |
+| Fresh run with the same inputs | `arb instance rerun <instance-id>`            |
+| Change priority                | `arb instance set-priority <instance-id> --priority <level>` (`high`, `normal` or `low`) |
 
 ### Inspection
 
-| Task                              | `arb` command                                  | MCP tool            |
-| --------------------------------- | ---------------------------------------------- | ------------------- |
-| Execution trace                   | `arb trace get <instance-id>`                  | `trace_get`         |
-| Detailed output of one node       | `arb trace get-node <instance-id> <node-id>`   | `trace_get_node`    |
-| Current variable values           | `arb variables get <instance-id>`              | `variables_get`     |
-| How variables changed             | `arb variables history <instance-id>`          | `variables_history` |
+| Task                              | `arb` command                                  |
+| --------------------------------- | ---------------------------------------------- |
+| Execution trace                   | `arb trace get <instance-id>`                  |
+| Detailed output of one node       | `arb trace get-node <instance-id> <node-id>`   |
+| Current variable values           | `arb variables get <instance-id>`              |
+| How variables changed             | `arb variables history <instance-id>`          |
 
 ### Notifications
 
-| Task                        | `arb` command                     | MCP tool                    |
-| --------------------------- | --------------------------------- | --------------------------- |
-| List notifications          | `arb notification list`           | `notification_list`         |
-| Count unread notifications  | `arb notification unread-count`   | `notification_unread_count` |
+| Task                        | `arb` command                     |
+| --------------------------- | --------------------------------- |
+| List notifications          | `arb notification list`           |
+| Count unread notifications  | `arb notification unread-count`   |
 
 ## Triggering flow
 

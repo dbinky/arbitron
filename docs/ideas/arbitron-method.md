@@ -107,7 +107,7 @@ Shipped from this repo so it is versioned with the server (skills never name MCP
 | `adopt` skill | Sets the method up in a repo: methodology doc from a template, ledger folders, a project `@lib`, starter workflows from `samples/`, the redaction check |
 | Orchestrator agent | The cycle and its rules, as an agent definition |
 | Maintenance hook | Blocks workflow triggers, resumes, retries and cancels while the maintenance flag exists, except a resume carrying the flag's own hold key (decision 0153) |
-| Connection | The `arb` CLI (§4.4) by default, with the Arbitron MCP server as fallback |
+| Connection | The `arb` CLI (§4.4); the skills name no MCP tool, and the Arbitron MCP server stays available to other clients |
 
 ### 4.4 The CLI
 
