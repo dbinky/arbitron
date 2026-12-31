@@ -55,7 +55,7 @@
 #
 # stdout: {verdict, partial, tier, base_sha, head_sha, run_id, runner, gates,
 #   failed, new_failures, flaky, judge_required, baseline, semaphore, evidence_dir,
-#   duration_seconds}. gates maps each gate (fixed order below) to
+#   duration_seconds}, and reused_from on a reused pass (REUSE). gates maps each gate (fixed order below) to
 #   {status: pass|fail|skipped, reason, detail}; reason is a code for a skip
 #   (not_selected, tier_r1, no_go_package, no_go_file, no_go_change,
 #   no_dashboard_change, no_script_change, no_generated_change, not_a_slice).
@@ -236,6 +236,29 @@
 # design: a judge can only clear JUDGEABLE findings (or void a pass); no
 # ruling waives a failing script gate or a forced void.
 #
+# REUSE (decision 0166, item 1). A full check (no --only) with the container
+# runner that asks for exactly what an earlier one passed gets that pass
+# instead of running the suites. "Exactly" is reuse_match's object: both
+# commits, the bytes of every tool this script runs (the shared tamper gate
+# included), the image's id, the gates, the effective tier, the named tests,
+# every limit, and the approved plan, whose task boxes alone may differ. The
+# baseline the pass was judged against must also still say the same about the
+# packages it depended on. The work tree, plan and base are checked first, as
+# for any run.
+#   Only this script stores a pass, from its own completed run with verdict
+# pass, under <trusted root>/reuse/<head>/ (trust.sh REUSE), which no
+# container is given. A record that is missing, unsafe, malformed, incomplete
+# or revoked means a normal run, as does anything that cannot be established.
+#   The run is given the recorded summary and tamper findings as its own
+# evidence, with its own run id, evidence_dir, plan_sha256 and
+# duration_seconds, and reused_from: the run that did the work (its logs are
+# there). A fresh summary has no reused_from. reuse.json beside it is the
+# provenance finalize-pr.sh and epic-cycle.sh check before they act. A judge's
+# rulings and --repeat evidence are never carried over.
+#   A failing secrets, tamper or wiring gate, in a part run too, a judge
+# rejecting a change of the commit, and finalize-pr.sh's scan refusing it all
+# revoke every pass of that commit, including those already given to a run.
+#
 # BASELINE FORMAT (version 1):
 #   {"version": 1, "sha": "<commit>", "recorded_at": "<UTC ISO 8601>",
 #    "os": "linux", "arch": "<uname -m>", "command": "go test -json ...",
@@ -254,6 +277,46 @@ fail() { echo "gates: $*" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null # trust.sh, a sibling; checked on its own
 . "$HERE/trust.sh"
+# PINNED TOOLS (REUSE above). A full check with the default runner copies the
+# library to a private directory and runs that copy, so the bytes hashed into
+# the reuse version are the bytes that run, whatever happens to the installed
+# library meanwhile. The copy is under the trusted root, not in /tmp, which an
+# agent's sandbox may let it write. It knows itself by .pin, which holds this
+# process's own pid (exec keeps it). When it cannot be made, the run goes on
+# from the library, without reuse. One a killed gate left goes after two days.
+TOOLS="gates.sh trust.sh risk.sh tamper-gate.sh gate-container.sh gate-seccomp.json gate-reaper.sh"
+PIN=""
+if [ "$(cat "$HERE"/.pin 2>/dev/null)" = "$$" ]; then
+  PIN="$HERE"
+elif [ -z "${ARB_GATE_RUNNER:-}" ] && arb_trusted_root; then
+  _full=true
+  for _a in "$@"; do case "$_a" in --only|--record-baseline|--record-judge|--repeat) _full=false ;; esac; done
+  if [ "$_full" = true ] && (umask 077; mkdir -p "$TR/pins") 2>/dev/null && _pin="$(mktemp -d "$TR/pins/XXXXXXXX")"; then
+    find "$TR/pins" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+    # shellcheck disable=SC2086 # one argument per file name
+    if (cd "$HERE" && cp $TOOLS "$_pin/") 2>/dev/null && echo "$$" > "$_pin/.pin"; then exec sh "$_pin/gates.sh" "$@"; fi
+    rm -rf "$_pin"
+  fi
+fi
+
+TMP="$(mktemp -d)"
+mkdir -p "$TMP/run"
+# cleanup: on any exit, first stop every runner (and race shard run) still
+# running, each named by a file $TMP/run/<pid>: the container runner kills
+# its container when signalled. Then the working files go; the prepared
+# dashboard dependencies are read-only, so write permission comes back first.
+# The pinned copy of the tools goes with them.
+cleanup() {
+  set +f
+  for _cl_p in "$TMP"/run/*; do
+    [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
+  done
+  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"
+  [ -z "$PIN" ] || rm -rf "$PIN"
+}
+trap 'trap "" HUP INT TERM; cleanup' EXIT
+trap 'exit 1' HUP INT TERM
+
 ALL_GATES="build go-tests race dashboard embedded-dist scripts format layering sqlc secrets tamper wiring"
 START="$(date +%s)"
 
@@ -378,22 +441,6 @@ case "$RACE_SHARDS" in [1-9]|[1-9][0-9]) ;; *) die "ARB_RACE_SHARDS must be an i
 case "$RACE_SHARD_MIN" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]) ;;
   *) die "ARB_RACE_SHARD_MIN_TESTS must be an integer from 1 to 99999: $RACE_SHARD_MIN" ;; esac
 
-TMP="$(mktemp -d)"
-mkdir -p "$TMP/run"
-# cleanup: on any exit, first stop every runner (and race shard run) still
-# running, each named by a file $TMP/run/<pid>: the container runner kills
-# its container when signalled. Then the working files go; the prepared
-# dashboard dependencies are read-only, so write permission comes back first.
-cleanup() {
-  set +f
-  for _cl_p in "$TMP"/run/*; do
-    [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
-  done
-  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"
-}
-trap 'trap "" HUP INT TERM; cleanup' EXIT
-trap 'exit 1' HUP INT TERM
-
 # Gate containers left by a gate that died without cleaning up go first
 # (gate-reaper.sh; it spares every live gate's). Bounded, and advisory: what
 # it cannot remove is no reason to stop this gate.
@@ -445,6 +492,10 @@ if [ "$MODE" = judge ]; then
         else "rejected" end)}' > "$TMP/judge.json"
   cp "$TMP/judge.json" "$EV/judge.json.tmp.$$"
   mv -f "$EV/judge.json.tmp.$$" "$EV/judge.json"
+  # A fault of the commit (not of the judge) ends every reusable pass of it.
+  if ! jq -e '.verdict == "pass" or .void_reason == "same_family" or .void_reason == "incomplete"' "$TMP/judge.json" >/dev/null; then
+    arb_reuse_revoke "$H" || fail "$ARB_ERR"
+  fi
   cat "$TMP/judge.json"
   exit 0
 fi
@@ -474,10 +525,10 @@ run_in() {
   _root="$1"; _cwd="$2"; shift 2
   if [ "$RUNNER_KIND" = host ]; then
     command -v "$1" >/dev/null 2>&1 || { echo "gates: $1: command not found" >&2; return 127; }
-    (cd "$_cwd" && "$@") 9>&- 6>&- 5>&- &
+    (cd "$_cwd" && "$@") 9>&- 6>&- 5>&- 4>&- &
   else
     [ -f "$RUNNER" ] || { echo "gates: gate runner not found: $RUNNER" >&2; return 126; }
-    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&- 5>&- &
+    ARB_GATE_RO="${RO_MOUNT:-}" sh "$RUNNER" "$_root" "$_cwd" "$@" 9>&- 6>&- 5>&- 4>&- &
   fi
   _ri_p=$!
   : > "$TMP/run/$_ri_p"
@@ -489,13 +540,16 @@ run_in() {
 
 # go_test <root> <cwd> [args...]: go test -json [args...] through the runner,
 # with the one -timeout its arguments call for: RACE_TIMEOUT when they hold
-# -race, GO_TIMEOUT otherwise. Every go test of check, repeat and record mode
-# goes through here, so no call site picks its own limit.
+# -race, GO_TIMEOUT otherwise, and one -count=1, so no result ever comes from
+# go's test cache. Every go test of check, repeat and record mode goes through
+# here, so no call site picks its own limit.
 go_test() {
   _gt_r="$1"; _gt_c="$2"; shift 2
-  _gt_lim="$GO_TIMEOUT"
-  for _gt_a in "$@"; do [ "$_gt_a" != -race ] || _gt_lim="$RACE_TIMEOUT"; done
-  run_in "$_gt_r" "$_gt_c" go test -json -timeout "$_gt_lim" "$@"
+  _gt_lim="$GO_TIMEOUT"; _gt_n=-count=1
+  for _gt_a in "$@"; do
+    case "$_gt_a" in -race) _gt_lim="$RACE_TIMEOUT" ;; -count=1) _gt_n="" ;; esac
+  done
+  run_in "$_gt_r" "$_gt_c" go test -json -timeout "$_gt_lim" ${_gt_n:+"$_gt_n"} "$@"
 }
 
 # why <rc> <errfile>: a one-line reason for a failed command.
@@ -955,9 +1009,9 @@ new_job() {
 # <job-dir>/done ("<rc> <wait>"), or <job-dir>/semerr and semwait.
 job_run() {
   _jr_d="$1"; _jr_r="$2"
-  # The run's own copy of the evidence (6) and recording (5) locks: closed,
-  # so a run outliving the gate can never hold them.
-  exec 5>&- 6>&-
+  # The run's own copy of the evidence (6), recording (5) and reuse (4)
+  # locks: closed, so a run outliving the gate can never hold them.
+  exec 4>&- 5>&- 6>&-
   if sem_acquire; then :; else
     printf '%s\n' "$SEM_ERR" > "$_jr_d/semerr"; printf '%s\n' "$SEM_WAIT" > "$_jr_d/semwait"; return 0
   fi
@@ -1164,7 +1218,7 @@ shard_jobs() {
 write_baseline() {
   _os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   jq --arg sha "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg os "$_os" --arg arch "$(uname -m)" \
-     --arg cmd "go test -json -timeout $GO_TIMEOUT ./..." '
+     --arg cmd "go test -json -timeout $GO_TIMEOUT -count=1 ./..." '
     {version: 1, sha: $sha, recorded_at: $at, os: $os, arch: $arch, command: $cmd,
      packages, tests,
      summary: {packages: (.packages | length),
@@ -1391,6 +1445,173 @@ echo '[]' > "$TMP/new.json"
 echo '[]' > "$TMP/flaky.json"
 JUDGE=false
 
+# --- reuse (REUSE in the header) ------------------------------------------
+# plan_norm <plan>: the plan with the ticked box of each real task step made
+# open, by plan-progress.sh's own rule for a step (its box_of and analyze):
+# after the front matter, inside a "Task" section. ARB-review approves the
+# plan with its boxes ticked; nothing else may differ, and [n/a] is not a
+# tick. The last line says whether the plan ended in a newline.
+plan_norm() {
+  [ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ] || return 1
+  awk '
+    { L[NR] = $0 "" }
+    END {
+      fm = 0
+      if (NR >= 1 && L[1] == "---") for (i = 2; i <= NR; i++) if (L[i] == "---") { fm = i; break }
+      for (i = 1; i <= NR; i++) {
+        l = L[i]
+        if (i > fm) {
+          if (l ~ /^#{2,4}[ \t]+Task([^A-Za-z0-9_]|$)/) cur = 1
+          else if (l ~ /^#{1,6}[ \t]/) cur = 0
+          else if (cur && l ~ /^[ \t]*[-*] \[[xX]\]/ && l !~ /^[ \t]*[-*] \[[xX]\]\(/) sub(/\[[xX]\]/, "[ ]", l)
+        }
+        print l
+      }
+    }' "$1" && tail -c 1 "$1" | od -An -c
+}
+
+# reuse_match: $TMP/match.json, everything a pass must match exactly to stand
+# for this run (docs/slices/GATES-reuse-identical-commit.md lists it), and
+# REUSE_KEY, its SHA-256. A new input that can decide whether a gate passes
+# belongs here. The shared tamper gate and the image are pinned on the way:
+# the run uses the copy hashed here, and the image by its immutable id.
+# Returns 1 when any of it cannot be established: no reuse for this run.
+reuse_match() {
+  _rm_t='{}'
+  for _rm_f in $TOOLS; do
+    _rm_h="$(arb_sha256 < "$HERE"/"$_rm_f")" && [ "${#_rm_h}" -eq 64 ] || return 1
+    _rm_t="$(printf '%s' "$_rm_t" | jq -c --arg k "$_rm_f" --arg v "$_rm_h" '.[$k] = $v')" || return 1
+  done
+  # tamper-gate.sh's own default when none is named.
+  arb_shared_gate "${SHARED:-$TR/bin/tamper-gate.sh}" "$TR/evidence/$INIT_RUN" || return 1
+  _rm_h="$(arb_sha256 < "$TR/evidence/$INIT_RUN/shared-gate.sh")" && [ "${#_rm_h}" -eq 64 ] || return 1
+  _rm_t="$(printf '%s' "$_rm_t" | jq -c --arg v "$_rm_h" '.shared = $v')" || return 1
+  _rm_e="${ARB_GATE_ENGINE:-docker}"
+  case "$_rm_e:${ARB_GATE_IMAGE:-}" in docker:[!-]*|podman:[!-]*) ;; *) return 1 ;; esac
+  _rm_i="$(timeout -s KILL 30 "$_rm_e" image inspect --format '{{.Id}}' "$ARB_GATE_IMAGE" 2>/dev/null)" || return 1
+  printf '%s\n' "$_rm_i" | jq -Rse 'test("^(sha256:)?[0-9a-f]{64}\n$")' >/dev/null || return 1
+  plan_norm "$TMP/plan.md" > "$TMP/plan.norm" || return 1
+  _rm_p="$(arb_sha256 < "$TMP/plan.norm")" && [ "${#_rm_p}" -eq 64 ] || return 1
+  getlist named_tests | jq -Rn '[inputs] | unique' > "$TMP/reuse.named" || return 1
+  _rm_r=false
+  if [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then _rm_r=true; fi
+  jq -ncS --arg h "$H" --arg b "$B" --argjson tools "$_rm_t" --arg image "$_rm_i" --arg gates "$ALL_GATES" \
+    --arg tier "$TIER" --argjson race "$_rm_r" --slurpfile named "$TMP/reuse.named" --arg p "$_rm_p" --slurpfile P "$TMP/plan.json" \
+    --arg gt "$GO_TIMEOUT" --arg rt "$RACE_TIMEOUT" --arg rs "$RACE_SHARDS" --arg rm "$RACE_SHARD_MIN" --arg bos "$BASELINE_OS" \
+    --arg sl "$SEM_LIMIT" --arg st "$SEM_TIMEOUT" --arg mem "${ARB_GATE_MEMORY:-}" --arg cpus "${ARB_GATE_CPUS:-}" \
+    --arg engine "$_rm_e" --arg gomod "${ARB_GATE_GOMODCACHE:-}" --arg npm "${ARB_GATE_NPM_CACHE:-}" '
+    { head: $h, base: $b, tools: $tools, image: $image, gates: ($gates | split(" ")), tier: $tier, race: $race,
+      named_tests: $named[0],
+      limits: {go_test: $gt, race_test: $rt, race_shards: $rs, race_shard_min: $rm, baseline_os: $bos,
+               sem_limit: $sl, sem_timeout: $st, memory: $mem, cpus: $cpus, engine: $engine, gomodcache: $gomod, npm_cache: $npm},
+      plan: {normalized_sha256: $p, record: ($P[0] | del(.plan_sha256, .plan_hash, .plan_file, .run_id, .recorded_at))} }' \
+    > "$TMP/match.json" || return 1
+  REUSE_KEY="$(arb_sha256 < "$TMP/match.json")" && [ "${#REUSE_KEY}" -eq 64 ] || return 1
+  SHARED="$TR/evidence/$INIT_RUN/shared-gate.sh"
+  ARB_GATE_IMAGE="$_rm_i"; export ARB_GATE_IMAGE
+}
+
+# bl_digest <baseline> <race-dirs>: the SHA-256 of what a pass depends on in a
+# baseline: its commit, its platform, the ordinary results, and the race
+# results of the packages this diff reaches (race.dirs). Coverage another run adds for other packages
+# changes nothing here.
+bl_digest() {
+  pkg_paths "$2" > "$TMP/digest.pkgs" || return 1
+  jq -cS --rawfile d "$2" --rawfile p "$TMP/digest.pkgs" '
+    def lines: split("\n") | map(select(. != ""));
+    ($d | lines) as $D | ($p | lines) as $P
+    | def raced: with_entries(select(.key as $k | $P | index([$k]) != null));
+    {version, sha, os, arch, packages, tests,
+     race: {covered: ((.race.covered // []) | map(select(. as $c | $D | index([$c]) != null)) | unique),
+            packages: ((.race.packages // {}) | raced), tests: ((.race.tests // {}) | raced)}}' "$1" > "$TMP/digest.json" || return 1
+  _bd="$(arb_sha256 < "$TMP/digest.json")" && [ "${#_bd}" -eq 64 ] || return 1
+  printf '%s' "$_bd"
+}
+
+# reuse_hit: gives this run the stored pass for REUSE_KEY, when there is one
+# that is whole and still counts, as its own evidence: the findings, the
+# provenance, then the summary (last: nothing reads evidence without it).
+# Runs under the reuse lock. Returns 1, no evidence left behind, on any doubt.
+reuse_hit() {
+  _rh="$TR/reuse/$H/$REUSE_KEY.json"
+  arb_owned "$_rh" f && cp "$_rh" "$TMP/pass.json" 2>/dev/null && arb_strict_json "$TMP/pass.json" || return 1
+  jq -e --slurpfile M "$TMP/match.json" --arg key "$REUSE_KEY" --arg g "$REUSE_GEN" '
+    def hex: type == "string" and test("^[0-9a-f]{64}$");
+    keys == ["baseline", "findings", "generation", "key", "match", "recorded_at", "run_id", "summary", "version"]
+    and .version == 1 and .key == $key and .match == $M[0] and .generation == $g
+    and (.run_id | type) == "string" and (.recorded_at | type) == "string"
+    and (.baseline | keys == ["digest", "race_dirs"] and (.digest | hex) and (.race_dirs | type) == "array" and all(.race_dirs[]; type == "string"))
+    and (.run_id as $run | .match as $m | .findings as $f | .summary
+      | keys == ["base_sha", "baseline", "duration_seconds", "evidence_dir", "failed", "flaky", "gates", "head_sha", "judge_required",
+                 "new_failures", "partial", "plan_sha256", "run_id", "runner", "semaphore", "slice_run", "tier", "verdict"]
+      and .verdict == "pass" and .partial == false and .failed == [] and .new_failures == [] and .runner == "container"
+      and .slice_run == true and .run_id == $run and .head_sha == $m.head and .base_sha == $m.base and .tier == $m.tier
+      and (.plan_sha256 | hex) and (.flaky | type) == "array" and (.baseline | type) == "object" and (.semaphore | type) == "object"
+      and (.gates | type) == "object" and (.gates | keys) == ($m.gates | sort)
+      and all(.gates[]; .status == "pass" or (.status == "skipped" and (.reason | type) == "string"
+                                              and .reason != "" and .reason != "not_selected" and .reason != "not_a_slice"))
+      and (.gates | [.build, ."go-tests", .secrets, .tamper, .wiring] | all(.[]; .status == "pass"))
+      and (.gates.race.status == "pass") == $m.race
+      and ($f | type) == "object" and ($f.findings | type) == "array" and $f.force_void == false
+      and $f.plan_sha256 == .plan_sha256 and $f.needs_judge == any($f.findings[]; .judgeable == true)
+      and .judge_required == $f.needs_judge)' "$TMP/pass.json" >/dev/null 2>&1 || return 1
+  # The baseline the pass was judged against, as it is now.
+  jq -r '.baseline.race_dirs[]' "$TMP/pass.json" > "$TMP/pass.dirs" || return 1
+  cp "$BL_DIR/$B.json" "$TMP/pass.bl" 2>/dev/null && bl_valid "$TMP/pass.bl" || return 1
+  _rh_d="$(bl_digest "$TMP/pass.bl" "$TMP/pass.dirs")" || return 1
+  [ "$_rh_d" = "$(jq -r .baseline.digest "$TMP/pass.json")" ] || return 1
+  if reuse_give; then return 0; fi
+  rm -rf "$EV/tamper" "$EV/reuse.json" "$EV/summary.json"
+  return 1
+}
+reuse_give() {
+  mkdir -p "$EV/tamper" || return 1
+  jq --arg p "$PLAN_SHA" '.findings | .plan_sha256 = $p' "$TMP/pass.json" > "$EV/tamper/findings.json" || return 1
+  jq --arg run "$INIT_RUN" --arg ev "$EV" --arg p "$PLAN_SHA" --argjson dur "$(( $(date +%s) - START ))" '
+    .run_id as $from | .summary
+    | .run_id = $run | .evidence_dir = $ev | .plan_sha256 = $p | .duration_seconds = $dur | .baseline.recorded = false
+    | . + {reused_from: $from}' "$TMP/pass.json" > "$TMP/summary.json" || return 1
+  _rg_s="$(arb_sha256 < "$TMP/summary.json")" && _rg_t="$(arb_sha256 < "$EV/tamper/findings.json")" || return 1
+  jq --arg run "$INIT_RUN" --arg s "$_rg_s" --arg t "$_rg_t" '
+    {version: 1, head_sha: .match.head, run_id: $run, source_run_id: .run_id, generation, key,
+     summary_sha256: $s, findings_sha256: $t}' "$TMP/pass.json" > "$EV/reuse.json" || return 1
+  cp "$TMP/summary.json" "$EV/summary.json.tmp.$$" && mv -f "$EV/summary.json.tmp.$$" "$EV/summary.json"
+}
+
+# reuse_publish: stores this run's own completed pass for other runs, unless
+# the commit was revoked since this run began (REUSE_GEN is no longer the
+# current token). Returns 1 when it is not stored; the pass itself stands.
+reuse_publish() {
+  _rp="$TR/reuse/$H/$REUSE_KEY.json"
+  _rp_d="$(bl_digest "$BLV" "$TMP/race.dirs")" || return 1
+  jq -n --slurpfile M "$TMP/match.json" --slurpfile S "$TMP/summary.json" --slurpfile F "$EV/tamper/findings.json" \
+    --rawfile dirs "$TMP/race.dirs" --arg d "$_rp_d" --arg key "$REUSE_KEY" --arg g "$REUSE_GEN" --arg run "$INIT_RUN" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    {version: 1, key: $key, generation: $g, run_id: $run, recorded_at: $at, match: $M[0],
+     baseline: {race_dirs: ($dirs | split("\n") | map(select(. != ""))), digest: $d},
+     summary: $S[0], findings: $F[0]}' > "$TMP/pass.new" || return 1
+  arb_reuse_lock "$H" || return 1
+  _rp_rc=1
+  if [ "$(arb_reuse_generation "$H")" = "$REUSE_GEN" ] &&
+     (umask 077; cp "$TMP/pass.new" "$_rp.tmp.$$") && mv -f "$_rp.tmp.$$" "$_rp"; then _rp_rc=0; fi
+  arb_reuse_unlock
+  return "$_rp_rc"
+}
+
+# bl_valid <file>: a version 1 baseline of B, recorded on BASELINE_OS.
+bl_valid() {
+  jq -e --arg b "$B" --arg os "$BASELINE_OS" '.version == 1 and .sha == $b and .os == $os
+    and (.packages | type) == "object" and (.tests | type) == "object"' "$1" >/dev/null 2>&1
+}
+
+REUSE=false
+if [ -n "$PIN" ] && [ -z "$ONLY" ] && [ "$RUNNER_KIND" = container ] && [ "$PLAN_OK" = true ] && reuse_match &&
+   arb_reuse_begin "$H"; then
+  if reuse_hit; then cat "$EV/summary.json"; exit 0; fi
+  arb_reuse_unlock
+  REUSE=true
+fi
+
 # --- build ---------------------------------------------------------------
 if want build; then
   fresh "$H" "$SNAP"
@@ -1420,6 +1641,10 @@ if selected wiring && [ -n "$SLICE_KEY" ]; then NEED_HEAD=true; fi
 if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
 
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
+# BLV: this run's own copy of the validated baseline. Every comparison and
+# exemption reads it, never the shared file again, which another run may
+# replace or extend at any time; without it nothing is excused.
+BLV="$TMP/baseline.view"
 if [ "$NEED_BASE" = true ]; then
   mkdir -p "$BL_DIR"
   if [ ! -f "$BL_PATH" ] && ! rec_lock "$BL_PATH"; then
@@ -1450,15 +1675,20 @@ if [ "$NEED_BASE" = true ]; then
   fi
   rec_unlock
   if [ -z "$BL_ERR" ]; then
-    if ! jq -e --arg b "$B" '.version == 1 and .sha == $b and (.packages | type) == "object" and (.tests | type) == "object"' \
-         "$BL_PATH" >/dev/null 2>&1; then
+    if ! cp "$BL_PATH" "$BLV" 2>/dev/null ||
+       ! jq -e --arg b "$B" '.version == 1 and .sha == $b and (.packages | type) == "object" and (.tests | type) == "object"' \
+         "$BLV" >/dev/null 2>&1; then
       BL_ERR="the trusted baseline is not a version 1 baseline of $B"
     else
-      bos="$(jq -r '.os // ""' "$BL_PATH")"
+      bos="$(jq -r '.os // ""' "$BLV")"
       [ "$bos" = "$BASELINE_OS" ] || BL_ERR="baseline recorded on '$bos'; only $BASELINE_OS baselines are accepted"
     fi
   fi
+elif [ -f "$BL_PATH" ]; then
+  # A part run that needs none may still excuse its logs' test names by one.
+  cp "$BL_PATH" "$BLV" 2>/dev/null && bl_valid "$BLV" || rm -f "$BLV"
 fi
+[ -z "$BL_ERR" ] || rm -f "$BLV"
 
 HEAD_OK=false; HEAD_ERR=""
 if [ "$NEED_HEAD" = true ]; then
@@ -1595,9 +1825,9 @@ if want go-tests; then
   else
     # Every count is checked: a jq that fails is never a zero.
     n=""; nb=""
-    if new_failures "$BL_PATH" "$TMP/go-test.res" > "$TMP/new.json" && n="$(jlen "$TMP/new.json")"; then
+    if new_failures "$BLV" "$TMP/go-test.res" > "$TMP/new.json" && n="$(jlen "$TMP/new.json")"; then
       if [ "$n" -gt 0 ]; then
-        isolate "$TMP/new.json" "$TMP/go-test.res" "$BL_PATH" "$TMP/head.pkgs" go-test ""
+        isolate "$TMP/new.json" "$TMP/go-test.res" "$BLV" "$TMP/head.pkgs" go-test ""
         WAIT_GO=$((WAIT_GO + ISO_WAIT))
         n="$(jlen "$TMP/new.json")" || n=""
       fi
@@ -1624,6 +1854,14 @@ race_missing() {
   jq -r '(.race.covered // [])[]' "$BL_PATH" > "$TMP/race.covered.raw" || return 1
   sort -u "$TMP/race.covered.raw" > "$TMP/race.covered" || return 1
   comm -23 "$TMP/race.dirs" "$TMP/race.covered" > "$TMP/race.missing"
+}
+
+# race_view: the race section as it is now (another run may have recorded
+# some of it), from a valid baseline: $TMP/race.bl, and into BLV.
+race_view() {
+  cp "$BL_PATH" "$TMP/race.src" && bl_valid "$TMP/race.src" &&
+    jq '.race // {covered: [], packages: {}, tests: {}}' "$TMP/race.src" > "$TMP/race.bl" &&
+    jq --slurpfile r "$TMP/race.bl" '.race = $r[0]' "$BLV" > "$BLV.new" && mv -f "$BLV.new" "$BLV"
 }
 
 # --- race (its own baseline section) ---------------------------------------------
@@ -1690,7 +1928,7 @@ if want race; then
       fi
     fi
     [ "$RACE_LOCKED" != true ] || rec_unlock
-    if [ -z "$RACE_ERR" ] && ! jq '.race // {packages: {}, tests: {}}' "$BL_PATH" > "$TMP/race.bl"; then
+    if [ -z "$RACE_ERR" ] && ! race_view; then
       RACE_ERR="cannot read the race baseline"
     fi
     if [ -n "$RACE_ERR" ]; then
@@ -2375,7 +2613,8 @@ if want secrets; then
   # - a log value is the branch's unless it is a whole value (exempt 1) that
   #   the target's tree holds as a whole value too (the target's tests print
   #   the target's fixtures), or one inside a go test name that the target's
-  #   own baseline run (ordinary or -race) recorded, complete, for that package (a subtest name
+  #   own baseline run (ordinary, or -race for a package this change
+  #   races) recorded, complete, for that package (a subtest name
   #   built from a fixture). src and msg hits always count; without a
   #   baseline no name is excused.
   : > "$TMP/trusted.vals"
@@ -2387,8 +2626,13 @@ if want secrets; then
   fi
   : > "$TMP/merge.ok"; : > "$TMP/trusted.names"
   TAB="$(printf '\t')"
-  if [ -z "$SECRETS_ERR" ] && [ -f "$BL_DIR/$B.json" ] && awk -F '\t' '$2 == "log" && $5 == "name" { f = 1 } END { exit !f }' "$TMP/hits.all"; then
-    jq -r '[(.tests // {}), (.race.tests // {})][] | to_entries[] | .key as $p | .value | keys[] | "\($p)\t\(.)"' "$BL_DIR/$B.json" > "$TMP/trusted.names" ||
+  if [ -z "$SECRETS_ERR" ] && [ -f "$BLV" ] && awk -F '\t' '$2 == "log" && $5 == "name" { f = 1 } END { exit !f }' "$TMP/hits.all"; then
+    # Race names only for the packages this change races: a pass depends on no
+    # other part of the race section (bl_digest).
+    pkg_paths "$TMP/race.dirs" > "$TMP/race.names.pkgs" &&
+      jq -r --rawfile r "$TMP/race.names.pkgs" '($r | split("\n") | map(select(. != "") | {key: ., value: true}) | from_entries) as $R
+        | [.tests, ((.race.tests // {}) | with_entries(select($R[.key] == true)))][]
+        | to_entries[] | .key as $p | .value | keys[] | "\($p)\t\(.)"' "$BLV" > "$TMP/trusted.names" ||
       SECRETS_ERR="cannot read the baseline's test names"
   fi
   if [ -z "$SECRETS_ERR" ]; then
@@ -2466,6 +2710,15 @@ jq -n --slurpfile G "$TMP/gates.ndjson" --slurpfile N "$TMP/new.json" --slurpfil
       evidence_dir: $ev,
       duration_seconds: $dur }' > "$TMP/summary.json"
 
+# These three judge the commit itself (its content, its scope, its wiring): a
+# failure here, in a part run too, ends every reusable pass of the commit
+# before anyone hears of the failure.
+if ! jq -e '.failed | all(. != "secrets" and . != "tamper" and . != "wiring")' "$TMP/summary.json" >/dev/null; then
+  arb_reuse_revoke "$H" || fail "$ARB_ERR"
+fi
 cp "$TMP/summary.json" "$EV/summary.json.tmp.$$"
 mv -f "$EV/summary.json.tmp.$$" "$EV/summary.json"
+if [ "$REUSE" = true ] && [ "$(jq -r .verdict "$TMP/summary.json")" = pass ]; then
+  reuse_publish || echo "gates: this pass was not stored for reuse" >&2
+fi
 cat "$TMP/summary.json"

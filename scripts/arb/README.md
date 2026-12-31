@@ -50,6 +50,29 @@ The header of `lib/trust.sh` has the full statement. In short:
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
 
+## Reusing a pass
+
+A full gate run that asks for exactly what an earlier full run passed gets that
+pass instead of running the suites again (decision 0166, item 1). This is the
+usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
+
+- **What must match:** both commits, the bytes of every gate script (the shared
+  tamper gate included), the container image's id, the gates, the effective
+  tier, the named tests, every limit, and the approved plan apart from ticked
+  task boxes. The parts of the baseline the pass depended on must be unchanged.
+- **Who writes it:** only `gates.sh`, from its own completed container run with
+  verdict `pass`, to `<trusted root>/reuse/<head>/`. A part (`--only`) run never
+  stores or uses one. Any doubt about a record means a normal run.
+- **How to tell:** the summary has `reused_from`, the run that did the work. The
+  suite logs are in that run's evidence. `reuse.json` holds the provenance.
+- **What is not carried over:** judge rulings and `--repeat` evidence.
+- **Revocation:** a failing secrets, tamper or wiring gate, a judge's rejection,
+  or a refused commit scan in `finalize-pr.sh` revokes every pass of that commit.
+  `finalize-pr.sh` checks a reused pass again as it pushes, and the epic
+  dispatcher when it reads a slice's receipt and as it sends the merge. A
+  revoked pass there means `refusing to push` or `blocked no_receipt`.
+- **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/generation`.
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`
