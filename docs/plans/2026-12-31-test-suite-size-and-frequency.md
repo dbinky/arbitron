@@ -411,6 +411,20 @@ The order matters, because both tools judge the commit that is checked out:
 - [ ] **Report** tests before and after, suite minutes before and after, faults
   planted, tests returned, and the hours the batch cost.
 
+**The pilot's direction (owner, 2026-12-31).** Choosing the batch showed that
+`epic-plans.bats` has few duplicates: 1 plain removal and 11 merges in 91 tests. Its
+time goes to about 245 full runs of `epic-plans.sh`, about 110 of which only show
+that `plan-strict.pl` refuses a plan. So the pilot moves those cases down a level:
+
+- [ ] **9a. Evidence across suites.** `shell-prune.sh check` and `faults` take
+  `--with <suite.bats>`, a suite whose tests count as kept. For each patch, `faults`
+  runs only the batch, then the `--with` suites, and the rest of the main suite only
+  if no kept test has caught the patch yet. It can run several patches at once.
+- [ ] **9b. The move.** `tests/arb/plan-strict.bats` drives `plan-strict.pl` directly,
+  with a table for each kind of refusal. `epic-plans.bats` keeps full runs that prove
+  a refusal of each rule is reported and stops `slice-check` from running. Protected
+  tests stay where they are. Merges A, B and J, and the removal of test 7, go ahead.
+
 - [ ] For the pilot, send that report to the owner. **Do not start Task 10, 11 or 12
   until the owner says to continue.**
 
