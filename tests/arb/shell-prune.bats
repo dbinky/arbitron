@@ -436,6 +436,40 @@ T "idle" { sh scripts/pick.sh a; }'
   refused "cheat.patch changes a .bats or .bash file"
 }
 
+@test "a test that fails only once has not caught a fault" {
+  commit_file "$R" scripts/x.sh 'echo ok'
+  commit_file "$R" scripts/y.sh 'echo ok'
+  # once <name>: with the x fault, fails on its first run ever and then passes.
+  commit_file "$R" tests/once.sh 'x() { sh "$BATS_TEST_DIRNAME/../scripts/x.sh"; }
+once() { [ -e "'"$T"'/$1" ] || [ "$(x)" = ok ] || { touch "'"$T"'/$1"; false; }; }'
+  commit_file "$R" tests/w.bats '. "$BATS_TEST_DIRNAME/once.sh"
+@test "with" { once with; }'
+  # With the y fault, kept fails on its first run and kills the repeat.
+  suite '
+. "$BATS_TEST_DIRNAME/once.sh"
+y() { sh "$BATS_TEST_DIRNAME/../scripts/y.sh"; }
+T "real" { [ "$(x; y)" = "$(printf "ok\nok")" ]; }
+T "flaky" { once flaky; }
+T "kept" {
+  once kept
+  [ "$(y)" = ok ] || { [ ! -e "'"$T"'/again" ] || pkill -KILL -s 0; touch "'"$T"'/again"; false; }
+}'
+  mkdir "$T/p" "$T/p-repeat"
+  patch x scripts/x.sh 's/ok/bad/'
+  patch y scripts/y.sh 's/ok/bad/'
+  mv "$T/p/y.patch" "$T/p-repeat"
+  batch real
+  beside repeat 1200 "faults --with tests/w.bats" "$T/p-repeat"
+  batch real flaky
+  prune faults --with tests/w.bats tests/s.bats "$T/remove" "$T/p"
+  [ "$status" -eq 1 ]
+  [ "$(j '. | tojson')" = '{"patches":["x.patch"],"lost":["x.patch"],"not_caught_before":[],"not_caught_by_batch":[],"unproven":["flaky"],"incomplete":[],"caught_by":{"x.patch":[]}}' ]
+
+  landed repeat
+  [ "$status" -eq 1 ]
+  [ "$(j '[.lost, .incomplete, .caught_by] | tojson')" = '[[],["y.patch"],{}]' ]
+}
+
 @test "every run starts from a fresh HOME and TMPDIR" {
   # mark leaves files in TMPDIR and HOME that alone make uses run p.sh and h.sh.
   # The Go caches stay the ones of the caller's HOME.

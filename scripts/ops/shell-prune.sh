@@ -21,18 +21,20 @@
 # no traced line (lines of setup and teardown count).
 #
 # faults applies each <patch-dir>/*.patch alone and runs the batch, then the --with
-# suites, then, only if none of those failed, the suite without the batch. It prints
+# suites, then, only if none of those caught it, the suite without the batch. The
+# tests that fail are run once more, on their own, and only those that fail both
+# times have caught the patch. It prints
 # {patches, lost, not_caught_before, not_caught_by_batch, unproven, incomplete,
 # caught_by}: lost are the patches only the batch caught, not_caught_before those
 # nothing caught, not_caught_by_batch those no test of the batch caught, unproven
 # the tests of the batch that caught no patch, and incomplete the patches that did
-# not apply or whose runs did not finish. caught_by are the kept tests seen to fail
-# for each patch. It can be partial: once a --with test has caught the patch, the
-# main suite is not run. One failure counts as a catch, so a kept test that fails
-# now and then can hide a loss.
+# not apply or whose runs, repeats included, did not finish. caught_by are the kept
+# tests seen to catch each patch. It can be partial: once a --with test has caught
+# the patch, the main suite is not run.
 #
 # --jobs N judges up to N patches (1 to 4, default 1) at the same time. Use it only
-# with suites that share no fixed path or port, as a clash looks like a catch.
+# with suites that share no fixed path or port: a clash looks like a catch if it
+# happens again in the repeat, which rules out most clashes but not all.
 #
 # Exit 0: nothing lost. Exit 1: the batch is refused. Exit 2: bad input, or a
 # run that could not finish. SHELL_PRUNE_TIMEOUT limits each suite run, in
@@ -301,6 +303,13 @@ unpatched() {
 # and prints it with its shell quoting removed, so a backslash may precede these.
 literal() { printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\[$\\]\|["`]/\\\\?&/g'; }
 
+# only <title>...: a filter that selects these tests.
+only() {
+  local title filter=
+  for title in "$@"; do filter+=${filter:+|}$(literal "$title"); done
+  printf '^(%s)$' "$filter"
+}
+
 # keep: check the batch against the last run's titles. Sets kept, the titles it
 # leaves, and kept_filter and batch_filter, which select the two parts.
 keep() {
@@ -318,20 +327,16 @@ keep() {
   done
   [ "${#batch[@]}" -lt "${#titles[@]}" ] || die "the batch removes every test in $suite"
   kept=()
-  kept_filter=
-  batch_filter=
   for i in "${!titles[@]}"; do
     title=${titles[$i]}
     if [ -n "${in_batch[$title]:-}" ]; then
       [ "${states[$i]}" != skip ] || die "skipped, so the run says nothing about it: $title"
-      batch_filter+=${batch_filter:+|}$(literal "$title")
     else
       kept+=("$title")
-      kept_filter+=${kept_filter:+|}$(literal "$title")
     fi
   done
-  kept_filter="^($kept_filter)\$"
-  batch_filter="^($batch_filter)\$"
+  kept_filter=$(only "${kept[@]}")
+  batch_filter=$(only "${batch[@]}")
 }
 
 sorted() { printf '%s\n' "$@" | LC_ALL=C sort; }
@@ -505,7 +510,7 @@ check() {
     LC_ALL=C sort -u "$tmp/reduced" "$tmp/elsewhere" | LC_ALL=C comm -23 "$tmp/full" - >"$tmp/lost"
     # Lines cannot speak for a test that runs none of them.
     for title in "${batch[@]}"; do
-      unpatched "$title, run alone," "$suite" traced "^($(literal "$title"))\$"
+      unpatched "$title, run alone," "$suite" traced "$(only "$title")"
       ran "$title" && [ "${states[0]}" != skip ] || die "did not run when run alone: $title"
       lines "$tmp/alone"
       [ -s "$tmp/alone" ] || untraced+=("$title")
@@ -524,33 +529,39 @@ patched() {
   run_suite "$2" plain "$3" "$1" && read_tap && ran "${@:4}"
 }
 
-# failures_json: the titles the last run failed, as a JSON array.
-failures_json() { failures | jq -Rnc '[inputs]'; }
+# caught <patch> <suite> <filter or ''> <title>...: set caught_by to the tests, as a
+# JSON array, that fail with the patch and fail again when run once more on their
+# own. Fails if either run is no evidence.
+caught() {
+  local failed
+  caught_by='[]'
+  patched "$@" || return 1
+  [ "$run_status" -ne 0 ] || return 0
+  mapfile -t failed < <(failures)
+  patched "$1" "$2" "$(only "${failed[@]}")" "${failed[@]}" || return 1
+  caught_by=$(failures | jq -Rnc '[inputs]')
+}
 
-# judge <patch>: print {patch, batch, kept}: the tests that failed with it in the
-# batch and among the kept tests, or null where a run says nothing.
+# judge <patch>: print {patch, batch, kept}: the tests that caught it in the batch
+# and among the kept tests, or null where a run says nothing.
 judge() {
-  local s of_with batch_failed=null kept_failed=null
-  if patched "$1" "$suite" "$batch_filter" "${batch[@]}"; then
-    batch_failed=$(failures_json)
-    kept_failed='[]'
+  local s of_with caught_by by_batch=null by_kept=null
+  if caught "$1" "$suite" "$batch_filter" "${batch[@]}"; then
+    by_batch=$caught_by
+    by_kept='[]'
     for s in "${with[@]}"; do
       mapfile -t of_with <<<"${titles_of[$s]}"
-      if ! patched "$1" "$s" '' "${of_with[@]}"; then
-        kept_failed=null
+      if ! caught "$1" "$s" '' "${of_with[@]}"; then
+        by_kept=null
         break
       fi
-      kept_failed=$(jq -c --argjson more "$(failures_json)" '. + $more' <<<"$kept_failed")
+      by_kept=$(jq -c --argjson more "$caught_by" '. + $more' <<<"$by_kept")
     done
-    if [ "$kept_failed" = '[]' ]; then
-      if patched "$1" "$suite" "$kept_filter" "${kept[@]}"; then
-        kept_failed=$(failures_json)
-      else
-        kept_failed=null
-      fi
+    if [ "$by_kept" = '[]' ]; then
+      if caught "$1" "$suite" "$kept_filter" "${kept[@]}"; then by_kept=$caught_by; else by_kept=null; fi
     fi
   fi
-  jq -nc --arg patch "${1##*/}" --argjson batch "$batch_failed" --argjson kept "$kept_failed" \
+  jq -nc --arg patch "${1##*/}" --argjson batch "$by_batch" --argjson kept "$by_kept" \
     '{patch: $patch, batch: $batch, kept: $kept}'
 }
 
