@@ -78,7 +78,7 @@ because something else refused its plan. Each accepted plan checks every field r
 | front matter is read exactly or refused | 38, 54, and the unknown key of 39 | 26 | 1 |
 | every field, and the front matter as a whole, is bounded | the rest of 39, 46, 58 | 15 | 3 |
 | contract is bare true or false, once; anything else breaks the contract rule | 76, 77, 78 | 10 | 0 |
-| a plan that is not clean UTF-8 is refused, saying which | 55, 56 | 3 | 0 |
+| a plan that is not clean UTF-8 is refused, saying which | 55, 56, and a new NUL case | 4 | 0 |
 | too many task headings, checkboxes or halt lines are refused | 40, 43 | 4 | 3 |
 | a step or halt line that is too long, or too much step text, is refused | 41 (first half), 45, 50 | 5 | 4 |
 | a task or step inside a fence is refused, and a fence closes only as Markdown closes it | 51, 52 | 8 | 2 |
