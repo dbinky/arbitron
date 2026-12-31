@@ -12,7 +12,7 @@ assert_handoff_names_one_epic() {
   awk '
     !seen { if ($0 == "Type this as your goal statement:") seen = 1; next }
     fence == "" { if (match($0, /^(```+|~~~+)/)) { fence = substr($0, 1, RLENGTH); named = 0 } next }
-    index($0, fence) == 1 { if (named) found = 1; fence = ""; next }
+    index($0, fence) == 1 && /^(`+|~+)[ \t\r]*$/ { if (named) found = 1; fence = ""; next }
     /one epic/ { named = 1 }
     END { exit(found ? 0 : 1) }
   ' "$1"
@@ -40,4 +40,96 @@ assert_handoff_names_one_epic() {
   assert_handoff_names_one_epic "$f"
 
   assert_no_mcp_tool "$f"
+}
+
+# Print the fenced goal template that follows the handoff line.
+handoff_block() {
+  awk '
+    !seen { if ($0 == "Type this as your goal statement:") seen = 1; next }
+    fence == "" { if (match($0, /^(```+|~~~+)/)) fence = substr($0, 1, RLENGTH); next }
+    index($0, fence) == 1 { exit }
+    { print }
+  ' "$1"
+}
+
+@test "the ideate handoff check rejects a missing or broken goal block" {
+  local dir="$BATS_TEST_TMPDIR/handoff-bad"
+  local line='Type this as your goal statement:'
+  mkdir -p "$dir"
+
+  printf '%s\n' '```' 'one epic' '```' > "$dir/no-line.md"
+  printf '%s\n' "Please $line" '```' 'one epic' '```' > "$dir/inexact-line.md"
+  printf '%s\n' '```' 'one epic' '```' "$line" > "$dir/block-before.md"
+  printf '%s\n' "$line" 'Ship it as one epic.' > "$dir/prose-only.md"
+  printf '%s\n' "$line" '```' 'Ship it.' '```' 'one epic' > "$dir/epic-outside.md"
+  printf '%s\n' "$line" '```' 'one epic' > "$dir/unclosed.md"
+  printf '%s\n' "$line" '````' 'one epic' '```' > "$dir/short-close.md"
+  printf '%s\n' "$line" '```' 'one epic' '```bash' > "$dir/info-close.md"
+  : > "$dir/empty.md"
+
+  local f
+  for f in no-line inexact-line block-before prose-only epic-outside unclosed \
+    short-close info-close empty missing; do
+    run assert_handoff_names_one_epic "$dir/$f.md"
+    if [ "$status" -eq 0 ]; then
+      printf 'accepted %s\n' "$f" >&2
+      return 1
+    fi
+  done
+}
+
+@test "the ideate handoff check accepts tilde, long and padded fences" {
+  local dir="$BATS_TEST_TMPDIR/handoff-good"
+  local line='Type this as your goal statement:'
+  mkdir -p "$dir"
+
+  printf '%s\n' "$line" '~~~markdown' 'one epic' '~~~' > "$dir/tilde.md"
+  printf '%s\n' "$line" '````' '```' 'one epic' '````' > "$dir/long.md"
+  printf '%s\n' "$line" '```' 'one epic' '```  ' > "$dir/padded.md"
+
+  local f
+  for f in tilde long padded; do
+    run assert_handoff_names_one_epic "$dir/$f.md"
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "the ideate skill prints nothing after the goal block" {
+  local f=plugin/skills/ideate/SKILL.md
+  [ "$(grep -cxF 'Type this as your goal statement:' "$f")" -eq 1 ]
+  [ "$(tail -n 1 "$f")" = '```' ]
+}
+
+@test "the ideate goal template keeps the five sections and the stop rules" {
+  local block="$BATS_TEST_TMPDIR/goal-block.md"
+  handoff_block plugin/skills/ideate/SKILL.md > "$block"
+
+  assert_sections_in_order "$block" Goal Rules "Stop conditions" "Done when" "Extension points"
+  assert_has "$block" 'as one epic'
+  assert_has "$block" 'never invent a contract'
+  assert_has "$block" 'outgrows one epic'
+}
+
+@test "the ideate skill links the idea doc skeleton without copying it" {
+  local f=plugin/skills/ideate/SKILL.md
+  local skeleton=samples/_lib/idea-doc-skeleton.md
+  [ -s "$skeleton" ]
+
+  local heading count=0
+  while IFS= read -r heading; do
+    count=$((count + 1))
+    if grep -qxF -- "$heading" "$f"; then
+      printf 'copied skeleton heading: %s\n' "$heading" >&2
+      return 1
+    fi
+  done < <(grep '^## ' "$skeleton")
+  [ "$count" -gt 0 ]
+}
+
+@test "the ideate skill asks for a default on open questions and waits to write" {
+  local f=plugin/skills/ideate/SKILL.md
+  assert_has "$f" 'give each open question a default'
+  assert_has "$f" 'docs/ideas/<slug>.md'
+  assert_has "$f" 'make it happen'
+  assert_has "$f" 'One question at a time'
 }

@@ -94,7 +94,8 @@ Ship <the feature> as one epic, as described in docs/ideas/<slug>.md.
 ## Stop conditions
 
 - A question the written record does not settle goes to the owner as a
-  decision request.
+  decision request; never invent a contract, manifest field, API shape, runner
+  protocol, database schema, script interface or user-visible behaviour.
 - An irreversible step, anything about money, production outside promotion, or
   another person waits for the owner's answer.
 - A risk tier that cannot seat its required cross-family judges stops and asks
