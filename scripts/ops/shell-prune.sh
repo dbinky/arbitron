@@ -5,23 +5,34 @@
 # still pass from one run to the next: state in a fixed path such as /tmp/x, and
 # a process that starts a session of its own.
 #
-#   shell-prune.sh check <suite.bats> <remove-file>
-#   shell-prune.sh faults <suite.bats> <remove-file> <patch-dir>
+#   shell-prune.sh check  [--with <suite.bats>]... <suite.bats> <remove-file>
+#   shell-prune.sh faults [--with <suite.bats>]... [--jobs N] <suite.bats> <remove-file> <patch-dir>
 #
-# The remove file holds one test title per line, as bats prints it.
+# The remove file holds one test title of <suite.bats> per line, as bats prints it.
+# The tests of a --with suite are all kept: it is where the behavior of removed
+# tests may have moved. None of them may skip, and given such a suite no title may
+# occur twice in all the suites together.
 #
 # check prints {removed, lost_lines, untraced}. lost_lines are the script lines,
-# as file:line, that the suite runs and the suite without the batch does not. A
-# script outside the clone goes by the tracked file it is a copy of (all of them,
-# as a=b, if several are the same), else by outside/<name>@<digest>. untraced are
-# the tests of the batch that, run alone, run no traced line (lines of setup and
-# teardown count).
+# as file:line, that the suite runs and that neither the suite without the batch
+# nor a --with suite does. A script outside the clone goes by the tracked file it
+# is a copy of (all of them, as a=b, if several are the same), else by
+# outside/<name>@<digest>. untraced are the tests of the batch that, run alone, run
+# no traced line (lines of setup and teardown count).
 #
-# faults applies each <patch-dir>/*.patch alone and runs both suites. It prints
+# faults applies each <patch-dir>/*.patch alone and runs the batch, then the --with
+# suites, then, only if none of those failed, the suite without the batch. It prints
 # {patches, lost, not_caught_before, not_caught_by_batch, unproven, incomplete,
-# caught_by}: not_caught_by_batch are the patches no test of the batch caught,
-# unproven the tests of the batch that caught no patch, and caught_by the kept
-# tests that failed for each patch without the batch.
+# caught_by}: lost are the patches only the batch caught, not_caught_before those
+# nothing caught, not_caught_by_batch those no test of the batch caught, unproven
+# the tests of the batch that caught no patch, and incomplete the patches that did
+# not apply or whose runs did not finish. caught_by are the kept tests seen to fail
+# for each patch. It can be partial: once a --with test has caught the patch, the
+# main suite is not run. One failure counts as a catch, so a kept test that fails
+# now and then can hide a loss.
+#
+# --jobs N judges up to N patches (1 to 4, default 1) at the same time. Use it only
+# with suites that share no fixed path or port, as a clash looks like a catch.
 #
 # Exit 0: nothing lost. Exit 1: the batch is refused. Exit 2: bad input, or a
 # run that could not finish. SHELL_PRUNE_TIMEOUT limits each suite run, in
@@ -56,7 +67,8 @@ drop() {
   rm -rf "$1"
 }
 
-cleanup() {
+# stop_run: end this process's own suite run, on the way out.
+stop_run() {
   trap '' INT TERM HUP
   set +e
   if [ -n "$runner" ]; then
@@ -65,6 +77,15 @@ cleanup() {
     wait "$runner" 2>/dev/null
   fi
   end_session
+}
+
+cleanup() {
+  local workers
+  stop_run
+  # The jobs of faults, each of which ends its own run.
+  mapfile -t workers < <(jobs -pr)
+  [ "${#workers[@]}" -eq 0 ] || kill -TERM "${workers[@]}" 2>/dev/null
+  wait 2>/dev/null
   # A failure to tidy up must not become the exit status.
   [ -z "$tmp" ] || drop "$tmp"
   exit "$verdict"
@@ -80,10 +101,25 @@ die() {
 # joined: stdin's lines as one, separated by commas.
 joined() { paste -sd, - | sed 's/,/, /g'; }
 
-usage='usage: shell-prune.sh check <suite.bats> <remove-file> | faults <suite.bats> <remove-file> <patch-dir>'
-mode=${1:-}
+usage='usage: shell-prune.sh check [--with <suite.bats>]... <suite.bats> <remove-file> | faults [--with <suite.bats>]... [--jobs N] <suite.bats> <remove-file> <patch-dir>'
+[ $# -gt 0 ] || die "$usage"
+mode=$1
+shift
+with=()
+max_jobs=1
+while [[ ${1:-} == --* ]]; do
+  case "$mode:$1:${2:+value}" in
+    check:--with:value | faults:--with:value) with+=("$2") ;;
+    faults:--jobs:value)
+      [[ $2 =~ ^[1-4]$ ]] || die "--jobs takes 1 to 4, not $2"
+      max_jobs=$2
+      ;;
+    *) die "$usage" ;;
+  esac
+  shift 2
+done
 case "$mode:$#" in
-  check:3 | faults:4) ;;
+  check:2 | faults:3) ;;
   *) die "$usage" ;;
 esac
 limit=${SHELL_PRUNE_TIMEOUT:-1200}
@@ -110,44 +146,57 @@ done
 
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] && [ -z "$(git rev-parse --show-prefix)" ] ||
   die "run this from the repository root"
-suite=$(git ls-files --full-name --error-unmatch -- "$2" 2>/dev/null) || suite=
-[[ $suite == *.bats && $suite != *$'\n'* && -f $2 ]] || die "$2 is not a tracked .bats file"
+# set_tracked <path>: set tracked_suite to the repository's name for this suite.
+set_tracked() {
+  tracked_suite=$(git ls-files --full-name --error-unmatch -- "$1" 2>/dev/null) || tracked_suite=
+  [[ $tracked_suite == *.bats && $tracked_suite != *$'\n'* && -f $1 ]] || die "$1 is not a tracked .bats file"
+}
+set_tracked "$1"
+suite=$tracked_suite
+declare -A given=(["$suite"]=1)
+for i in "${!with[@]}"; do
+  set_tracked "${with[$i]}"
+  [ -z "${given[$tracked_suite]:-}" ] || die "$tracked_suite is given twice"
+  given[$tracked_suite]=1
+  with[i]=$tracked_suite
+done
 changes=$(git --no-optional-locks status --porcelain --untracked-files=no) || die "git status failed"
 [ -z "$changes" ] || die "tracked files have uncommitted changes"
 
-[ -f "$3" ] && [ -r "$3" ] || die "cannot read $3"
+[ -f "$2" ] && [ -r "$2" ] || die "cannot read $2"
 batch=()
 declare -A in_batch=()
 while IFS= read -r title || [ -n "$title" ]; do
   [[ $title =~ ^[[:space:]]*$ ]] && continue
-  [ -z "${in_batch[$title]:-}" ] || die "listed twice in $3: $title"
+  [ -z "${in_batch[$title]:-}" ] || die "listed twice in $2: $title"
   in_batch[$title]=1
   batch+=("$title")
-done <"$3"
+done <"$2"
 
 patches=()
 if [ "$mode" = faults ]; then
-  [ "${#batch[@]}" -gt 0 ] || die "$3 is empty: there is no batch to judge"
+  [ "${#batch[@]}" -gt 0 ] || die "$2 is empty: there is no batch to judge"
   shopt -s nullglob dotglob
-  for patch in "$4"/*.patch; do
+  for patch in "$3"/*.patch; do
     [ -f "$patch" ] && [ -r "$patch" ] || die "${patch##*/} is not a readable file"
     patches+=("$(realpath "$patch")")
   done
   shopt -u nullglob dotglob
-  [ "${#patches[@]}" -gt 0 ] || die "no *.patch files in $4"
+  [ "${#patches[@]}" -gt 0 ] || die "no *.patch files in $3"
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shell-prune.XXXXXX")
 tmp=$(realpath "$tmp")
-clone=$tmp/run/clone
+work=$tmp/run # the files of the suite run; each job of faults has its own
+clone=$work/clone
 head=$(git rev-parse HEAD)
 repo=$PWD
 mkdir "$tmp/bin"
 
 # fresh_run: a new clone of HEAD, HOME, TMPDIR and trace directory, the old ones gone.
 fresh_run() {
-  drop "$tmp/run" || die "cannot delete the last run's files"
-  mkdir -p "$tmp/run/t" "$tmp/run/home" "$tmp/run/trace" || die "cannot make the run's directories"
+  drop "$work" || die "cannot delete the last run's files"
+  mkdir -p "$work/t" "$work/home" "$work/trace" || die "cannot make the run's directories"
   git clone -q --no-hardlinks --no-checkout "$repo" "$clone" 2>/dev/null || die "cannot clone the repository"
   git -C "$clone" checkout -q --detach "$head" 2>/dev/null || die "cannot check out HEAD in the clone"
   # A test that pushes must not reach the caller's repository.
@@ -170,24 +219,24 @@ bash=$(command -v bash)
 } >"$tmp/bin/sh"
 chmod +x "$tmp/bin/sh"
 
-# run_suite <traced|plain> <filter or ''> [patch]: one run in a fresh clone. Sets
-# run_status; the TAP is in $tmp/tap and a traced run's trace in $tmp/run/trace.
+# run_suite <suite> <traced|plain> <filter or ''> [patch]: one run in a fresh clone.
+# Sets run_status; the TAP is in $work/tap and a traced run's trace in $work/trace.
 # Fails, running nothing, if the patch does not apply or changes nothing.
 run_suite() {
   local path=$PATH args=(--tap --no-tempdir-cleanup)
   fresh_run
-  if [ -n "${3:-}" ]; then
-    git -C "$clone" apply "$3" 2>/dev/null || return 1
+  if [ -n "${4:-}" ]; then
+    git -C "$clone" apply "$4" 2>/dev/null || return 1
     [ -n "$(git -C "$clone" status --porcelain --ignored)" ] || return 1
   fi
-  [ "$1" != traced ] || path=$tmp/bin:$PATH
-  [ -z "$2" ] || args+=(--filter "$2")
+  [ "$2" != traced ] || path=$tmp/bin:$PATH
+  [ -z "$3" ] || args+=(--filter "$3")
   (
     cd "$clone" || exit 125
     # A background job ignores INT and QUIT; a suite may need them.
-    PATH=$path TMPDIR=$tmp/run/t HOME=$tmp/run/home exec setsid env --default-signal=INT,QUIT "${go_env[@]}" \
-      timeout -k 10 "$limit" bats "${args[@]}" "$suite"
-  ) </dev/null >"$tmp/tap" 2>"$tmp/bats.err" &
+    PATH=$path TMPDIR=$work/t HOME=$work/home exec setsid env --default-signal=INT,QUIT "${go_env[@]}" \
+      timeout -k 10 "$limit" bats "${args[@]}" "$1"
+  ) </dev/null >"$work/tap" 2>"$work/bats.err" &
   runner=$!
   session=$runner
   run_status=0
@@ -218,7 +267,7 @@ read_tap() {
       titles+=("$rest")
       states+=("$state")
     fi
-  done <"$tmp/tap"
+  done <"$work/tap"
   [ -n "$plan" ] && [ "$plan" -eq "${#titles[@]}" ] && [ "$run_status" -eq "$failed" ]
 }
 
@@ -236,7 +285,7 @@ failures() {
   done
 }
 
-# unpatched <what> <traced|plain> <filter or ''>: a run that must finish all green.
+# unpatched <what> <suite> <traced|plain> <filter or ''>: a run that must finish all green.
 unpatched() {
   local what=$1
   shift
@@ -244,7 +293,7 @@ unpatched() {
   case $run_status in
     124 | 137) die "$what ran past its time limit of ${limit}s" ;;
   esac
-  read_tap || die "$what did not finish: $(cat "$tmp/bats.err" "$tmp/tap" | grep -v '^BATS_RUN_TMPDIR: ' | grep -m1 . || true)"
+  read_tap || die "$what did not finish: $(cat "$work/bats.err" "$work/tap" | grep -v '^BATS_RUN_TMPDIR: ' | grep -m1 . || true)"
   [ "$run_status" -eq 0 ] || die "$what did not pass: $(failures | joined)"
 }
 
@@ -253,9 +302,9 @@ unpatched() {
 literal() { printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\[$\\]\|["`]/\\\\?&/g'; }
 
 # keep: check the batch against the last run's titles. Sets kept, the titles it
-# leaves, and kept_filter, which selects them.
+# leaves, and kept_filter and batch_filter, which select the two parts.
 keep() {
-  local i title filter=
+  local i title
   local -A seen=()
   for title in "${titles[@]}"; do
     seen[$title]=$((${seen[$title]:-0} + 1))
@@ -269,34 +318,67 @@ keep() {
   done
   [ "${#batch[@]}" -lt "${#titles[@]}" ] || die "the batch removes every test in $suite"
   kept=()
+  kept_filter=
+  batch_filter=
   for i in "${!titles[@]}"; do
     title=${titles[$i]}
     if [ -n "${in_batch[$title]:-}" ]; then
       [ "${states[$i]}" != skip ] || die "skipped, so the run says nothing about it: $title"
-      continue
+      batch_filter+=${batch_filter:+|}$(literal "$title")
+    else
+      kept+=("$title")
+      kept_filter+=${kept_filter:+|}$(literal "$title")
     fi
-    kept+=("$title")
-    filter+=${filter:+|}$(literal "$title")
   done
-  kept_filter="^($filter)\$"
+  kept_filter="^($kept_filter)\$"
+  batch_filter="^($batch_filter)\$"
 }
+
+sorted() { printf '%s\n' "$@" | LC_ALL=C sort; }
 
 # ran <title>...: whether the last run ran exactly these titles.
-ran() {
-  [ "$(printf '%s\n' "${titles[@]}" | LC_ALL=C sort)" = "$(printf '%s\n' "$@" | LC_ALL=C sort)" ]
-}
+ran() { [ "$(sorted "${titles[@]}")" = "$(sorted "$@")" ]; }
 
-# retraced <what> <filter or ''>: the run whose results are in $tmp/plain, once more
+# retraced <what> <suite> <filter or ''>: the run whose results are in $tmp/plain, once more
 # but traced. Every test must do what it did there.
 retraced() {
   local changed
-  run_suite traced "$2"
+  run_suite "$2" traced "$3"
   case $run_status in
     124 | 137) die "$1 ran past its time limit of ${limit}s" ;;
   esac
   read_tap || die "$1 did not finish"
   changed=$(results | LC_ALL=C comm -3 "$tmp/plain" - | sed 's/^\t//' | cut -f1 | LC_ALL=C sort -u | joined)
   [ -z "$changed" ] || die "tracing changed the result of: $changed"
+}
+
+declare -A titles_of=() # of each --with suite, one per line
+
+# unpatched_with [each]: every --with suite must pass, skip nothing and share no
+# title with another test. Called after keep, with the main suite's results last.
+# Runs the command each, with the suite, after each one's run.
+unpatched_with() {
+  local s i title
+  local -A used=()
+  for title in "${titles[@]}"; do
+    [ "${#with[@]}" -eq 0 ] || used_once "$title"
+  done
+  for s in "${with[@]}"; do
+    unpatched "$s" "$s" plain ''
+    [ "${#titles[@]}" -gt 0 ] || die "$s has no test"
+    for i in "${!titles[@]}"; do
+      used_once "${titles[$i]}"
+      [ "${states[$i]}" != skip ] || die "skipped, so the run says nothing about it: ${titles[$i]}"
+    done
+    titles_of[$s]=$(sorted "${titles[@]}")
+    [ -z "${1:-}" ] || "$1" "$s"
+  done
+}
+
+# used_once <title>: note it in the caller's used; it must be new there.
+used_once() {
+  [ -z "${used[_$1]:-}" ] || die "a title used by two tests: $1"
+  used[_$1]=1
 }
 
 # The tracked files by content. Those that are the same share one entry.
@@ -331,7 +413,7 @@ identities() {
 # A relative source is found from the directory it was sourced in ($0 from the
 # one its process started in). Anything that cannot be followed is exit 2.
 lines() {
-  local files=("$tmp"/run/trace/*) src
+  local files=("$work"/trace/*) src
   : >"$tmp/raw"
   : >"$tmp/bad"
   [ ! -e "${files[0]}" ] || awk -v token="$token" -v shell="$bash" -v bad="$tmp/bad" '
@@ -390,30 +472,40 @@ lines() {
 # array <item>...: a JSON array of the arguments.
 array() { jq -nc '$ARGS.positional' --args -- "$@"; }
 
+# lines_with <suite>: add the lines of a --with suite, whose plain run was the last.
+lines_with() {
+  results >"$tmp/plain"
+  retraced "$1, traced," "$1" ''
+  lines "$tmp/more"
+  cat "$tmp/more" >>"$tmp/elsewhere"
+}
+
 check() {
   local skipped title
   local untraced=()
-  unpatched "the suite before removal" plain ''
+  unpatched "the suite before removal" "$suite" plain ''
   keep
   results >"$tmp/plain"
   cp "$tmp/plain" "$tmp/whole"
-  retraced "the traced suite" ''
+  retraced "the traced suite" "$suite" ''
 
   : >"$tmp/lost"
   lines "$tmp/full"
+  : >"$tmp/elsewhere"
+  unpatched_with lines_with
   if [ "${#batch[@]}" -gt 0 ]; then
     [ -s "$tmp/full" ] || die "the traced suite ran no script line, so this cannot judge a removal"
-    unpatched "the suite without the batch" plain "$kept_filter"
+    unpatched "the suite without the batch" "$suite" plain "$kept_filter"
     ran "${kept[@]}" || die "the run without the batch did not run exactly the kept tests"
     results >"$tmp/plain"
     skipped=$(LC_ALL=C comm -13 "$tmp/whole" "$tmp/plain" | sed -n 's/\tskip$//p' | joined)
     [ -z "$skipped" ] || die "skipped only without the batch: $skipped"
-    retraced "the traced suite without the batch" "$kept_filter"
+    retraced "the traced suite without the batch" "$suite" "$kept_filter"
     lines "$tmp/reduced"
-    LC_ALL=C comm -23 "$tmp/full" "$tmp/reduced" >"$tmp/lost"
+    LC_ALL=C sort -u "$tmp/reduced" "$tmp/elsewhere" | LC_ALL=C comm -23 "$tmp/full" - >"$tmp/lost"
     # Lines cannot speak for a test that runs none of them.
     for title in "${batch[@]}"; do
-      unpatched "$title, run alone," traced "^($(literal "$title"))\$"
+      unpatched "$title, run alone," "$suite" traced "^($(literal "$title"))\$"
       ran "$title" && [ "${states[0]}" != skip ] || die "did not run when run alone: $title"
       lines "$tmp/alone"
       [ -s "$tmp/alone" ] || untraced+=("$title")
@@ -425,16 +517,55 @@ check() {
   if [ -s "$tmp/lost" ] || [ "${#untraced[@]}" -gt 0 ]; then verdict=1; else verdict=0; fi
 }
 
-# patched <patch> <filter or ''>: run the suite with one fault. Fails if the patch
-# does not apply or changes nothing, or the run does not finish.
+# patched <patch> <suite> <filter or ''> <title>...: run it with one fault. Fails if
+# the patch does not apply or changes nothing, the run does not finish, or it runs
+# other tests than these.
 patched() {
-  run_suite plain "$2" "$1" && read_tap
+  run_suite "$2" plain "$3" "$1" && read_tap && ran "${@:4}"
+}
+
+# failures_json: the titles the last run failed, as a JSON array.
+failures_json() { failures | jq -Rnc '[inputs]'; }
+
+# judge <patch>: print {patch, batch, kept}: the tests that failed with it in the
+# batch and among the kept tests, or null where a run says nothing.
+judge() {
+  local s of_with batch_failed=null kept_failed=null
+  if patched "$1" "$suite" "$batch_filter" "${batch[@]}"; then
+    batch_failed=$(failures_json)
+    kept_failed='[]'
+    for s in "${with[@]}"; do
+      mapfile -t of_with <<<"${titles_of[$s]}"
+      if ! patched "$1" "$s" '' "${of_with[@]}"; then
+        kept_failed=null
+        break
+      fi
+      kept_failed=$(jq -c --argjson more "$(failures_json)" '. + $more' <<<"$kept_failed")
+    done
+    if [ "$kept_failed" = '[]' ]; then
+      if patched "$1" "$suite" "$kept_filter" "${kept[@]}"; then
+        kept_failed=$(failures_json)
+      else
+        kept_failed=null
+      fi
+    fi
+  fi
+  jq -nc --arg patch "${1##*/}" --argjson batch "$batch_failed" --argjson kept "$kept_failed" \
+    '{patch: $patch, batch: $batch, kept: $kept}'
+}
+
+# job <n>: judge patch n in a directory of its own.
+job() {
+  trap stop_run EXIT
+  trap 'exit 2' INT TERM HUP
+  work=$tmp/job.$1
+  clone=$work/clone
+  judge "${patches[$1]}" >"$tmp/$1.json" 2>"$tmp/$1.err"
+  drop "$work"
 }
 
 faults() {
-  local patch name changed title by_batch full_failures now caught_by='{}'
-  local lost=() unseen=() elsewhere=() unproven=() incomplete=() names=()
-  local -A proven=()
+  local i patch changed report judged=()
   fresh_run
   for patch in "${patches[@]}"; do
     git -C "$clone" apply --cached "$patch" 2>/dev/null || continue
@@ -443,55 +574,41 @@ faults() {
     ! grep -qE '\.(bats|bash)"?$' <<<"$changed" || die "${patch##*/} changes a .bats or .bash file; a fault belongs in the code under test"
   done
 
-  unpatched "the suite before removal" plain ''
+  # The whole suite, once, for its titles: bats cannot list them or run all but some.
+  unpatched "the suite before removal" "$suite" plain ''
   keep
-  unpatched "the suite without the batch" plain "$kept_filter"
+  unpatched_with
+  unpatched "the batch alone" "$suite" plain "$batch_filter"
+  ran "${batch[@]}" || die "the run of the batch alone did not run exactly its tests"
+  unpatched "the suite without the batch" "$suite" plain "$kept_filter"
   ran "${kept[@]}" || die "the run without the batch did not run exactly the kept tests"
 
-  for patch in "${patches[@]}"; do
-    name=${patch##*/}
-    names+=("$name")
-    if ! patched "$patch" ''; then
-      incomplete+=("$name")
-    elif [ "$run_status" -eq 0 ]; then
-      unseen+=("$name")
-      elsewhere+=("$name")
-    else
-      full_failures=$(failures)
-      by_batch=
-      while IFS= read -r title; do
-        [ -n "${in_batch[$title]:-}" ] || continue
-        proven[$title]=1
-        by_batch=1
-      done <<<"$full_failures"
-      [ -n "$by_batch" ] || elsewhere+=("$name")
-      if ! patched "$patch" "$kept_filter"; then
-        incomplete+=("$name")
-        continue
-      fi
-      ran "${kept[@]}" || die "with $name, the run without the batch did not run exactly the kept tests"
-      now=$(failures)
-      caught_by=$(jq -Rnc --argjson all "$caught_by" --arg name "$name" \
-        '$all + {($name): [inputs | select(. != "")]}' <<<"$now")
-      if [ "$run_status" -eq 0 ]; then
-        lost+=("$name")
-      # A catch the whole suite did not see is flakiness or test order.
-      elif ! grep -qxF -f <(printf '%s\n' "$full_failures") <<<"$now"; then
-        incomplete+=("$name")
-      fi
-    fi
+  # A job that dies leaves no verdict, which is what tells; the shell's note of its
+  # death is dropped.
+  {
+    for i in "${!patches[@]}"; do
+      while [ "$(jobs -pr | wc -l)" -ge "$max_jobs" ]; do wait -n || true; done
+      job "$i" &
+    done
+    wait
+  } 2>/dev/null
+  for i in "${!patches[@]}"; do
+    [ -s "$tmp/$i.json" ] || die "no verdict on ${patches[$i]##*/}: $(cat "$tmp/$i.err")"
+    judged+=("$tmp/$i.json")
   done
-  for title in "${batch[@]}"; do
-    [ -n "${proven[$title]:-}" ] || unproven+=("$title")
-  done
-  jq -nc --argjson patches "$(array "${names[@]}")" --argjson lost "$(array "${lost[@]}")" \
-    --argjson unseen "$(array "${unseen[@]}")" --argjson elsewhere "$(array "${elsewhere[@]}")" \
-    --argjson unproven "$(array "${unproven[@]}")" --argjson incomplete "$(array "${incomplete[@]}")" \
-    --argjson caught_by "$caught_by" \
-    '{patches: $patches, lost: $lost, not_caught_before: $unseen, not_caught_by_batch: $elsewhere,
-      unproven: $unproven, incomplete: $incomplete, caught_by: $caught_by}'
-  # elsewhere holds all of unseen.
-  if [ $((${#lost[@]} + ${#elsewhere[@]} + ${#unproven[@]} + ${#incomplete[@]})) -gt 0 ]; then verdict=1; else verdict=0; fi
+
+  report=$(jq -sc --argjson titles "$(array "${batch[@]}")" '
+    def patches(which): map(select(which) | .patch);
+    {patches: patches(true),
+      lost: patches(.batch != null and .batch != [] and .kept == []),
+      not_caught_before: patches(.batch == [] and .kept == []),
+      not_caught_by_batch: patches(.batch == []),
+      unproven: ($titles - (map(.batch // []) | add)),
+      incomplete: patches(.batch == null or .kept == null),
+      caught_by: (map(select(.kept != null and .batch + .kept != []) | {(.patch): .kept}) | add // {})}' "${judged[@]}")
+  printf '%s\n' "$report"
+  # not_caught_by_batch holds all of not_caught_before.
+  if jq -e '.lost + .not_caught_by_batch + .unproven + .incomplete == []' <<<"$report" >/dev/null; then verdict=0; else verdict=1; fi
 }
 
 "$mode"

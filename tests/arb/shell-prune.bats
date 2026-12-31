@@ -90,13 +90,15 @@ prune() {
   [ -z "$(ls -A "$TMPDIR")" ]
 }
 
-# beside <name> <seconds> <mode> [patch-dir]: start the tool on s.bats and the
-# current batch, in a copy of the repository and with this time limit, and go on.
+# beside <name> <seconds> <mode and options> [patch-dir]: start the tool on s.bats and
+# the current batch, in a copy of the repository and with this time limit, and go on.
 beside() {
+  local words
+  read -ra words <<<"$3"
   git clone -q "$R" "$T/$1"
   mkdir "$T/$1.tmp"
   cp "$T/remove" "$T/$1.remove"
-  (cd "$T/$1" && TMPDIR="$T/$1.tmp" SHELL_PRUNE_TIMEOUT="$2" exec bash "$PRUNE" "$3" tests/s.bats "$T/$1.remove" "${@:4}") \
+  (cd "$T/$1" && TMPDIR="$T/$1.tmp" SHELL_PRUNE_TIMEOUT="$2" exec bash "$PRUNE" "${words[@]}" tests/s.bats "$T/$1.remove" "${@:4}") \
     > "$T/$1.out" 2> "$T/$1.err" 3>&- &
   others[$1]=$!
 }
@@ -138,6 +140,7 @@ refused() {
   : > "$T/empty"
   mkdir "$T/nopatches"
   printf 'x\n' > "$T/untracked.bats"
+  commit_file "$R" tests/w.bats ''
   cp "$T/untracked.bats" tests/untracked.bats
   # The arguments, then the message. None of these needs a suite run.
   while IFS='|' read -r args text; do
@@ -153,6 +156,13 @@ check scripts/pick.sh $T/empty|not a tracked .bats file
 check tests $T/empty|not a tracked .bats file
 check tests/s.bats $T/missing|cannot read
 faults tests/s.bats $T/empty $T/nopatches|empty
+check --with|usage
+check --with tests/missing.bats tests/s.bats $T/empty|tests/missing.bats is not a tracked .bats file
+check --with ./tests/s.bats tests/s.bats $T/empty|tests/s.bats is given twice
+check --with tests/w.bats --with ./tests/w.bats tests/s.bats $T/empty|tests/w.bats is given twice
+check --jobs 2 tests/s.bats $T/empty|usage
+faults --jobs 0 tests/s.bats $T/empty $T/nopatches|--jobs takes 1 to 4
+faults --jobs 5 tests/s.bats $T/empty $T/nopatches|--jobs takes 1 to 4
 CASES
   rm tests/untracked.bats
 
@@ -176,7 +186,7 @@ CASES
 }
 
 @test "a batch the suite cannot answer for is refused" {
-  local titles text
+  local titles text body i texts=()
   suite '
 T "one" { true; }
 T "two" { true; }
@@ -194,6 +204,25 @@ later|skipped
 one+two+later|every test
 one|no script line
 CASES
+
+  # The body of a --with suite, then the message.
+  batch one
+  while IFS='~' read -r body text; do
+    commit_file "$R" tests/w.bats "${body/#T /@test }"
+    beside "w${#texts[@]}" 1200 "check --with tests/w.bats"
+    texts+=("$text")
+  done <<'CASES'
+# none~tests/w.bats has no test
+T "two" { true; }~used by two tests: two
+T "w" { false; }~tests/w.bats did not pass: w
+T "w" { skip; }~skipped, so the run says nothing about it: w
+T "w" { [ -z "$(sh -c 'echo $BASH_VERSION')" ]; }~tracing changed the result of: w
+CASES
+  for i in "${!texts[@]}"; do
+    echo "case: ${texts[$i]}"
+    landed "w$i"
+    refused "${texts[$i]}"
+  done
 
   # bats rejects a repeated title itself; titles that differ only in what bats
   # expands away reach the tool as two tests of one name.
@@ -272,9 +301,44 @@ T "kept" {
   refused "tracing changed the result of: kept"
 }
 
+@test "a test may go when a --with suite covers what it did" {
+  local with="--with tests/other.bats --with tests/w.bats"
+  # Only w, in a suite of its own, covers berry once b is gone; order.sh stays
+  # covered in the main suite. The other --with suite runs no script at all.
+  commit_file "$R" scripts/order.sh 'echo ok'
+  commit_file "$R" tests/other.bats '@test "o" { true; }'
+  commit_file "$R" tests/w.bats '@test "w" { [ "$(sh "$BATS_TEST_DIRNAME/../scripts/pick.sh" z)" = berry ]; }'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "b" { [ "$(sh scripts/pick.sh z; sh scripts/order.sh)" = "$(printf "berry\nok")" ]; }
+T "c" { [ "$(sh scripts/order.sh)" = ok ]; }'
+  mkdir "$T/p"
+  patch berry scripts/pick.sh 's/berry/plum/'
+  patch order scripts/order.sh 's/ok/bad/'
+  batch b
+  beside check-alone 1200 check
+  beside check-with 1200 "check $with"
+  beside faults-alone 1200 faults "$T/p"
+  beside faults-with 1200 "faults $with" "$T/p"
+
+  landed check-alone
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/pick.sh:2 scripts/pick.sh:5" ]
+  landed check-with
+  [ "$status" -eq 0 ]
+  [ "$(j '. | tojson')" = '{"removed":["b"],"lost_lines":[],"untraced":[]}' ]
+  landed faults-alone
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost | tojson')" = '["berry.patch"]' ]
+  landed faults-with
+  [ "$status" -eq 0 ]
+  [ "$(j '. | tojson')" = '{"patches":["berry.patch","order.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":[],"caught_by":{"berry.patch":["w"],"order.patch":["c"]}}' ]
+}
+
 @test "faults sorts each patch and refuses the batch for any it cannot clear" {
+  local one_job
   # order.sh is read by a2 (in the batch) and by c, which only checks it when
-  # a2 has not run first: c can fail in the reduced suite alone. Only a1, which
+  # a2 has not run first: c catches it in the suite as it will be. Only a1, which
   # stays, checks that a gives apple. Only a2 checks sole.sh, unless a file from
   # an earlier run is still in TMPDIR. The ci fault commits a file in its clone,
   # which d rejects.
@@ -298,7 +362,10 @@ T "d" {
   [ ! -e stray ]
 }
 T "idle" { sh scripts/pick.sh a; }'
-  mkdir "$T/p" "$T/p-slow" "$T/p-elsewhere" "$T/p-kept"
+  # With the stuck fault, w1 fails and w2 then outlasts the limit.
+  commit_file "$R" tests/w.bats '@test "w1" { [ "$(sh "$BATS_TEST_DIRNAME/../scripts/twin1.sh")" = twin ]; }
+@test "w2" { sh "$BATS_TEST_DIRNAME/../scripts/twin1.sh" slowly; }'
+  mkdir "$T/p" "$T/p-slow" "$T/p-stuck" "$T/p-crash" "$T/p-elsewhere" "$T/p-kept"
   patch ci scripts/limit.sh 's/echo ok/touch stray; git add stray; git commit -qm x; echo ok/'
   patch elsewhere scripts/pick.sh 's/apple/pear/'
   patch kept scripts/pick.sh 's/berry/plum/'
@@ -306,28 +373,36 @@ T "idle" { sh scripts/pick.sh a; }'
   patch sole scripts/sole.sh 's/ok/bad/'
   patch unseen scripts/pick.sh 's/^if/# note\nif/'
   patch slow scripts/limit.sh 's/echo ok/sleep 60/'
+  # Kills the job that judges this patch, the parent of the run's session.
+  patch crash scripts/limit.sh 's/echo ok/kill -KILL $(ps -o ppid= -p $(ps -o sid= -p $$)); pkill -KILL -s 0/'
+  patch stuck scripts/twin1.sh 's/echo twin/[ -z "$1" ] || sleep 60; echo bad/'
   printf 'not a patch\n' > "$T/p/broken.patch"
   printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
     > "$T/p/noop.patch"
 
+  mv "$T/p/crash.patch" "$T/p-crash"
+  mv "$T/p/stuck.patch" "$T/p-stuck"
   mv "$T/p/slow.patch" "$T/p-slow"
+  cp "$T/p/sole.patch" "$T/p-slow"
   cp "$T/p/kept.patch" "$T/p-kept"
   cp "$T"/p/{kept,elsewhere}.patch "$T/p-elsewhere"
   batch a2
   beside slow 12 faults "$T/p-slow"
+  beside slow2 12 "faults --jobs 2" "$T/p-slow"
+  beside stuck 12 "faults --with tests/w.bats" "$T/p-stuck"
+  beside crash 1200 faults "$T/p-crash"
   beside elsewhere 1200 faults "$T/p-elsewhere"
   batch a2 idle
   beside idle 1200 faults "$T/p-kept"
 
-  prune faults tests/s.bats "$T/remove" "$T/p"
+  prune faults --jobs 3 tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
   [ "$(j '.patches | join(" ")')" = 'broken.patch ci.patch elsewhere.patch kept.patch noop.patch only-a2.patch sole.patch unseen.patch' ]
   [ "$(j '.lost | tojson')" = '["sole.patch"]' ]
   [ "$(j '.not_caught_before | tojson')" = '["unseen.patch"]' ]
   [ "$(j '.not_caught_by_batch | tojson')" = '["ci.patch","elsewhere.patch","unseen.patch"]' ]
   [ "$(j '.unproven | tojson')" = '["idle"]' ]
-  # only-a2 is "caught" without a2 only by a test the full suite never failed.
-  [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch","only-a2.patch"]' ]
+  [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch"]' ]
   [ "$(j '.caught_by | tojson')" = '{"ci.patch":["d"],"elsewhere.patch":["a1"],"kept.patch":["b"],"only-a2.patch":["c"],"sole.patch":[]}' ]
 
   batch a2
@@ -344,7 +419,16 @@ T "idle" { sh scripts/pick.sh a; }'
   [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["idle"]' ]
   landed slow
   [ "$status" -eq 1 ]
-  [ "$(j '.incomplete | tojson')" = '["slow.patch"]' ]
+  [ "$(j '. | tojson')" = '{"patches":["slow.patch","sole.patch"],"lost":["sole.patch"],"not_caught_before":[],"not_caught_by_batch":["slow.patch"],"unproven":[],"incomplete":["slow.patch"],"caught_by":{"sole.patch":[]}}' ]
+  one_job="$output"
+  landed slow2
+  [ "$status" -eq 1 ]
+  [ "$output" = "$one_job" ]
+  landed stuck
+  [ "$status" -eq 1 ]
+  [ "$(j '[.incomplete, .caught_by] | tojson')" = '[["stuck.patch"],{}]' ]
+  landed crash
+  refused "no verdict on crash.patch"
 
   # A fault belongs in the code under test.
   patch cheat tests/s.bats 's/berry/plum/'
@@ -411,7 +495,7 @@ gone() {
 }
 
 @test "no run leaves a process behind, and no other process is touched" {
-  local sig pid i leave
+  local sig pid i leave args runs
   : > "$T/empty"
   sleep 120 3>&- &
   others[bystander]=$!
@@ -429,19 +513,38 @@ gone() {
   refused "ran past its time limit"
   gone
 
-  suite "T \"slow\" { $leave; touch '$T/started'; sleep 60; }"
+  # INT stops the one run of a check, TERM the two that faults has going.
+  commit_file "$R" scripts/hang.sh 'echo ok'
+  mkdir "$T/p"
+  patch one scripts/hang.sh "s#^#(trap '' TERM; sh -c 'echo \$PPID' >> $T/pids; sleep 60); #"
+  cp "$T/p/one.patch" "$T/p/two.patch"
   for sig in INT TERM; do
-    rm -f "$T/started"
-    env --default-signal=INT bash "$PRUNE" check tests/s.bats "$T/empty" > "$T/out" 2> "$T/err" 3>&- &
+    if [ "$sig" = INT ]; then
+      suite "T \"slow\" { $leave; sleep 60; }"
+      batch
+      args=(check tests/s.bats "$T/remove")
+      runs=1
+    else
+      suite 'T "goes" { sh "$BATS_TEST_DIRNAME/../scripts/hang.sh"; }
+T "stays" { true; }'
+      batch goes
+      args=(faults --jobs 2 tests/s.bats "$T/remove" "$T/p")
+      runs=2
+    fi
+    env --default-signal=INT bash "$PRUNE" "${args[@]}" > "$T/out" 2> "$T/err" 3>&- &
     pid=$!
+    others[tool]=$pid
     for ((i = 0; i < 300; i++)); do
-      [ -e "$T/started" ] && break
+      [ "$(cat "$T/pids" 2>/dev/null | wc -l)" -lt "$runs" ] || break
       sleep 0.1
     done
-    [ -e "$T/started" ]
+    [ "$(wc -l < "$T/pids")" -eq "$runs" ]
     kill -s "$sig" "$pid"
     status=0
+    SECONDS=0
     wait "$pid" || status=$?
+    # Stopped, not waited for until its sleep of 60 s ended.
+    [ "$SECONDS" -lt 40 ]
     [ "$status" -eq 2 ]
     [ ! -s "$T/out" ]
     [ -z "$(ls -A "$TMPDIR")" ]
