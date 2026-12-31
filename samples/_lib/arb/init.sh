@@ -279,6 +279,8 @@ inspect_submodule() {
     "$_pcd/refs" "$_pcd/packed-refs"; do
     [ ! -L "$_p" ] || fail "cannot safely inspect submodule $_rel: '$_p' is a symbolic link"
   done
+  [ ! -e "$_pgd/MERGE_HEAD" ] && [ ! -L "$_pgd/MERGE_HEAD" ] ||
+    fail "a merge is already in progress in submodule $_rel of $_root"
   _shead="$(ng GIT_DIR="$_pgd" GIT_COMMON_DIR="$_pcd" GIT_OPTIONAL_LOCKS=0 \
     rev-parse --verify -q 'HEAD^{commit}')" ||
     fail "cannot inspect the work tree at $_root: submodule $_rel"
@@ -313,7 +315,7 @@ check_submodules() {
 
 # check_clean: the work tree at its HEAD has no change of any kind.
 check_clean() {
-  _head="$(gx -C "$WORK" rev-parse --verify -q 'HEAD^{commit}')" || fail "cannot read HEAD in $WORK"
+  _head="$(ng -C "$WORK" rev-parse --verify -q 'HEAD^{commit}')" || fail "cannot read HEAD in $WORK"
   [ ! -e "$GD/MERGE_HEAD" ] && [ ! -L "$GD/MERGE_HEAD" ] ||
     fail "a merge is already in progress in $WORK"
   seen_at "$_head"
@@ -391,11 +393,11 @@ else
     gx -C "$SRC" worktree add --quiet --no-track -b "$BRANCH" "$WORK" "refs/remotes/origin/$TARGET" 1>&2
   fi
   # A fresh clone: nothing in it has been in a doer's hands yet.
-  TARGET_SHA="$(gx -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$TARGET^{commit}")" ||
+  TARGET_SHA="$(ng -C "$SRC" rev-parse --verify -q "refs/remotes/origin/$TARGET^{commit}")" ||
     fail "target '$TARGET' is not a commit"
-  BASE_SHA="$(gx -C "$WORK" merge-base HEAD "$TARGET_SHA")" ||
+  BASE_SHA="$(ng -C "$WORK" merge-base HEAD "$TARGET_SHA")" ||
     fail "no merge-base between $BRANCH and origin/$TARGET"
-  HEAD_SHA="$(gx -C "$WORK" rev-parse HEAD)"
+  HEAD_SHA="$(ng -C "$WORK" rev-parse --verify 'HEAD^{commit}')"
 fi
 
 # set_identity: the clone-local commit identity from the trusted root (decision

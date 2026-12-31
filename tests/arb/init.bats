@@ -1748,6 +1748,30 @@ other_identity() {
   [ ! -e "$WS/work/a.txt" ]
 }
 
+@test "a missing HEAD object is inspected without lazy fetch or transport" {
+  local missing marker
+  missing=1111111111111111111111111111111111111111
+  WS="$T/missing-head"; mkdir -p "$WS/work"
+  git -C "$WS/work" init -q -b arb/feat-x
+  git -C "$WS/work" config remote.origin.url "$URL"
+  mkdir -p "$WS/work/.git/refs/heads/arb"
+  printf '%s\n' "$missing" > "$WS/work/.git/refs/heads/arb/feat-x"
+  marker="$T/ssh-marker.sh"
+  printf '#!/bin/sh\ntouch "%s/RAN_ssh"\nexit 1\n' "$T" > "$marker"
+  chmod +x "$marker"
+  git -C "$WS/work" config core.repositoryformatversion 1
+  git -C "$WS/work" config extensions.partialClone evil
+  git -C "$WS/work" config remote.evil.url ssh://example.com/repo
+  git -C "$WS/work" config remote.evil.promisor true
+  git -C "$WS/work" config remote.evil.fetch '+refs/heads/*:refs/remotes/evil/*'
+  git -C "$WS/work" config core.sshCommand "$marker"
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot read HEAD"* ]]
+  [ ! -e "$T/RAN_ssh" ]
+}
+
 @test "dirty submodules halt init without changes" {
   local before
   mkrepo "$T/subrepo"
@@ -1820,6 +1844,56 @@ other_identity() {
   [ -n "$stderr" ]
   [ "$(snapshot)" = "$before" ]
   mv "$WS/work/sm/.git.bak" "$WS/work/sm/.git"
+}
+
+# pending_submodule_merge: a reused workspace whose initialized submodule has
+# a real merge in progress with an index and files that still match its HEAD.
+pending_submodule_merge() {
+  mkrepo "$T/subrepo"
+  git -C "$T/subrepo" config user.name seed
+  git -C "$T/subrepo" config user.email seed@example.com
+  commit_file "$T/subrepo" sub.txt base
+  git -C "$T/seed" config user.name seed
+  git -C "$T/seed" config user.email seed@example.com
+  git -C "$T/seed" -c protocol.file.allow=always submodule add -q "$T/subrepo" sm
+  git -C "$T/seed" commit -q -m add-submodule
+  push_from_seed main
+  init_lib
+  [ "$status" -eq 0 ]
+  git -C "$WS/work" -c protocol.file.allow=always submodule update -q --init
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  git -C "$WS/work/sm" checkout -q -b side
+  git -C "$WS/work/sm" commit --allow-empty -q -m side
+  git -C "$WS/work/sm" checkout -q -
+  git -C "$WS/work/sm" merge --no-commit --no-ff side
+  [ -n "$(git -C "$WS/work/sm" rev-parse -q --verify MERGE_HEAD)" ]
+  [ -z "$(git -C "$WS/work/sm" status --porcelain)" ]
+}
+
+@test "an unfinished submodule merge halts reuse" {
+  local before
+  WS="$T/submerge-reuse"; mkdir -p "$WS"
+  pending_submodule_merge
+  before="$(snapshot)"
+  init_lib
+  refused 'already in progress'
+  [ "$(snapshot)" = "$before" ]
+  [ -n "$(git -C "$WS/work/sm" rev-parse -q --verify MERGE_HEAD)" ]
+  [ "$(cat "$WS/work/sm/sub.txt")" = base ]
+}
+
+@test "an unfinished submodule merge halts replacement" {
+  local before
+  WS="$T/submerge-replace"; mkdir -p "$WS"
+  pending_submodule_merge
+  git -C "$WS/work" checkout -q -b elsewhere
+  before="$(snapshot)"
+  init_lib
+  refused 'already in progress'
+  [ "$(snapshot)" = "$before" ]
+  [ "$(git -C "$WS/work" symbolic-ref --short HEAD)" = elsewhere ]
+  [ -n "$(git -C "$WS/work/sm" rev-parse -q --verify MERGE_HEAD)" ]
+  [ "$(cat "$WS/work/sm/sub.txt")" = base ]
 }
 
 @test "an existing merge is refused on a no-op resume and before replacement" {
