@@ -64,6 +64,7 @@ fenced_commands() {
     line="${line//<local-file>/$BATS_TEST_TMPDIR/local-file}"
     line="${line//<provider>/openrouter}"
     line="${line//<url>/https://example.com/v1}"
+    line="${line//<manifest-file>/samples/ARB-fix/workflow.json}"
     read -r -a words <<< "$line"
     run "$arb" "${words[@]:1}" <<< "placeholder"
     if [ "$status" -eq 2 ]; then
@@ -122,4 +123,50 @@ adopted_project() {
   echo "$output"
   [ "$status" -ne 0 ]
   [[ "$output" != *"redaction-check: clean"* ]]
+}
+
+@test "the adopt ledger folders survive a fresh checkout" {
+  # The first shell block of the Ledger section, run as written.
+  setup_ledger="$(awk '/^## / { s = ($0 == "## Ledger") } s && /^```/ { if (in_sh) exit; in_sh = ($0 == "```sh"); next } in_sh' \
+    plugin/skills/adopt/SKILL.md)"
+  [ -n "$setup_ledger" ]
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  project="$BATS_TEST_TMPDIR/project"
+  git init -q "$project"
+  cd "$project"
+  mkdir -p docs/decisions
+  echo "kept" > docs/decisions/README.md
+  bash -euc "$setup_ledger"
+  [ "$(cat docs/decisions/README.md)" = "kept" ]
+  git add -A
+  git -c user.name=t -c user.email=t@example.com commit -qm ledger
+  git clone -q "$project" "$BATS_TEST_TMPDIR/fresh"
+  for d in docs/state/orchestrator/journal docs/state/orchestrator/arbitron-export \
+    docs/decision-requests docs/decisions; do
+    [ -d "$BATS_TEST_TMPDIR/fresh/$d" ]
+  done
+}
+
+@test "the adopt redaction scans fail when there is no denylist" {
+  diff_scan="$(grep -E '^scripts/ops/redaction-check.sh .*--diff ' plugin/skills/adopt/SKILL.md)"
+  [ -n "$diff_scan" ]
+  adopted_project
+  git init -q
+  echo "ordinary prose" > docs/decisions/0001.md
+  git add -A
+  git -c user.name=t -c user.email=t@example.com commit -qm base
+  diff_scan="${diff_scan//<base>/HEAD}"
+  diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
+
+  # No denylist anywhere, including the machine-wide one.
+  sed -i "s|/etc/arbitron/redaction-denylist|$BATS_TEST_TMPDIR/none|" scripts/ops/redaction-check.sh
+  unset ARB_REDACT_DENYLIST
+  export HOME="$BATS_TEST_TMPDIR/home"
+  for command in "$scan" "$diff_scan"; do
+    run bash -c "$command"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no denylist found (required)"* ]]
+    [[ "$output" != *"redaction-check: clean"* ]]
+  done
 }

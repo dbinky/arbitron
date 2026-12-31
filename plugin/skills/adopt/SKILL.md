@@ -52,15 +52,21 @@ unsettled as an open question.
 
 Create the folders that
 [ledger.md](https://github.com/dbinky/arbitron/blob/main/docs/method/ledger.md)
-names, unless the project already has them:
+names, each with a short starting file, because Git does not track an empty
+folder. Existing files are left as they are:
 
 ```sh
 mkdir -p docs/state/orchestrator/journal docs/state/orchestrator/arbitron-export
 mkdir -p docs/decision-requests docs/decisions
+for f in docs/state/orchestrator/STATUS.md docs/state/orchestrator/inflight.md \
+  docs/state/orchestrator/journal/README.md \
+  docs/state/orchestrator/arbitron-export/README.md \
+  docs/state/epics.md docs/decision-requests/README.md docs/decisions/README.md; do
+  [ -e "$f" ] || printf '# %s\n' "$(basename "$f" .md)" > "$f"
+done
 ```
 
-Add the status page, the in-flight list, the epics record and the decision
-requests page as short starting files, so that the folders are committed.
+Then give each new file a sentence saying what it holds, and commit them.
 
 ## Project lib
 
@@ -76,19 +82,44 @@ arb workflow files write @lib <path> --file <local-file>
 
 ## Starter workflows
 
-Ask which ARB workflows the project will run. Copy only those from the Arbitron
-repository's `samples/` directory, with the files each one uses, and adapt them
-to the project's gate and paths. The ARB workflows also use the library that
-the Arbitron repository's `scripts/arb/install-lib.sh` installs; preview it with
-`--dry-run` first. For each workflow:
+Ask which ARB workflows the project will run. Each project copy gets its own
+name, such as `<project>-ARB-fix`, because workflow names are unique across the
+server and Arbitron may already have seeded the bundled ones. See what exists:
 
 ```sh
-arb workflow create --file samples/<name>/workflow.json
-arb workflow files write <name> <path> --file <local-file>
 arb workflow list
 ```
 
-The final list confirms that each chosen workflow is there.
+For a workflow the server already shares, copy it, with its files, under the
+new name:
+
+```sh
+arb workflow copy <name> --new-name <new-name>
+```
+
+For one the server does not have, copy its manifest from the Arbitron
+repository's `samples/<name>/workflow.json`, set its `name` to the new name,
+and create it:
+
+```sh
+arb workflow create --file <manifest-file>
+```
+
+Go on only when the copy or create succeeded. If it failed, stop and report the
+error, and upload nothing: writing to a name that is already taken could
+overwrite another workflow's files.
+
+Then adapt the new workflow to the project's gate and paths, including any
+reference to another workflow that you renamed. Upload its supporting files,
+under the new name, and confirm that it is listed:
+
+```sh
+arb workflow files write <new-name> <path> --file <local-file>
+arb workflow list
+```
+
+The ARB workflows also use the library that the Arbitron repository's
+`scripts/arb/install-lib.sh` installs; preview it with `--dry-run` first.
 
 ## Connections and profiles
 
@@ -119,19 +150,29 @@ profiles need to span at least two families.
 ## Redaction check
 
 Copy [redaction-check.sh](redaction-check.sh), which ships beside this file, to
-`scripts/ops/redaction-check.sh` in the project and keep it executable. Keep the
-denylist of private names outside the repository, as the script's header says.
-Run it once over the ledger:
+`scripts/ops/redaction-check.sh` in the project and keep it executable.
+
+The check needs a denylist of private names, kept outside the repository. Create
+`~/.arbitron/redaction-denylist` if it does not exist, never overwriting one,
+and have the owner put the names in it, one per line:
+
+```sh
+mkdir -p ~/.arbitron && touch ~/.arbitron/redaction-denylist
+```
+
+Every scan passes `--require-denylist`, so it fails when no denylist is found.
+Adoption is not complete until the scan passes with it. Run it once over the
+ledger:
 
 ```sh
 git ls-files -z --cached --others --exclude-standard -- docs/state docs/decision-requests docs/decisions |
-  xargs -0 scripts/ops/redaction-check.sh --files
+  xargs -0 scripts/ops/redaction-check.sh --require-denylist --files
 ```
 
 Later checks of a change pass the project's own ledger paths after `--`:
 
 ```sh
-scripts/ops/redaction-check.sh --diff <base> -- <ledger-path>...
+scripts/ops/redaction-check.sh --require-denylist --diff <base> -- <ledger-path>...
 ```
 
 Report the findings, and fix them before anything is published.
