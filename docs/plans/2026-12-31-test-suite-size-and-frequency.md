@@ -441,7 +441,8 @@ Use Task 9's procedure, one suite per slice, in order of minutes in the last CI 
 - [ ] **Blocks every Go batch.** Make `testprune check` measure coverage across the
   module (`-coverpkg`), and run gremlins so that each mutant meets the tests of the
   packages that depend on it. Today both see one package, so a test that is the
-  only check of another package's code looks safe to remove.
+  only check of another package's code looks safe to remove. Also refuse a kept test
+  that skips only once the batch is gone, as `shell-prune.sh check` does.
 - [ ] Run `testprune overlap -pkg ./cmd/arbitron`, with a browser, when the host is
   quiet. Split it across several sessions if needed.
 - [ ] For each of the 40 slowest tests, find the lower-level tests of the same
