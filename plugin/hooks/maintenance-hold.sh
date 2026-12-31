@@ -18,12 +18,16 @@ classify='
     then $flags[0].hold else null end;
   def is_hold_key($k): hold_key != null and $k == hold_key;
 
+  # A tool_input that is not an object has no fields: it must not yield an empty
+  # stream, which would read as "allow".
+  def field($name): .tool_input | if type == "object" then .[$name] else null end;
+
   if length != 1 or (.[0] | type) != "object" or (.[0].tool_name | type) != "string"
   then "this call"
   else .[0]
   | if .tool_name == "Bash" then
-      if (.tool_input.command? | type) != "string" then "this call"
-      else .tool_input.command
+      if (field("command") | type) != "string" then "this call"
+      else field("command")
       | [scan("[A-Za-z0-9_-]+")] as $words
       | [$words[] | select(IN("trigger", "retry", "rerun", "resume", "cancel", "run-now"))] as $actions
       | if ($words | index("arb")) == null or ($actions | length) == 0 then empty
@@ -38,14 +42,15 @@ classify='
       (.tool_name
        | [capture("\\Amcp__(arbitron|plugin_arbitron_arbitron)__(?<tool>instance_(trigger|retry|rerun|resume|cancel)|schedule_run_now)\\z")]) as $run
       | if ($run | length) == 0 then empty
-        elif $run[0].tool == "instance_resume" and is_hold_key(.tool_input.hold?) then empty
+        elif $run[0].tool == "instance_resume" and is_hold_key(field("hold")) then empty
         else $run[0].tool end
     end
   end
 '
 
-# An unreadable or non-JSON flag yields no hold key.
-flags="$(jq -cs . "$flag" 2>/dev/null)" || flags='[]'
+# An unreadable or non-JSON flag yields no hold key. Only "hold" is kept: a whole
+# large flag would not fit in one jq argument.
+flags="$(jq -cs 'map(if type == "object" then {hold} else null end)' "$flag" 2>/dev/null)" || flags='[]'
 
 if action="$(printf '%s' "$input" | jq -rs --argjson flags "$flags" "$classify" 2>/dev/null)"; then
   [ -n "$action" ] || exit 0

@@ -270,3 +270,84 @@ expect_no_keyed_resume() {
         and ("mcp__plugin_arbitron_arbitron__instance_resume" | test($m))))'
   [ -x plugin/hooks/maintenance-hold.sh ]
 }
+
+@test "the maintenance hold hook blocks a run action whose tool input is not an object" {
+  local input tool
+  write_flag "$FLAG_K1"
+  for tool in Bash mcp__arbitron__instance_resume mcp__plugin_arbitron_arbitron__instance_resume \
+    mcp__arbitron__instance_trigger; do
+    for input in '"arb instance trigger demo"' '["k1"]' '1' 'true' 'null'; do
+      hold_call plugin/hooks/maintenance-hold.sh "$tool" "$input"
+      expect_blocked_k1 "$tool $input"
+    done
+  done
+}
+
+@test "the maintenance hold hook blocks a resume or command of the wrong type" {
+  local input
+  write_flag '{"hold": "1"}'
+  for input in '{"id": "x", "hold": 1}' '{"id": "x", "hold": ["1"]}' '{"id": "x", "hold": null}' \
+    '{"id": "x", "hold": "1 "}'; do
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume "$input"
+    expect_refused "$input"
+  done
+  for input in '{}' '{"command": null}' '{"command": 1}' '{"command": ["arb", "instance", "trigger"]}'; do
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$input"
+    expect_refused "$input"
+  done
+}
+
+@test "the maintenance hold hook blocks when jq fails or is missing" {
+  local stub input bash_bin cat_bin
+  write_flag "$FLAG_K1"
+  input="{\"tool_name\": \"Bash\", \"tool_input\": $(bash_input 'arb instance resume x --hold k1')}"
+  stub="$HOME/stub"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nexit 1\n' > "$stub/jq"
+  chmod +x "$stub/jq"
+
+  PATH="$stub:$PATH" run --separate-stderr bash plugin/hooks/maintenance-hold.sh <<< "$input"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *".arbitron/maintenance"* ]]
+  [[ "$stderr" == *"no Bash keyed resume is available"* ]]
+
+  bash_bin="$(command -v bash)"
+  cat_bin="$(command -v cat)"
+  rm "$stub/jq"
+  ln -s "$cat_bin" "$stub/cat"
+  run --separate-stderr env PATH="$stub" "$bash_bin" plugin/hooks/maintenance-hold.sh <<< "$input"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *".arbitron/maintenance"* ]]
+}
+
+@test "the maintenance hold hook blocks under an empty flag or a flag it cannot read as a file" {
+  : > "$HOME/.arbitron/maintenance"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_no_keyed_resume "empty flag"
+
+  rm "$HOME/.arbitron/maintenance"
+  mkdir "$HOME/.arbitron/maintenance"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_no_keyed_resume "directory flag"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'git status')"
+  expect_allowed "git status under a directory flag"
+}
+
+@test "the maintenance hold hook keeps its rule under a very large flag and command" {
+  local pad
+  pad="$(head -c 200000 /dev/zero | tr '\0' a)"
+  printf '{"hold": "k1", "why": "%s"}' "$pad" > "$HOME/.arbitron/maintenance"
+
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'git status')"
+  expect_allowed "git status under a large flag"
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_allowed "keyed resume under a large flag"
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "k1"}'
+  expect_allowed "MCP keyed resume under a large flag"
+
+  write_flag "$FLAG_K1"
+  run --separate-stderr bash plugin/hooks/maintenance-hold.sh \
+    <<< "{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"echo $pad; arb instance trigger demo\"}}"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"arb instance resume <id> --hold k1"* ]]
+}
