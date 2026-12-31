@@ -167,7 +167,9 @@ _no_debris() {
   [ "$(cat "$(layout_bin)/arb")" = "CLI-2.0.0" ]
   arb_dl="$(grep -nE '^curl .*/arb_2\.0\.0_linux_amd64$' "$MOCK_LOG" | cut -d: -f1)"
   restart="$(grep -n 'systemctl --user restart arbitron' "$MOCK_LOG" | cut -d: -f1)"
-  [ -n "$arb_dl" ] && [ -n "$restart" ] && [ "$restart" -gt "$arb_dl" ]
+  [ -n "$arb_dl" ]
+  [ -n "$restart" ]
+  [ "$restart" -gt "$arb_dl" ]
   grep -qx restart-saw-verified-pair "$MOCK_LOG"
   [[ "$output" == *"CLI:"*"$(layout_bin)/arb"* ]]
 }

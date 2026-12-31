@@ -17,8 +17,11 @@ is deliberately light.
 1. Read [AGENTS.md](AGENTS.md). It explains the layout, the hexagonal
    architecture rules (no adapter imports in `domain/`) and the conventions the
    codebase follows. It is written for both people and coding agents.
-2. Work test-first. Add tests next to the package you change, covering the
-   happy path, failures and edge cases.
+2. Add tests next to the package you change. Write the failing test first.
+   Write one test per distinct behavior, at the cheapest level that can catch
+   its failure. Cover failures and edge cases that behave differently; put
+   variations of one behavior in a table. Before adding a test, look for an
+   existing one to extend.
 3. Run the gates before opening a pull request:
 
    ```bash

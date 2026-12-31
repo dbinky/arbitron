@@ -27,7 +27,7 @@ func TestLayoutBuild_MakeAllRequiresFreshAssetsAndBrowser(t *testing.T) {
 	// npm ci is a stamp-file prerequisite, so a dry run only shows it when
 	// package-lock.json changed; the build itself always runs.
 	ui := strings.Index(text, "cd dashboard && npm run build")
-	goTests := strings.Index(text, "scripts/ops/go-test-rerun.sh -timeout 60m ./...")
+	goTests := strings.Index(text, "scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./...")
 	render := strings.Index(text, "ARBITRON_REQUIRE_BROWSER=1 scripts/ops/go-test-rerun.sh ./adapter/renderreview/ ./cmd/arbitron/")
 	require.GreaterOrEqual(t, ui, 0, "gate must rebuild embedded render.html")
 	require.Greater(t, goTests, ui, "Go tests must not see stale assets")

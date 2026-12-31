@@ -1,0 +1,452 @@
+#!/usr/bin/env bats
+# scripts/ops/shell-prune.sh: the evidence for removing shell tests, on a small
+# fixture repository. Its suite's lines are written with T for the test keyword,
+# because bats rewrites any line of this file that starts with it.
+#
+# shellcheck disable=SC2016 # the fixture scripts expand their own variables
+
+load helpers
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  arb_setup
+  declare -gA others=()
+  PRUNE="$BATS_TEST_DIRNAME/../../scripts/ops/shell-prune.sh"
+  R="$T/repo"
+  export TMPDIR="$T/tmp" HOME="$T/home"
+  mkdir -p "$TMPDIR" "$HOME"
+  mkrepo "$R"
+  commit_file "$R" scripts/pick.sh '#!/bin/sh
+if [ "$1" = a ]; then
+  echo apple
+else
+  echo berry
+fi'
+  # b runs the script in a cleared environment, through a link to sh, as a suite
+  # with an isolated PATH does, and leaves a file in its own tree. a1 also runs a
+  # copy of the script and a2 one of two files that are the same; a2 and b each
+  # run a run.sh of their own, and b's names directories that differ from one run
+  # to the next.
+  commit_file "$R" scripts/twin1.sh 'echo twin'
+  commit_file "$R" scripts/twin2.sh 'echo twin'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "a1 says \"apple\" (.*) [x]|y" {
+  cp scripts/pick.sh "$BATS_TEST_TMPDIR/copy.sh"
+  [ "$(sh "$BATS_TEST_TMPDIR/copy.sh" a)" = apple ]
+}
+T "a2" {
+  [ "$(sh scripts/pick.sh a)" = apple ]
+  printf "echo a2\n" > "$BATS_TEST_TMPDIR/run.sh"
+  sh "$BATS_TEST_TMPDIR/run.sh"
+  cp scripts/twin2.sh "$BATS_TEST_TMPDIR/copy.sh"
+  sh "$BATS_TEST_TMPDIR/copy.sh"
+}
+T "b" {
+  ln -s "$(command -v sh)" "$BATS_TEST_TMPDIR/sh"
+  [ "$(env -i PATH="$BATS_TEST_TMPDIR" sh scripts/pick.sh z)" = berry ]
+  [ -z "$(git remote)" ]
+  printf "echo b %s %s\n" "$BATS_TEST_TMPDIR" "$(mktemp -d)" > "$BATS_TEST_TMPDIR/run.sh"
+  sh "$BATS_TEST_TMPDIR/run.sh"
+  touch litter
+}
+T "last" { [ -f scripts/pick.sh ]; }'
+  cd "$R" || return 1
+}
+
+# Whatever a failed test left running: its background processes and the suite's sleepers.
+teardown() {
+  local p
+  for p in "${others[@]}"; do kill "$p" 2>/dev/null || true; done
+  [ ! -f "$T/pids" ] || while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$T/pids"
+}
+
+# suite <body>: commit <body> as tests/s.bats.
+suite() { commit_file "$R" tests/s.bats "$(printf '%s\n' "$1" | sed 's/^T /@test /')"; }
+
+# batch <title>...: the remove file.
+batch() { printf '%s\n' "$@" > "$T/remove"; }
+
+A1='a1 says "apple" (.*) [x]|y'
+
+# patch <name> <file> <sed>: a patch in $T/p making that edit.
+patch() {
+  sed -i "$3" "$2"
+  git diff > "$T/p/$1.patch"
+  git checkout -q .
+}
+
+# state: everything in the caller's tree a command could change.
+state() { git -C "$R" status --porcelain --ignored; git -C "$R" for-each-ref; git -C "$R" rev-parse HEAD; }
+
+# prune <args>...: run the tool, then require that it left the caller's tree and
+# the temporary directory as it found them.
+prune() {
+  local before
+  before="$(state)"
+  run --separate-stderr bash "$PRUNE" "$@"
+  [ "$(state)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+# beside <name> <seconds> <mode> [patch-dir]: start the tool on s.bats and the
+# current batch, in a copy of the repository and with this time limit, and go on.
+beside() {
+  git clone -q "$R" "$T/$1"
+  mkdir "$T/$1.tmp"
+  cp "$T/remove" "$T/$1.remove"
+  (cd "$T/$1" && TMPDIR="$T/$1.tmp" SHELL_PRUNE_TIMEOUT="$2" exec bash "$PRUNE" "$3" tests/s.bats "$T/$1.remove" "${@:4}") \
+    > "$T/$1.out" 2> "$T/$1.err" 3>&- &
+  others[$1]=$!
+}
+
+# landed <name>: wait for that run, then set what prune sets.
+landed() {
+  status=0
+  wait "${others[$1]}" || status=$?
+  output="$(< "$T/$1.out")"
+  stderr="$(< "$T/$1.err")"
+  mapfile -t stderr_lines < "$T/$1.err"
+  [ -z "$(ls -A "$T/$1.tmp")" ]
+}
+
+# refused <text>: exit 2, one line on stderr holding <text>, nothing on stdout.
+refused() {
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+  [[ "$stderr" == *"$1"* ]]
+}
+
+@test "check refuses a batch that loses a covered line" {
+  batch "$A1" a2 b
+  beside most 1200 check
+  batch "$A1" ""
+  prune check "$R/tests/s.bats" "$T/remove"
+  [ "$status" -eq 0 ]
+  [ "$(j '. | tojson')" = "{\"removed\":[\"a1 says \\\"apple\\\" (.*) [x]|y\"],\"lost_lines\":[],\"untraced\":[]}" ]
+
+  # a1 and a2 cover for each other, and the two scripts called run.sh are not one.
+  landed most
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | map(sub("@[0-9a-f]{12}:"; "@DIGEST:")) | join(" ")')" = "outside/run.sh@DIGEST:1 outside/run.sh@DIGEST:1 scripts/pick.sh:2 scripts/pick.sh:3 scripts/pick.sh:5 scripts/twin1.sh=scripts/twin2.sh:1" ]
+}
+
+@test "bad input is refused" {
+  local args text
+  : > "$T/empty"
+  mkdir "$T/nopatches"
+  printf 'x\n' > "$T/untracked.bats"
+  cp "$T/untracked.bats" tests/untracked.bats
+  # The arguments, then the message. None of these needs a suite run.
+  while IFS='|' read -r args text; do
+    echo "case: $args"
+    # shellcheck disable=SC2086
+    prune $args
+    refused "$text"
+  done <<CASES
+|usage
+check tests/s.bats|usage
+check tests/untracked.bats $T/empty|not a tracked .bats file
+check scripts/pick.sh $T/empty|not a tracked .bats file
+check tests $T/empty|not a tracked .bats file
+check tests/s.bats $T/missing|cannot read
+faults tests/s.bats $T/empty $T/nopatches|empty
+CASES
+  rm tests/untracked.bats
+
+  batch a2
+  prune faults tests/s.bats "$T/remove" "$T/nopatches"
+  refused "no *.patch files"
+
+  mkdir -p "$T/odd/dir.patch"
+  printf 'x\n' > "$T/odd/ok.patch"
+  prune faults tests/s.bats "$T/remove" "$T/odd"
+  refused "dir.patch is not a readable file"
+
+  cd scripts
+  run --separate-stderr bash "$PRUNE" check ../tests/s.bats "$T/empty"
+  refused "repository root"
+  cd "$R" || return 1
+
+  echo >> scripts/pick.sh
+  prune check tests/s.bats "$T/empty"
+  refused "uncommitted changes"
+}
+
+@test "a batch the suite cannot answer for is refused" {
+  local titles text
+  suite '
+T "one" { true; }
+T "two" { true; }
+T "later" { skip "not yet"; }'
+  # The batch (titles split on +), then the message.
+  while IFS='|' read -r titles text; do
+    echo "case: $titles"
+    tr + '\n' <<<"$titles" > "$T/remove"
+    prune check tests/s.bats "$T/remove"
+    refused "$text"
+  done <<'CASES'
+three|not a test
+one+one|listed twice
+later|skipped
+one+two+later|every test
+one|no script line
+CASES
+
+  # bats rejects a repeated title itself; titles that differ only in what bats
+  # expands away reach the tool as two tests of one name.
+  suite '
+T "same$x" { true; }
+T "same$y" { true; }
+T "other" { true; }'
+  batch same
+  prune check tests/s.bats "$T/remove"
+  refused "used by two tests"
+}
+
+@test "a suite that fails, outlasts its limit or changes under tracing is refused" {
+  local body text cmd
+  : > "$T/empty"
+  batch
+  suite 'T "slow" { [ -z "$(sh -c "echo \$BASH_VERSION")" ] || sleep 30; }'
+  beside slow 6 check
+  # The one test's body, then the message.
+  while IFS='~' read -r body text; do
+    echo "case: $body"
+    suite "$(printf 'T "odd one" { %b; }' "$body")"
+    prune check tests/s.bats "$T/empty"
+    refused "$text"
+  done <<'CASES'
+false~did not pass
+true; }\nteardown_file() { false~did not finish
+[ -z "$(sh -c 'echo $BASH_VERSION')" ]~tracing changed the result of: odd one
+cd "$BATS_TEST_TMPDIR"; echo : > g.sh; sh g.sh; rm g.sh~cannot find the script
+CASES
+
+  # Every command that can turn tracing off is refused by name.
+  cat > "$T/off" <<'CASES'
+set +x
+set +eo xtrace
+set -
+set - a
+command set +x
+command -p set +x
+command -- set +x
+builtin -- set +x
+shopt -uo xtrace
+PS4=+
+export PS4=+
+unset -v PS4
+CASES
+  suite "$(while read -r cmd; do printf 'T "%s" { sh -c "%s || :"; }\n' "$cmd" "$cmd"; done < "$T/off")"
+  prune check tests/s.bats "$T/empty"
+  refused "turns tracing off"
+  while read -r cmd; do
+    echo "case: $cmd"
+    [[ "$stderr, " == *": $cmd, "* ]]
+  done < "$T/off"
+
+  landed slow
+  refused "the traced suite ran past its time limit of 6s"
+}
+
+@test "a kept test that needs a removed one to run the same way is refused" {
+  local sign
+  batch first
+  # Without first, kept skips when its sh is not traced, then only when it is.
+  for sign in -n -z; do
+    suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "first" { touch "$BATS_FILE_TMPDIR/ready"; sh scripts/pick.sh a; }
+T "kept" {
+  [ -e "$BATS_FILE_TMPDIR/ready" ] || [ '"$sign"' "$(sh -c "echo \$BASH_VERSION")" ] || skip
+  sh scripts/pick.sh a
+}'
+    beside "kept$sign" 1200 check
+  done
+  landed kept-n
+  refused "skipped only without the batch: kept"
+  landed kept-z
+  refused "tracing changed the result of: kept"
+}
+
+@test "faults sorts each patch and refuses the batch for any it cannot clear" {
+  # order.sh is read by a2 (in the batch) and by c, which only checks it when
+  # a2 has not run first: c can fail in the reduced suite alone. Only a1, which
+  # stays, checks that a gives apple. Only a2 checks sole.sh, unless a file from
+  # an earlier run is still in TMPDIR. The ci fault commits a file in its clone,
+  # which d rejects.
+  commit_file "$R" scripts/order.sh 'echo ok'
+  commit_file "$R" scripts/limit.sh 'echo ok'
+  commit_file "$R" scripts/sole.sh 'echo ok'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "a1" { [ "$(sh scripts/pick.sh a)" = apple ]; }
+T "a2" {
+  touch "$BATS_FILE_TMPDIR/a2" "$TMPDIR/a2"
+  [ "$(sh scripts/order.sh; sh scripts/sole.sh; sh scripts/pick.sh z)" = "$(printf "ok\nok\nberry")" ]
+}
+T "b" { [ "$(sh scripts/pick.sh z)" = berry ]; }
+T "c" {
+  [ -e "$BATS_FILE_TMPDIR/a2" ] || [ "$(sh scripts/order.sh)" = ok ]
+  [ -e "$BATS_FILE_TMPDIR/a2" ] || [ ! -e "$TMPDIR/a2" ] || [ "$(sh scripts/sole.sh)" = ok ]
+}
+T "d" {
+  [ "$(sh scripts/limit.sh)" = ok ]
+  [ ! -e stray ]
+}
+T "idle" { sh scripts/pick.sh a; }'
+  mkdir "$T/p" "$T/p-slow" "$T/p-elsewhere" "$T/p-kept"
+  patch ci scripts/limit.sh 's/echo ok/touch stray; git add stray; git commit -qm x; echo ok/'
+  patch elsewhere scripts/pick.sh 's/apple/pear/'
+  patch kept scripts/pick.sh 's/berry/plum/'
+  patch only-a2 scripts/order.sh 's/ok/bad/'
+  patch sole scripts/sole.sh 's/ok/bad/'
+  patch unseen scripts/pick.sh 's/^if/# note\nif/'
+  patch slow scripts/limit.sh 's/echo ok/sleep 60/'
+  printf 'not a patch\n' > "$T/p/broken.patch"
+  printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
+    > "$T/p/noop.patch"
+
+  mv "$T/p/slow.patch" "$T/p-slow"
+  cp "$T/p/kept.patch" "$T/p-kept"
+  cp "$T"/p/{kept,elsewhere}.patch "$T/p-elsewhere"
+  batch a2
+  beside slow 12 faults "$T/p-slow"
+  beside elsewhere 1200 faults "$T/p-elsewhere"
+  batch a2 idle
+  beside idle 1200 faults "$T/p-kept"
+
+  prune faults tests/s.bats "$T/remove" "$T/p"
+  [ "$status" -eq 1 ]
+  [ "$(j '.patches | join(" ")')" = 'broken.patch ci.patch elsewhere.patch kept.patch noop.patch only-a2.patch sole.patch unseen.patch' ]
+  [ "$(j '.lost | tojson')" = '["sole.patch"]' ]
+  [ "$(j '.not_caught_before | tojson')" = '["unseen.patch"]' ]
+  [ "$(j '.not_caught_by_batch | tojson')" = '["ci.patch","elsewhere.patch","unseen.patch"]' ]
+  [ "$(j '.unproven | tojson')" = '["idle"]' ]
+  # only-a2 is "caught" without a2 only by a test the full suite never failed.
+  [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch","only-a2.patch"]' ]
+  [ "$(j '.caught_by | tojson')" = '{"ci.patch":["d"],"elsewhere.patch":["a1"],"kept.patch":["b"],"only-a2.patch":["c"],"sole.patch":[]}' ]
+
+  batch a2
+  prune faults tests/s.bats "$T/remove" "$T/p-kept"
+  [ "$status" -eq 0 ]
+  [ "$(j '. | tojson')" = '{"patches":["kept.patch"],"lost":[],"not_caught_before":[],"not_caught_by_batch":[],"unproven":[],"incomplete":[],"caught_by":{"kept.patch":["b"]}}' ]
+
+  # A patch the batch does not catch, or a test that catches none, is enough.
+  landed elsewhere
+  [ "$status" -eq 1 ]
+  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["elsewhere.patch"]' ]
+  landed idle
+  [ "$status" -eq 1 ]
+  [ "$(j '.not_caught_by_batch + .unproven | tojson')" = '["idle"]' ]
+  landed slow
+  [ "$status" -eq 1 ]
+  [ "$(j '.incomplete | tojson')" = '["slow.patch"]' ]
+
+  # A fault belongs in the code under test.
+  patch cheat tests/s.bats 's/berry/plum/'
+  prune faults tests/s.bats "$T/remove" "$T/p"
+  refused "cheat.patch changes a .bats or .bash file"
+}
+
+@test "every run starts from a fresh HOME and TMPDIR" {
+  # mark leaves files in TMPDIR and HOME that alone make uses run p.sh and h.sh.
+  # The Go caches stay the ones of the caller's HOME.
+  unset GOCACHE XDG_CACHE_HOME
+  commit_file "$R" scripts/p.sh 'echo ok'
+  commit_file "$R" scripts/h.sh 'echo ok'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "mark" { touch "$TMPDIR/mark" "$HOME/mark"; sh scripts/p.sh; sh scripts/h.sh; }
+T "uses" {
+  [ ! -e "$TMPDIR/mark" ] || sh scripts/p.sh
+  [ ! -e "$HOME/mark" ] || sh scripts/h.sh
+  [ "$GOCACHE" = "'"$HOME"'/.cache/go-build" ]
+}'
+  batch mark
+  prune check tests/s.bats "$T/remove"
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/h.sh:1 scripts/p.sh:1" ]
+}
+
+@test "a line is credited to the file it ran from, and a test with none is refused" {
+  commit_file "$R" scripts/a/lib.sh 'echo a'
+  commit_file "$R" scripts/b/lib.sh 'echo b'
+  # The script is named relatively and then moves away from where it started.
+  commit_file "$R" scripts/load.sh 'cd "$1"
+. ./lib.sh
+cd /
+echo done'
+  # The text of sh -c is not a script file, functions in it included.
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "ta" { sh scripts/load.sh scripts/a; }
+T "tb" { sh scripts/load.sh scripts/b; }
+T "by bash" { bash scripts/load.sh scripts/b; }
+T "by text" {
+  sh -c "f() { :; }; f"
+}'
+  batch ta "by bash" "by text"
+  prune check tests/s.bats "$T/remove"
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/a/lib.sh:1" ]
+  [ "$(j '.untraced | tojson')" = '["by bash","by text"]' ]
+}
+
+# gone: every process the suite left behind is dead.
+gone() {
+  local p i
+  [ -s "$T/pids" ]
+  while read -r p; do
+    for ((i = 0; i < 50; i++)); do
+      [[ "$(ps -o stat= -p "$p")" == [!Z]* ]] || break
+      sleep 0.1
+    done
+    [[ "$(ps -o stat= -p "$p")" != [!Z]* ]]
+  done < "$T/pids"
+  rm "$T/pids"
+}
+
+@test "no run leaves a process behind, and no other process is touched" {
+  local sig pid i leave
+  : > "$T/empty"
+  sleep 120 3>&- &
+  others[bystander]=$!
+  # A child that ignores TERM and holds none of the run's files.
+  leave="bash -c 'trap \"\" TERM; echo \$\$ >> $T/pids; exec sleep 60' >/dev/null 2>&1 3>&- & until [ -s $T/pids ]; do sleep 0.1; done"
+
+  suite "T \"ends\" { $leave; }"
+  prune check tests/s.bats "$T/empty"
+  [ "$status" -eq 0 ]
+  [ "$(j '. | tojson')" = '{"removed":[],"lost_lines":[],"untraced":[]}' ]
+  gone
+
+  suite "T \"slow\" { $leave; sleep 30; }"
+  SHELL_PRUNE_TIMEOUT=6 prune check tests/s.bats "$T/empty"
+  refused "ran past its time limit"
+  gone
+
+  suite "T \"slow\" { $leave; touch '$T/started'; sleep 60; }"
+  for sig in INT TERM; do
+    rm -f "$T/started"
+    env --default-signal=INT bash "$PRUNE" check tests/s.bats "$T/empty" > "$T/out" 2> "$T/err" 3>&- &
+    pid=$!
+    for ((i = 0; i < 300; i++)); do
+      [ -e "$T/started" ] && break
+      sleep 0.1
+    done
+    [ -e "$T/started" ]
+    kill -s "$sig" "$pid"
+    status=0
+    wait "$pid" || status=$?
+    [ "$status" -eq 2 ]
+    [ ! -s "$T/out" ]
+    [ -z "$(ls -A "$TMPDIR")" ]
+    gone
+  done
+
+  kill -0 "${others[bystander]}"
+}

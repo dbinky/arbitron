@@ -173,7 +173,7 @@ When changing dashboard source:
 - Prefer `rg`/`rg --files` for search.
 - Keep edits scoped; this repo has many spec-driven surfaces and test files.
 - Preserve user or generated work in a dirty worktree. Do not revert unrelated changes.
-- Add tests near the package you change. This codebase has strong package-level test coverage and often tests edge cases explicitly.
+- Add tests next to the package you change. Write the failing test first. Write one test per distinct behavior, at the cheapest level that can catch its failure. Cover failures and edge cases that behave differently; put variations of one behavior in a table. Before adding a test, look for an existing one to extend.
 - For docs-only changes, tests may not be necessary; still check `git diff` before finishing.
 - Use `gofmt` after Go edits.
 

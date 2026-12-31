@@ -28,7 +28,8 @@ setup() {
   # ...and really waits: triggered, it reaches waiting on its timer.
   b="http://127.0.0.1:$(cat "$D/port")/api/v1"
   id="$(curl -q -sSf --noproxy '*' -X POST -H 'Content-Type: application/json' -d '{}' "$b/workflows/waiter/trigger" | jq -r '.instanceId // .id')"
-  [ -n "$id" ] && [ "$id" != null ]
+  [ -n "$id" ]
+  [ "$id" != null ]
   for _ in $(seq 100); do
     st="$(curl -q -sS --noproxy '*' "$b/instances/$id" | jq -r .state)"
     [ "$st" = waiting ] && break; /bin/sleep 0.1
