@@ -585,20 +585,30 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 # What the strict reader refuses is tested in plan-strict.bats; here, only what
 # this check does with a refusal.
 @test "plans the strict reader refuses are each reported, and slice-check runs on none" {
-  # Good plans on both sides of the refused ones.
-  plan S03 '[]' 'adapter/runner/' Three
-  fm S03 's/^slice: S03$/&\nextra_key: x/'
+  # Good plans between refused ones, the first and the last included. The bytes
+  # reach the reader whole: over a megabyte of them, a carriage return, a byte
+  # that is not UTF-8.
+  plan S03 '[]' 'adapter/runner/' Three "- [ ] $(printf 'xadapter/runner:TestRegistry_Rootx %.0s' $(seq 40000))"
   plan S04 '[]' 'adapter/runner/' Four
   fm S04 's/^slice: S04$/&\ncontract: maybe/'
-  index S01 S03 S04 S02
+  plan S05 '[]' 'adapter/runner/' Five
+  fm S05 's/^slice: S05$/&\r/'
+  plan S06 '[]' 'adapter/runner/' Six $'GAP: \xff undecided'
+  plan S07 '[]' 'adapter/runner/' Seven
+  fm S07 's/^slice: S07$/&\nextra_key: x/'
+  index S03 S01 S04 S05 S06 S02 S07
   commit refused
+  [ "$(wc -c < "$D/S03.md")" -gt 1000000 ]
   ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(j '.slices | length')" -eq 0 ]
-  [ "$(j '.violations | length')" -eq 2 ]
-  [ "$(j '.violations[0] | "\(.slice) \(.rule): \(.detail)"')" = 'S03 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  [ "$(j '.violations | length')" -eq 5 ]
+  [ "$(j '.violations[0] | "\(.slice) \(.rule): \(.detail)"')" = 'S03 format: line 16: a checkbox line over 500 characters' ]
   [ "$(j '.violations[1] | "\(.slice) \(.rule): \(.detail)"')" = 'S04 contract: contract must be bare true or false' ]
+  [ "$(j '.violations[2] | "\(.slice) \(.rule): \(.detail)"')" = 'S05 format: the plan holds a carriage return' ]
+  [ "$(j '.violations[3] | "\(.slice) \(.rule): \(.detail)"')" = 'S06 format: the plan is not valid UTF-8' ]
+  [ "$(j '.violations[4] | "\(.slice) \(.rule): \(.detail)"')" = 'S07 format: line 3: the key "extra_key" is not one a slice plan uses' ]
   no_evidence
 }
 
@@ -993,8 +1003,10 @@ hide() {
     fi
   done
   no_case_failed
-  # The same run again, only S02 corrected: this also proves that a later round
-  # re-checks an unchanged plan (S01) and can pass.
+  # The same run again, S02 corrected and S03 added: this also proves that a
+  # later round re-checks an unchanged plan (S01), takes a new one and can pass.
+  plan S03 '[]' 'adapter/runner/' Three
+  index S01 S02 S03
   plan S02 '[S01]' 'adapter/runner/' Dispatcher
   fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
   commit declared
