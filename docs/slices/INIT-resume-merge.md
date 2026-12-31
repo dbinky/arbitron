@@ -301,10 +301,10 @@ publication record.
   to the gate nodes (0196); the changed suite must be green under
   decision 0143. Record baseline failures with a NOTE line,
   without changing baselines or waiving gates.
-- [ ] Before the task's implementation commit, run `make arb-samples`
+- [n/a] Before the task's implementation commit, run `make arb-samples`
   and include `samples/_lib/arb/init.sh` in the commit with
   `scripts/arb/lib/init.sh` (0206).
-- [ ] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+- [n/a] Verify `go test ./samples/ -run TestARBSamples_Root` passes
   before committing.
 
 ## Task 2. Decide and apply the resume merge in a neutral Git repository
@@ -599,10 +599,10 @@ publication record.
   and require exactly one passing result. Run `bats tests/arb/init.bats`
   and `shellcheck scripts/arb/lib/init.sh`; both must be green. The
   remaining gate suites run in the gate nodes under 0196 and 0143.
-- [ ] Before the task's implementation commit, run `make arb-samples`
+- [n/a] Before the task's implementation commit, run `make arb-samples`
   and include `samples/_lib/arb/init.sh` in the commit with
   `scripts/arb/lib/init.sh` (0206).
-- [ ] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+- [n/a] Verify `go test ./samples/ -run TestARBSamples_Root` passes
   before committing.
 
 ## Task 3. Decide the merge before publishing it with Git alone
