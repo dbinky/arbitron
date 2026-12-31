@@ -468,7 +468,7 @@ fakego() {
   [ "$(runs a.F)" -eq 1 ]
 }
 
-@test "-except leaves the named package out and runs the rest" {
+@test "-except leaves the named packages out and runs the rest, race-only ones too" {
   local real; real="$(command -v go)"
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   printf '#!/bin/bash\n[ "$1" != test ] || printf "%%s\\n" "$*" >> "$GTR_STATE/argv"\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
@@ -477,10 +477,12 @@ fakego() {
   pkg b 'func TestB(t *testing.T) { bump(t, "B"); t.Fatal("left out") }'
   pkg c 'func TestC(t *testing.T) { bump(t, "C"); t.Fatal("left out") }'
   pkg d 'func TestD(t *testing.T) { bump(t, "D") }'
-  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 -except ./b -except ./c/ ./...
+  # Without -race, go list ./... does not name c or d.
+  sed -i '1i //go:build race\n' c/*.go d/*.go
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 -race -except ./b -except ./c/ ./...
   [ "$status" -eq 0 ]
   [[ "$output" == *"flaky: ex.com/m/a TestFlaky"* ]]
-  [ "$(sed -n 1p "$GTR_STATE/argv")" = "test -json -count=1 ex.com/m/a ex.com/m/d" ]
+  [ "$(sed -n 1p "$GTR_STATE/argv")" = "test -json -count=1 -race ex.com/m/a ex.com/m/d" ]
   [ "$(runs b.B)" -eq 0 ]
   [ "$(runs c.C)" -eq 0 ]
   [ "$(runs d.D)" -eq 1 ]

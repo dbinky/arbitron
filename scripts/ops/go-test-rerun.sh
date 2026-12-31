@@ -43,11 +43,12 @@ say() { echo "go-test-rerun: $*"; }
 usage() { say "$1"; exit 2; }
 die() { say "$1"; exit 3; }
 
-FLAGS=() RERUN=() PKGS=() EXCEPT=()
+FLAGS=() RERUN=() PKGS=() EXCEPT=() LIST=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -count=1) FLAGS+=("$1") ;;
-    -race|-v|-timeout=?*) FLAGS+=("$1"); RERUN+=("$1") ;;
+    -race) FLAGS+=("$1"); RERUN+=("$1"); LIST=("$1") ;;
+    -v|-timeout=?*) FLAGS+=("$1"); RERUN+=("$1") ;;
     -timeout) [ $# -ge 2 ] || usage "-timeout needs a value"; FLAGS+=("$1" "$2"); RERUN+=("$1" "$2"); shift ;;
     -except)
       [ $# -ge 2 ] || usage "-except needs a value"
@@ -75,12 +76,13 @@ done
 
 # Replace ./... with the packages go list names, less the excepted ones. Any
 # doubt stops here: falling back to ./... would run what was to be left out.
+# -race selects files too; go list reads any -tags from GOFLAGS itself.
 if [ "${#EXCEPT[@]}" -gt 0 ]; then
-  all="$(go list ./...)" || die "go list ./... failed"
+  all="$(go list "${LIST[@]}" ./...)" || die "go list ./... failed"
   [ -n "$all" ] || die "go list ./... named no packages"
   declare -A drop=()
   for e in "${EXCEPT[@]}"; do
-    p="$(go list "$e")" && grep -Fxq -- "$p" <<< "$all" \
+    p="$(go list "${LIST[@]}" "$e")" && grep -Fxq -- "$p" <<< "$all" \
       || usage "-except $e: not a package that go list ./... names"
     drop["$p"]=1
   done

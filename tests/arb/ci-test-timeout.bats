@@ -2,31 +2,20 @@
 
 bats_require_minimum_version 1.5.0
 
-@test "the CI go test run gives each package sixty minutes" {
+@test "the CI go test run covers every package, less the browser tests that test-render runs" {
   cd "$BATS_TEST_DIRNAME/../.."
   run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
   [ "$status" -eq 0 ]
-  set -- scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./...
-  grep -Fxq -- "$*" <<< "$output"
-  [[ "$output" != *"-timeout 30m"* ]]
-}
-
-@test "the CI go test run leaves the browser packages to test-render" {
-  cd "$BATS_TEST_DIRNAME/../.."
-  run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
-  [ "$status" -eq 0 ]
-  [ "$(grep -F go-test-rerun.sh <<< "$output")" = "scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./..." ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[0]}" = "scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./..." ]
+  [ "${lines[1]}" = "go test -timeout 60m -run '^TestBrowserGate_' ./adapter/renderreview/ ./cmd/arbitron/" ]
+  # go test -run passes when nothing matches.
+  grep -q '^func TestBrowserGate_' adapter/renderreview/*_test.go
+  grep -q '^func TestBrowserGate_' cmd/arbitron/*_test.go
   run --separate-stderr make --no-print-directory -n -o ui test-render
   [ "$status" -eq 0 ]
   [[ "$output" == *" ./adapter/renderreview/ "* ]]
   [[ "$output" == *" ./cmd/arbitron/ "* ]]
-}
-
-@test "the CI go test run keeps the tests that need no browser" {
-  cd "$BATS_TEST_DIRNAME/../.."
-  run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
-  [ "$status" -eq 0 ]
-  grep -Fxq -- "go test -timeout 60m -run '^TestBrowserGate_' ./adapter/renderreview/ ./cmd/arbitron/" <<< "$output"
 }
 
 @test "a failure in the tests that need no browser fails the CI run" {
