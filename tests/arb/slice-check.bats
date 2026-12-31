@@ -1198,3 +1198,22 @@ race: $v"
   [[ "$stderr" == *"cannot read tests/arb/gate.bats"* ]]
   [ -z "$(ls "$(PLANREC)" 2>/dev/null)" ]
 }
+
+@test "bats defect records nothing when the base suite cannot be listed" {
+  bats_base
+  local real; real="$(command -v git)"
+  local PATH="$T/stubs:$PATH"
+  stub git 'case " $* " in *" ls-tree -r "*) ;; *" ls-tree "*) echo "fatal: simulated" >&2; exit 128 ;; esac; exec '"$real"' "$@"'
+  bats_check
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot read tests/arb/gate.bats"* ]]
+  [ -z "$(ls "$(PLANREC)" 2>/dev/null)" ]
+}
+
+@test "bats defect binds one declaration among comments and spacing variants" {
+  bats_base "$(printf '# %s "%s" {\n\t%s    "%s"   {\n  run sh scripts/arb/lib/gate.sh\n}\n' \
+    '@test' "$BATS_TITLE" '@test' "$BATS_TITLE")"
+  bats_check
+  assert_bound
+}

@@ -683,7 +683,7 @@ verdict_is() {
   local variant blob fixed
   bats_red
   fixed="$(fixed_suite)"
-  for variant in renamed deleted symlink duplicate function; do
+  for variant in renamed deleted symlink submodule duplicate function; do
     git -C "$WORK" reset -q --hard "$RED"
     case "$variant" in
       renamed) commit_file "$WORK" "$B_SUITE" "${fixed/$B_NAME/renamed}" ;;
@@ -694,6 +694,12 @@ verdict_is() {
         git -C "$WORK" update-index --cacheinfo "120000,$blob,$B_SUITE"
         git -C "$WORK" commit -q -m link
         git -C "$WORK" checkout -q -f HEAD -- "$B_SUITE" ;;
+      submodule)
+        # A gitlink is neither a regular file nor a symlink.
+        git -C "$WORK" rm -q "$B_SUITE"
+        git -C "$WORK" update-index --add --cacheinfo "160000,$RED,$B_SUITE"
+        git -C "$WORK" commit -q -m gitlink
+        mkdir -p "$WORK/$B_SUITE" ;;
       duplicate) commit_file "$WORK" "$B_SUITE" "$fixed
 $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
       function) commit_file "$WORK" "$B_SUITE" "$(suite '  helper() { true; }' "$SUITE_RUN" "$SUITE_OK")" ;;
@@ -751,7 +757,7 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
   kept "$(with_red)"
   verdict_is not_kept repeat_not_green
   for f in '.root.name = "another test"' '.root.dir = "tests/arb/sibling.bats"' '.root.kind = "bats"' \
-           '.complete = 19 | .passed = 19 | .incomplete = 1'; do
+           'del(.root)' '.complete = 19 | .passed = 19 | .incomplete = 1'; do
     brep 20 0 "$f"
     kept "$(with_red)"
     [ "$status" -eq 3 ] || { echo "$f"; return 1; }
@@ -763,7 +769,7 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
   local variant fixed p=test
   bats_red
   fixed="$(fixed_suite)"
-  for variant in control override unclosed; do
+  for variant in control override unclosed spacing; do
     git -C "$WORK" reset -q --hard "$RED"
     case "$variant" in
       # Only the control-byte guard sees a CR on a comment in the body.
@@ -772,11 +778,24 @@ $(printf '  %s   "%s"  {\n  true\n}' '@test' "$B_NAME")" ;;
       override) commit_file "$WORK" "$B_SUITE" "$fixed
 ${p}_the() { true; }" ;;
       unclosed) commit_file "$WORK" "$B_SUITE" "$(printf '%s "%s" {\n  true' '@test' "$B_NAME")" ;;
+      spacing) commit_file "$WORK" "$B_SUITE" "$(printf '%s   "%s" {\n%s\n%s\n}\n' '@test' "$B_NAME" "$SUITE_RUN" "$SUITE_OK")" ;;
     esac
     brep 20 0
     kept "$(with_red)"
     verdict_is not_kept root_test_not_defined || { echo "variant: $variant"; return 1; }
   done
+}
+
+@test "bats defect kept treats a git failure listing the suite as an error" {
+  bats_red
+  commit_file "$WORK" "$B_SUITE" "$(fixed_suite)"
+  brep 20 0
+  failing_git ls-tree
+  kept "$(with_red)"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot list tests/arb/fixture.bats"* ]]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/kept-$(head_sha).json" ]
 }
 
 @test "bats defect kept accepts an executable suite" {

@@ -270,7 +270,8 @@ if [ "$DEFECT" = true ]; then
   if [ "$R_KIND" = bats ]; then
     # A regular file holding the one plain block the wiring gate accepts: a
     # symlink's blob could spell one without being the suite that runs.
-    case "$(tg ls-tree "$ARB_HEAD" -- "$TFILE" 2>/dev/null)" in
+    _td_ls="$(tg ls-tree "$ARB_HEAD" -- "$TFILE" 2>/dev/null)" || fail "cannot list $TFILE at $ARB_HEAD"
+    case "$_td_ls" in
       "100644 blob "*|"100755 blob "*)
         ! bats_root_block "$ARB_HEAD" "$TFILE" "$R_NAME" >/dev/null || DEFINED=true ;;
     esac

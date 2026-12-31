@@ -853,6 +853,11 @@ refused_for() {
   fin
   refused_for "only with --head"
 
+  bats_defect_plan
+  rm "$(EVROOT)/repeat.json"
+  findef
+  refused_for "no repeat evidence"
+
   for f in '.root.name = "fixture passes more"' '.root.dir = "tests/arb/other.bats"' '.root.kind = "bats"' \
            'del(.root)' '.run_id = "run-0002"' '.base_sha = "'"$HEAD_SHA"'"' '.head_sha = "'"$BASE"'"' \
            '.plan_sha256 = "0000"' '.runner = "other"' '.count = 21' '.complete = 19' '.passed = 19' \

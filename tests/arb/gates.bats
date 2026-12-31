@@ -4508,3 +4508,26 @@ root_body() {
   [ "$(counts)" = "20 0 0 0 20" ]
   [ ! -e "$T/bats.n" ]
 }
+
+@test "bats repeat counts a missing bats as incomplete" {
+  bats_repeat_setup; all_taps
+  rm "$T/stubs/bats"
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(counts)" = "20 0 0 0 20" ]
+  [ ! -e "$T/bats.n" ]
+}
+
+@test "bats repeat accepts only JSON true as a race setting" {
+  local v
+  bats_repeat_setup; all_taps
+  for v in '"true"' '"-race"' 1 null '[true]' '{}'; do
+    REC="$REC"' | .race = '"$v"
+    rm -f "$T/bats.n"
+    repeat
+    [ "$status" -eq 0 ]
+    [ "$(j 'has("race")')" = false ]
+    [ "$(j .passed)" = 20 ]
+    [ "$(cat "$T/bats.n")" = 20 ]
+  done
+}

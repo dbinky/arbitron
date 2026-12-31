@@ -340,7 +340,8 @@ done < "$TMP/roots"
 # exactly one "@test" declaration of the literal <title>, however it is spaced
 # or quoted. A comment or a longer title is not one. Nothing is executed.
 bats_declares() {
-  case "$(tg ls-tree "$BASE_SHA" -- "$1" 2>/dev/null)" in
+  _td_ls="$(tg ls-tree "$BASE_SHA" -- "$1" 2>/dev/null)" || fail "cannot read $1 on $BASE_SHA"
+  case "$_td_ls" in
     "100644 blob "*|"100755 blob "*) ;;
     *) return 1 ;;
   esac
