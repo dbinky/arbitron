@@ -56,7 +56,8 @@ hold() { flag_create "$FLAG" p1 test-build "promote-drain test"; }
 # --announced after the first run wrote the announcement (decision 0079).
 announced_first() {
   run pause_running first
-  [ "$status" -ne 0 ] && [[ "$output" == *"--announced"* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--announced"* ]]
   PROMOTE_ANNOUNCED=1 pause_running first
 }
 

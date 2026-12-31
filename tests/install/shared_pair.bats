@@ -63,7 +63,9 @@ _pair_curl() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   arb_line="$(grep -nxE "install -m 0755 -o root -g root .*/arb $ARB_PREFIX_BIN/arb" "$MOCK_LOG" | cut -d: -f1)"
   srv_line="$(grep -nxE "install -m 0755 -o root -g root .*/arbitron $ARB_PREFIX_BIN/arbitron" "$MOCK_LOG" | cut -d: -f1)"
-  [ -n "$arb_line" ] && [ -n "$srv_line" ] && [ "$arb_line" -lt "$srv_line" ]
+  [ -n "$arb_line" ]
+  [ -n "$srv_line" ]
+  [ "$arb_line" -lt "$srv_line" ]
   [ "$(cat "$ARB_PREFIX_BIN/arb")" = "CLI-1.0.0" ]
   [ "$(cat "$ARB_PREFIX_BIN/arbitron")" = "SERVER-1.0.0" ]
   [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'arbitron-*' 2>/dev/null)" ]
@@ -105,7 +107,8 @@ _pair_curl() {
   arb_line="$(grep -nE "^install .* $ARB_PREFIX_BIN/arb\$" "$MOCK_LOG" | cut -d: -f1)"
   srv_line="$(grep -nE "^install .* $ARB_PREFIX_BIN/arbitron\$" "$MOCK_LOG" | cut -d: -f1)"
   restart="$(grep -n 'systemctl restart arbitron' "$MOCK_LOG" | cut -d: -f1)"
-  [ "$restart" -gt "$arb_line" ] && [ "$restart" -gt "$srv_line" ]
+  [ "$restart" -gt "$arb_line" ]
+  [ "$restart" -gt "$srv_line" ]
   grep -qx restart-saw-verified-pair "$MOCK_LOG"
   [[ "$output" == *"CLI:        $ARB_PREFIX_BIN/arb"* ]]
 }
