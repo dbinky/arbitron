@@ -4103,6 +4103,150 @@ exit "$rc"'
   [ ! -e "$T/trusted/evidence/run-0001/$BASE/logs/repeat" ]
 }
 
+# --- --repeat for a bats root (decision 0203) -----------------------------
+
+# The root title holds regex characters; R_FILTER is its escaped, anchored
+# filter, and R_LONGER is a second title that extends it.
+R_TITLE='keeps (a.b) [x]? done'
+R_FILTER='^keeps \(a\.b\) \[x\]\? done$'
+R_LONGER='keeps (a.b) [x]? done twice'
+
+# bats_repeat_setup: a suite at the base, a bats test_defect record for
+# $R_TITLE, and a bats stub printing $T/tap<n> and exiting $T/rc<n> on its
+# n-th call (argv in $T/argv<n>, the suite it saw in $T/suite<n>).
+bats_repeat_setup() {
+  mkdir -p "$WORK/tests/arb"
+  printf '@test "%s" {\n  true\n}\n@test "%s" {\n  true\n}\n' "$R_TITLE" "$R_LONGER" > "$WORK/tests/arb/r.bats"
+  change suite
+  set_base
+  ROOTS="$(jq -nc --arg n "$R_TITLE" '[{dir: "tests/arb/r.bats", name: $n, kind: "bats"}]')"
+  REC='. + {test_defect: true, test_file: "tests/arb/r.bats", race: false}'
+  export ARB_TEST_SEM_LIMIT=2
+  stub bats 'n=$(( $(cat "'"$T"'/bats.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$T"'/bats.n"
+printf "%s\n" "$@" > "'"$T"'/argv$n"
+cp tests/arb/r.bats "'"$T"'/suite$n"
+[ ! -e .dirty ] || echo dirty >> "'"$T"'/dirty.log"; : > .dirty
+cat "'"$T"'/tap$n"; exit "$(cat "'"$T"'/rc$n")"'
+}
+# tap <n> <rc> [line...]: the n-th bats run's output and exit status.
+tap() {
+  local n="$1"
+  echo "$2" > "$T/rc$n"; shift 2
+  if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$T/tap$n"; else : > "$T/tap$n"; fi
+}
+tap_pass() { tap "$1" 0 1..1 "ok 1 $R_TITLE"; }
+tap_fail() {
+  tap "$1" 1 1..1 "not ok 1 $R_TITLE" '# (in test file tests/arb/r.bats, line 2)' "#   \`false' failed" '# ok 1 printed by the test' '#'
+}
+all_taps() { local i; for i in $(seq 1 20); do tap_pass "$i"; done; }
+counts() { j '[.count, .complete, .passed, .failed, .incomplete] | map(tostring) | join(" ")'; }
+
+@test "bats repeat runs one selected test" {
+  local i ev_dir before keys ph
+  bats_repeat_setup; all_taps; tap_fail 3; tap_fail 7
+  # A custom runner, to see that every run goes through it.
+  printf '%s\n' 'printf "%s|" "$@" >> "'"$T"'/runner.log"; echo >> "'"$T"'/runner.log"' 'cd "$2" || exit 126' 'shift 2' 'exec "$@"' > "$T/runner.sh"
+  export ARB_GATE_RUNNER="$T/runner.sh"
+  ev_dir="$T/trusted/evidence/run-0001/$BASE"
+  mkdir -p "$ev_dir/logs" "$ev_dir/tamper"
+  echo summary > "$ev_dir/summary.json"; echo findings > "$ev_dir/tamper/findings.json"; echo log > "$ev_dir/logs/wiring-bats.log"
+  before="$(cd "$ev_dir" && find . -type f | sort | xargs sha256sum)"
+  repeat
+  [ "$status" -eq 0 ]
+  printf '%s\n' --tap --filter "$R_FILTER" tests/arb/r.bats > "$T/argv.want"
+  for i in $(seq 1 20); do
+    cmp "$T/argv.want" "$T/argv$i"
+    cmp "$WORK/tests/arb/r.bats" "$T/suite$i"
+  done
+  [ ! -e "$T/argv21" ]
+  [ "$(grep -c '|bats|--tap|--filter|' "$T/runner.log")" = 20 ]
+  [ "$(wc -l < "$T/runner.log")" -eq 20 ]
+  [ ! -e "$T/dirty.log" ]
+  [ -z "$(calls go)" ]
+  [ "$output" = "$(cat "$(REPEAT_JSON)")" ]
+  [ "$(counts)" = "20 20 18 2 0" ]
+  ph="$(sha256_of "$T/plan.md")"
+  jq -e --arg b "$BASE" --arg p "$ph" --arg n "$R_TITLE" '.head_sha == $b and .base_sha == $b and .run_id == "run-0001"
+    and .plan_sha256 == $p and .runner == "custom" and .root == {dir: "tests/arb/r.bats", name: $n}' "$(REPEAT_JSON)"
+  keys="$(jq -c keys_unsorted "$(REPEAT_JSON)")"
+  [ "$keys" = '["head_sha","base_sha","run_id","runner","plan_sha256","root","count","complete","passed","failed","incomplete","semaphore_wait_seconds"]' ]
+  rm "$(REPEAT_JSON)"
+  [ "$(cd "$ev_dir" && find . -type f | sort | xargs sha256sum)" = "$before" ]
+}
+
+@test "bats repeat needs one complete result" {
+  local n="$R_TITLE"
+  bats_repeat_setup; all_taps
+  tap 1 0 1..1 "ok 1 $n # skip not here"
+  tap 2 0 1..0
+  tap 3 0 1..1 "ok 1 $R_LONGER"
+  tap 4 0 1..1 "ok 1 $n" "ok 2 $n"
+  tap 5 0 "ok 1 $n"
+  tap 6 0 1..1 1..1 "ok 1 $n"
+  tap 7 0 1..1
+  tap 8 1 1..1 "ok 1 $n"
+  tap 9 0 1..1 "not ok 1 $n"
+  tap 10 126 1..1 "not ok 1 $n"
+  tap 11 0 1..1 "ok 1 $n" 'Bail out!'
+  tap 12 0 1..1 "ok 1 $n" 'stray output'
+  printf '1..1\nok 1 %s' "$n" > "$T/tap13"
+  tap 14 0
+  tap 15 0 '# early' 1..1 "ok 1 $n"
+  tap 16 1 1..1 "not ok 1 $n # skip"
+  tap 17 0 1..1 "ok 1 $n" '# a diagnostic of a passing test'
+  tap_fail 18
+  tap 19 2 1..1 "not ok 1 $n"
+  tap 20 0 1..2 "ok 1 $n"
+  repeat
+  [ "$status" -eq 0 ]
+  # Run 17 passes and 18 fails; the other 18 are incomplete.
+  [ "$(counts)" = "20 2 1 1 18" ]
+}
+
+@test "bats repeat uses the approved kind" {
+  local i
+  bats_repeat_setup; all_taps; record_go_args
+  repeat '. + {race: true, root_tests: [{dir: "domain/thing", name: "TestRoot"}]}
+    | .slice += {race: true, root_tests: [{dir: "domain/thing", name: "TestRoot", kind: "go"}]}'
+  [ "$status" -eq 0 ]
+  [ "$(j .passed)" = 20 ]
+  [ "$(j 'has("race")')" = false ]
+  [ "$(j .root.dir)" = tests/arb/r.bats ]
+  [ ! -e "$T/goargs" ]
+  # A Go record whose package directory ends in .bats is still Go.
+  ROOTS='[{"dir":"domain/x.bats","name":"TestRoot"}]'
+  REC='. + {test_defect: true, test_file: "domain/x.bats/x_test.go"}'
+  for i in $(seq 1 20); do
+    { ev domain/x.bats TestRoot run; ev domain/x.bats TestRoot pass; ev domain/x.bats - pass; } > "$T/rerun$i.json"
+  done
+  rm "$T/bats.n" "$T"/argv*
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(j .passed)" = 20 ]
+  [ "$(grep -c 'example.com/m/domain/x.bats$' "$T/goargs")" = 20 ]
+  [ ! -e "$T/bats.n" ]
+}
+
+@test "bats repeat refuses race and missing semaphore" {
+  bats_repeat_setup; all_taps
+  REC="$REC"' | .race = true'
+  repeat
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"race"* ]]
+  [ ! -e "$(REPEAT_JSON)" ] && [ ! -e "$T/bats.n" ]
+  REC="$REC"' | .race = false'
+  unset ARB_TEST_SEM_LIMIT
+  repeat '. + {test_sem_limit: 2}'
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"ARB_TEST_SEM_LIMIT"* ]]
+  [ ! -e "$(REPEAT_JSON)" ] && [ ! -e "$T/bats.n" ]
+  : > "$T/not-a-dir"
+  ARB_TEST_SEM_LIMIT=1 ARB_TEST_SEM="$T/not-a-dir" repeat
+  [ "$status" -eq 0 ]
+  [ "$(counts)" = "20 0 0 0 20" ]
+  [ ! -e "$T/bats.n" ]
+}
+
 # --- decision 0120 (DR-049; 0116): bats root tests and path entry points
 
 # bats_slice: a gate script, its bats suite, and a plan naming the suite's
@@ -4417,4 +4561,36 @@ root_body() {
   printf '%s\n' '@test "the gate refuses: a missing file" {' '  run "$ROOT/scripts/arb/lib/gate.sh"' '}' '@test "other" {' "  printf 'def test_a():\n' > x.py" '}' > "$WORK/tests/arb/gate.bats"; change
   gates
   [ "$(gs wiring)" = pass ]
+}
+
+@test "bats repeat counts a missing runner as incomplete" {
+  bats_repeat_setup; all_taps
+  export ARB_GATE_RUNNER="$T/no-such-runner.sh"
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(counts)" = "20 0 0 0 20" ]
+  [ ! -e "$T/bats.n" ]
+}
+
+@test "bats repeat counts a missing bats as incomplete" {
+  bats_repeat_setup; all_taps
+  rm "$T/stubs/bats"
+  repeat
+  [ "$status" -eq 0 ]
+  [ "$(counts)" = "20 0 0 0 20" ]
+  [ ! -e "$T/bats.n" ]
+}
+
+@test "bats repeat accepts only JSON true as a race setting" {
+  local v
+  bats_repeat_setup; all_taps
+  for v in '"true"' '"-race"' 1 null '[true]' '{}'; do
+    REC="$REC"' | .race = '"$v"
+    rm -f "$T/bats.n"
+    repeat
+    [ "$status" -eq 0 ]
+    [ "$(j 'has("race")')" = false ]
+    [ "$(j .passed)" = 20 ]
+    [ "$(cat "$T/bats.n")" = 20 ]
+  done
 }

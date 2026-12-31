@@ -89,3 +89,25 @@ has() { grep -qF -- "$1" "$P"; }
   grep -qF 'the copy slice-check recorded' "$P"
   grep -qiF 'comments' "$P"
 }
+
+@test "bats defect plans are documented" {
+  local f text phrase
+  for f in "$P" "$LIB/../README.md"; do
+    # Flattened, so that re-wrapping a paragraph does not matter.
+    text=$(tr '\n' ' ' <"$f" | tr -s ' ')
+    for phrase in \
+      'test_defect: true' \
+      'one root test: a Go test or `tests/arb/<file>.bats:<exact title>`' \
+      'path `entry_point`' \
+      'inside `scope_paths`' \
+      'only the test file that defines it' \
+      'two batches of 20 runs' \
+      'in the gate container under the test semaphore' \
+      '`race` is for Go only' \
+      'Epic plans still name Go root tests only'; do
+      grep -qF -- "$phrase" <<<"$text" || { echo "$f lacks: $phrase"; return 1; }
+    done
+    run grep -ciE 'and `test_defect` plans still name|one Go root test' <<<"$text"
+    [ "$output" = 0 ]
+  done
+}

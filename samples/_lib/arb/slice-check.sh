@@ -36,7 +36,7 @@
 #   halts              [{line, kind, text}]
 #   test_defect, test_file   a test-defect plan and its bound test file
 #   race               boolean, default false: front-matter "race: true" or
-#                      "race: false" (bare, once), only with test_defect: true
+#                      "race: false" (bare, once), only with a Go test_defect
 # Exit 2: bad input (nothing printed). A malformed plan is a reject, not an
 # error.
 #
@@ -336,11 +336,37 @@ while IFS= read -r rt; do
   fi
 done < "$TMP/roots"
 
+# bats_declares <suite> <title>: <suite> is a regular file at the base with
+# exactly one "@test" declaration of the literal <title>, however it is spaced
+# or quoted. A comment or a longer title is not one. Nothing is executed.
+bats_declares() {
+  _td_ls="$(tg ls-tree "$BASE_SHA" -- "$1" 2>/dev/null)" || fail "cannot read $1 on $BASE_SHA"
+  case "$_td_ls" in
+    "100644 blob "*|"100755 blob "*) ;;
+    *) return 1 ;;
+  esac
+  tg cat-file blob "$BASE_SHA:$1" > "$TMP/td.suite" || fail "cannot read $1 on $BASE_SHA"
+  ARB_N="$2" awk '
+    BEGIN { n = ENVIRON["ARB_N"]; form[1] = "\"" n "\""; form[2] = "\047" n "\047"; form[3] = n }
+    sub(/^[ \t]*@test/, "") {
+      spaced = sub(/^[ \t]+/, "")
+      for (i = 1; i <= 3; i++) {
+        if (index($0, form[i]) != 1) continue
+        rest = substr($0, length(form[i]) + 1)
+        if (i < 3 ? rest ~ /^[ \t]*[{]/ : spaced && rest ~ /^[ \t]+[{]/) { count++; break }
+      }
+    }
+    END { exit count == 1 ? 0 : 1 }' "$TMP/td.suite"
+}
+
 # test_defect (decision 0066): the bare word true, read from the raw front
 # matter (fm_json strips quotes and flattens lists). Such a plan names one
-# top-level root test in a package of the base's module, defined in exactly
-# one _test.go file directly in that package: the only file the fix may
-# change, bound here once from the trusted base.
+# root test, whose file is the only one the fix may change, bound here once
+# from the trusted base: a top-level Go test in a package of the base's
+# module, defined in exactly one _test.go file directly in that package; or
+# (decision 0203) tests/arb/<file>.bats:<title>, a regular file holding
+# exactly one "@test" declaration of that title. Its body is not checked
+# here: the fix may be what makes it a plain block.
 TEST_DEFECT=false; TEST_FILE=""
 awk 'NR == 1 { next } $0 == "---" { exit } /^test_defect[ \t]*:/' "$TMP/plan.md" > "$TMP/td"
 if [ -s "$TMP/td" ]; then
@@ -350,11 +376,17 @@ if [ -s "$TMP/td" ]; then
     viol 1 "test_defect must be true (the bare word, once) when present"
   fi
 fi
-if [ "$TEST_DEFECT" = true ] && [ "$BATS_ROOTS" -gt 0 ]; then
-  viol 1 "test_defect plans name a Go root test, not a bats test"
-elif [ "$TEST_DEFECT" = true ]; then
+if [ "$TEST_DEFECT" = true ]; then
   if [ "$(grep -c . "$TMP/roots")" -ne 1 ]; then
     viol 1 "test_defect plans name exactly one root_test"
+  elif [ -s "$TMP/roots.ok" ] && [ "$BATS_ROOTS" -gt 0 ]; then
+    td_dir="$(cut -f1 "$TMP/roots.ok")"; td_name="$(cut -f2 "$TMP/roots.ok")"
+    case "$td_dir" in
+      tests/arb/*)
+        if bats_declares "$td_dir" "$td_name"; then TEST_FILE="$td_dir"
+        else viol 1 "test_defect bats root_test must be declared exactly once in a regular file at the base: $td_dir"; fi ;;
+      *) viol 1 "test_defect bats root_test must be in tests/arb/: $td_dir" ;;
+    esac
   elif [ -s "$TMP/roots.ok" ]; then
     td_dir="$(cut -f1 "$TMP/roots.ok")"; td_name="$(cut -f2 "$TMP/roots.ok")"
     td_re="$(printf '%s' "$td_dir" | sed 's/[.]/[.]/g')"
@@ -385,7 +417,9 @@ fi
 RACE=false
 awk 'NR == 1 { next } $0 == "---" { exit } /^race[ \t]*:/' "$TMP/plan.md" > "$TMP/race"
 if [ -s "$TMP/race" ]; then
-  if [ "$(wc -l < "$TMP/race")" -eq 1 ] && grep -qxE 'race:[[:blank:]]+(true|false)[[:blank:]]*' "$TMP/race"; then
+  if [ "$TEST_DEFECT" = true ] && [ "$BATS_ROOTS" -gt 0 ]; then
+    viol 1 "race is a Go-only declaration: a bats test_defect plan takes none"
+  elif [ "$(wc -l < "$TMP/race")" -eq 1 ] && grep -qxE 'race:[[:blank:]]+(true|false)[[:blank:]]*' "$TMP/race"; then
     [ "$TEST_DEFECT" = true ] || viol 1 "race requires a valid test_defect: true"
     ! grep -q true "$TMP/race" || RACE=true
   else

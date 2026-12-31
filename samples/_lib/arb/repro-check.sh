@@ -61,6 +61,9 @@
 #         touched), the root test is still defined in it (else
 #         root_test_not_defined), and all 20 runs passed (else
 #         repeat_not_green).
+# A bats root (decision 0203; the record's kind) is still defined only when
+# test_file is a regular file holding its one plain @test block (trust.sh
+# bats_root_block, the wiring gate's check).
 #
 # Exit 2: bad input (nothing printed). Exit 3: refused, nothing judged (no
 # evidence, record or approved plan, a dirty work tree, a moved base).
@@ -117,6 +120,7 @@ if [ "$DEFECT" = true ]; then
     refuse "the test_defect record names no test_file or not exactly one root test"
   R_DIR="$(jq -r '.root_tests[0].dir' "$TMP/plan.json")"
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
+  R_KIND="$(jq -r '.root_tests[0].kind // "go"' "$TMP/plan.json")"
 fi
 
 # repeat_evidence <head>: $TMP/rep.json, gates.sh --repeat's evidence for
@@ -263,7 +267,17 @@ if [ "$DEFECT" = true ]; then
   { tr '\000' '\n' < "$TMP/hist.z"; cat "$TMP/since"; } | LC_ALL=C grep -a . | LC_ALL=C sort -u |
     { LC_ALL=C grep -avxF -- "$TFILE" || true; } > "$TMP/touched"
   DEFINED=false
-  tg show "$ARB_HEAD:$TFILE" 2>/dev/null | grep -qE "^func $R_NAME\\(" && DEFINED=true
+  if [ "$R_KIND" = bats ]; then
+    # A regular file holding the one plain block the wiring gate accepts: a
+    # symlink's blob could spell one without being the suite that runs.
+    _td_ls="$(tg ls-tree "$ARB_HEAD" -- "$TFILE" 2>/dev/null)" || fail "cannot list $TFILE at $ARB_HEAD"
+    case "$_td_ls" in
+      "100644 blob "*|"100755 blob "*)
+        ! bats_root_block "$ARB_HEAD" "$TFILE" "$R_NAME" >/dev/null || DEFINED=true ;;
+    esac
+  else
+    tg show "$ARB_HEAD:$TFILE" 2>/dev/null | grep -qE "^func $R_NAME\\(" && DEFINED=true
+  fi
   jq -n --arg r "$RED" --arg h "$ARB_HEAD" --argjson d "$DESC" --argjson def "$DEFINED" \
     --argjson since "$(lines_json "$TMP/since")" --argjson t "$(lines_json "$TMP/touched")" '
     [ (if $d then empty else "not_descended" end),

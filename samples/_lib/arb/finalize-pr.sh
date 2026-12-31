@@ -44,9 +44,12 @@
 #     run is a slice run, so wiring must pass;
 #   - plan_sha256 naming an approved plan record of this run and base
 #     (trust.sh arb_load_plan);
-#   - when judge_required, a judge.json beside it (gates.sh --record-judge)
 #   - for a test_defect plan, a repeat.json beside it: 20 of 20 runs of the
-#     root test passed at this commit, run, base, plan and runner
+#     root test passed at this commit, run, base, plan and runner. The one
+#     bound root is a Go test {dir: <package dir>, name} or a bats test
+#     {dir: tests/arb/<file>.bats, name: <title>, kind: "bats"}; repeat.json
+#     names either as {dir, name}
+#   - when judge_required, a judge.json beside it (gates.sh --record-judge)
 #     for that sha, verdict pass, ruled on exactly the tamper findings beside
 #     it (findings_sha256), with a legitimate ruling for every judgeable
 #     finding and no forced void, by a judge whose family differs from the
@@ -240,7 +243,8 @@ if jq -e '.test_defect == true' "$TMP/plan.json" >/dev/null 2>&1; then
   jq -s -e --arg h "$H" --arg b "$INIT_BASE" --arg run "$INIT_RUN" --arg ps "$PLAN_SHA" \
     --slurpfile S "$EV/summary.json" --slurpfile P "$TMP/plan.json" '
     length == 1 and (.[0] | type == "object" and .head_sha == $h and .base_sha == $b and .run_id == $run
-      and .plan_sha256 == $ps and .runner == $S[0].runner and .root == $P[0].root_tests[0]
+      and .plan_sha256 == $ps and .runner == $S[0].runner
+      and .root == ($P[0].root_tests[0] | if .kind == "bats" then {dir, name} else . end)
       and .count == 20 and .complete == 20 and .passed == 20 and .failed == 0 and .incomplete == 0)' \
     "$EV/repeat.json" >/dev/null 2>&1 ||
     refuse "the root test did not pass 20 of 20 repeated runs at $H"
