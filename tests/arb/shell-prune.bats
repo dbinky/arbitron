@@ -42,6 +42,13 @@ T "b" {
   cd "$R" || return 1
 }
 
+# Whatever a failed test left running: the bystander and the suite's sleepers.
+teardown() {
+  local p
+  [ -z "${other:-}" ] || kill "$other" 2>/dev/null || true
+  [ ! -f "$T/pids" ] || while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$T/pids"
+}
+
 # suite <body>: commit <body> as tests/s.bats.
 suite() { commit_file "$R" tests/s.bats "$(printf '%s\n' "$1" | sed 's/^T /@test /')"; }
 
@@ -49,6 +56,13 @@ suite() { commit_file "$R" tests/s.bats "$(printf '%s\n' "$1" | sed 's/^T /@test
 batch() { printf '%s\n' "$@" > "$T/remove"; }
 
 A1='a1 says "apple" (.*) [x]|y'
+
+# patch <name> <file> <sed>: a patch in $T/p making that edit.
+patch() {
+  sed -i "$3" "$2"
+  git diff > "$T/p/$1.patch"
+  git checkout -q .
+}
 
 # state: everything in the caller's tree a command could change.
 state() { git -C "$R" status --porcelain --ignored; git -C "$R" for-each-ref; git -C "$R" rev-parse HEAD; }
@@ -75,7 +89,7 @@ refused() {
   batch "$A1" ""
   prune check tests/s.bats "$T/remove"
   [ "$status" -eq 0 ]
-  [ "$(j '. | tojson')" = "{\"removed\":[\"a1 says \\\"apple\\\" (.*) [x]|y\"],\"lost_lines\":[]}" ]
+  [ "$(j '. | tojson')" = "{\"removed\":[\"a1 says \\\"apple\\\" (.*) [x]|y\"],\"lost_lines\":[],\"untraced\":[]}" ]
 
   batch "$A1" a2
   prune check tests/s.bats "$T/remove"
@@ -90,7 +104,7 @@ refused() {
   : > "$T/remove"
   prune check tests/s.bats "$T/remove"
   [ "$status" -eq 0 ]
-  [ "$(j '. | tojson')" = '{"removed":[],"lost_lines":[]}' ]
+  [ "$(j '. | tojson')" = '{"removed":[],"lost_lines":[],"untraced":[]}' ]
 }
 
 @test "bad input is refused" {
@@ -119,6 +133,11 @@ CASES
   batch a2
   prune faults tests/s.bats "$T/remove" "$T/nopatches"
   refused "no *.patch files"
+
+  mkdir -p "$T/odd/dir.patch"
+  printf 'x\n' > "$T/odd/ok.patch"
+  prune faults tests/s.bats "$T/remove" "$T/odd"
+  refused "dir.patch is not a readable file"
 
   cd scripts
   run --separate-stderr bash "$PRUNE" check ../tests/s.bats "$T/empty"
@@ -165,17 +184,23 @@ T "other" { true; }'
   local body text
   : > "$T/empty"
   # The one test's body, then the message.
-  while IFS='|' read -r body text; do
+  while IFS='~' read -r body text; do
     echo "case: $body"
     suite "$(printf 'T "odd one" { %b; }' "$body")"
-    SHELL_PRUNE_TIMEOUT=8 prune check tests/s.bats "$T/empty"
+    SHELL_PRUNE_TIMEOUT=6 prune check tests/s.bats "$T/empty"
     refused "$text"
   done <<'CASES'
-false|did not pass
-true; }\nteardown_file() { false|did not finish
-sleep 30|time limit
-[ -z "$(sh -c 'echo $BASH_VERSION')" ]|tracing changed the result of: odd one
-sh -c 'set +x'|turns tracing off
+false~did not pass
+true; }\nteardown_file() { false~did not finish
+[ -z "$(sh -c 'echo $BASH_VERSION')" ] || sleep 30~traced suite ran past its time limit
+[ -z "$(sh -c 'echo $BASH_VERSION')" ]~tracing changed the result of: odd one
+sh -c 'set +x'~turns tracing off
+sh -c 'command set +x'~turns tracing off
+sh -c 'builtin set +x || :'~turns tracing off
+sh -c '\\set +x'~turns tracing off
+sh -c 'shopt -uo xtrace || :'~turns tracing off
+sh -c 'PS4=+'~turns tracing off
+cd "$BATS_TEST_TMPDIR"; echo : > g.sh; sh g.sh; rm g.sh~cannot find the script
 CASES
 }
 
@@ -192,28 +217,24 @@ T "b" { [ "$(sh scripts/pick.sh z)" = berry ]; }
 T "c" { [ -e "$BATS_FILE_TMPDIR/a2" ] || [ "$(sh scripts/order.sh)" = ok ]; }
 T "d" { [ "$(sh scripts/limit.sh)" = ok ]; }'
   mkdir "$T/p"
-  # patch <name> <file> <sed>: a patch making that edit.
-  patch() {
-    sed -i "$3" "$2"
-    git diff > "$T/p/$1.patch"
-    git checkout -q .
-  }
   patch kept scripts/pick.sh 's/berry/plum/'
   patch only-a2 scripts/order.sh 's/ok/bad/'
   patch unseen scripts/pick.sh 's/^if/# note\nif/'
   patch slow scripts/limit.sh 's/echo ok/sleep 60/'
   printf 'not a patch\n' > "$T/p/broken.patch"
+  printf '%s\n' '--- a/scripts/limit.sh' '+++ b/scripts/limit.sh' '@@ -1 +1 @@' '-echo ok' '+echo ok' \
+    > "$T/p/noop.patch"
   batch a2
-  SHELL_PRUNE_TIMEOUT=15 prune faults tests/s.bats "$T/remove" "$T/p"
+  SHELL_PRUNE_TIMEOUT=12 prune faults tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
-  [ "$(j '.patches | tojson')" = '["broken.patch","kept.patch","only-a2.patch","slow.patch","unseen.patch"]' ]
+  [ "$(j '.patches | tojson')" = '["broken.patch","kept.patch","noop.patch","only-a2.patch","slow.patch","unseen.patch"]' ]
   [ "$(j '.lost | tojson')" = '[]' ]
   [ "$(j '.not_caught_before | tojson')" = '["unseen.patch"]' ]
   # only-a2 is "caught" without a2 only by a test the full suite never failed.
-  [ "$(j '.incomplete | tojson')" = '["broken.patch","only-a2.patch","slow.patch"]' ]
+  [ "$(j '.incomplete | tojson')" = '["broken.patch","noop.patch","only-a2.patch","slow.patch"]' ]
 
   # With c gone too, nothing left can fail for it; kept stays caught by b.
-  rm "$T/p/broken.patch" "$T/p/slow.patch" "$T/p/unseen.patch"
+  rm "$T/p/broken.patch" "$T/p/noop.patch" "$T/p/slow.patch" "$T/p/unseen.patch"
   batch a2 c
   prune faults tests/s.bats "$T/remove" "$T/p"
   [ "$status" -eq 1 ]
@@ -231,10 +252,115 @@ T "d" { [ "$(sh scripts/limit.sh)" = ok ]; }'
   refused "cheat.patch changes a .bats or .bash file"
 }
 
-@test "a signal stops the run and removes its temporary copy" {
-  local sig pid i
+@test "every run starts from a fresh clone and an empty TMPDIR" {
+  # mark leaves a file in TMPDIR that alone makes uses run p.sh. The 1-ci fault
+  # commits a file in the clone, which k rejects.
+  commit_file "$R" scripts/p.sh 'echo ok'
+  commit_file "$R" scripts/z.sh 'echo ok'
+  commit_file "$R" scripts/ci.sh 'echo ok'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "mark" { touch "$TMPDIR/mark"; [ "$(sh scripts/p.sh)" = ok ]; }
+T "uses" { [ ! -e "$TMPDIR/mark" ] || [ "$(sh scripts/p.sh)" = ok ]; }
+T "z" { [ "$(sh scripts/z.sh)" = ok ]; }
+T "k" {
+  [ "$(sh scripts/ci.sh)" = ok ]
+  [ ! -e stray ]
+}'
+  batch mark
+  prune check tests/s.bats "$T/remove"
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/p.sh:1" ]
+
+  mkdir "$T/p"
+  patch 0-p scripts/p.sh 's/ok/bad/'
+  patch 1-ci scripts/ci.sh 's/echo ok/touch stray; git add stray; git commit -qm x; echo ok/'
+  patch 2-z scripts/z.sh 's/ok/bad/'
+  batch mark z
+  prune faults tests/s.bats "$T/remove" "$T/p"
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost | tojson')" = '["0-p.patch","2-z.patch"]' ]
+  [ "$(j '.incomplete | tojson')" = '[]' ]
+}
+
+@test "a relative source is found from the directory it was sourced in" {
+  commit_file "$R" scripts/a/lib.sh 'echo a'
+  commit_file "$R" scripts/b/lib.sh 'echo b'
+  # The script is named relatively and then moves away from where it started.
+  commit_file "$R" scripts/load.sh 'cd "$1"
+. ./lib.sh
+cd /
+echo done'
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "ta" { sh scripts/load.sh scripts/a; }
+T "tb" { sh scripts/load.sh scripts/b; }'
+  batch ta
+  prune check tests/s.bats "$T/remove"
+  [ "$status" -eq 1 ]
+  [ "$(j '.lost_lines | join(" ")')" = "scripts/a/lib.sh:1" ]
+}
+
+@test "a removed test that runs no traced line is refused" {
+  commit_file "$R" scripts/x.sh 'echo x'
+  # The text of sh -c is not a script file, functions in it included.
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "by bash" { bash scripts/x.sh; }
+T "by text" {
+  sh -c "f() { :; }; f"
+}
+T "by sh" { sh scripts/x.sh; }'
+  batch "by bash" "by text" "by sh"
+  prune check tests/s.bats "$T/remove"
+  refused "every test"
+  suite '
+setup() { cd "$BATS_TEST_DIRNAME/.."; }
+T "by bash" { bash scripts/x.sh; }
+T "by text" {
+  sh -c "f() { :; }; f"
+}
+T "by sh" { sh scripts/x.sh; }
+T "stays" { sh scripts/x.sh; }'
+  prune check tests/s.bats "$T/remove"
+  [ "$status" -eq 1 ]
+  [ "$(j '.untraced | tojson')" = '["by bash","by text"]' ]
+  [ "$(j '.lost_lines | tojson')" = '[]' ]
+}
+
+# gone: every process the suite left behind is dead.
+gone() {
+  local p i
+  [ -s "$T/pids" ]
+  while read -r p; do
+    for ((i = 0; i < 50; i++)); do
+      [[ "$(ps -o stat= -p "$p")" == [!Z]* ]] || break
+      sleep 0.1
+    done
+    [[ "$(ps -o stat= -p "$p")" != [!Z]* ]]
+  done < "$T/pids"
+  rm "$T/pids"
+}
+
+@test "no run leaves a process behind, and no other process is touched" {
+  local sig pid i leave
   : > "$T/empty"
-  suite "T \"slow\" { touch '$T/started'; sleep 60; }"
+  sleep 120 3>&- &
+  other=$!
+  # A child that ignores TERM and holds none of the run's files.
+  leave="bash -c 'trap \"\" TERM; echo \$\$ >> $T/pids; exec sleep 60' >/dev/null 2>&1 3>&- & until [ -s $T/pids ]; do sleep 0.1; done"
+
+  suite "T \"ends\" { $leave; }"
+  prune check tests/s.bats "$T/empty"
+  [ "$status" -eq 0 ]
+  gone
+
+  suite "T \"slow\" { $leave; sleep 30; }"
+  SHELL_PRUNE_TIMEOUT=6 prune check tests/s.bats "$T/empty"
+  refused "ran past its time limit"
+  gone
+
+  suite "T \"slow\" { $leave; touch '$T/started'; sleep 60; }"
   for sig in INT TERM HUP; do
     rm -f "$T/started"
     env --default-signal=INT bash "$PRUNE" check tests/s.bats "$T/empty" > "$T/out" 2> "$T/err" 3>&- &
@@ -250,5 +376,8 @@ T "d" { [ "$(sh scripts/limit.sh)" = ok ]; }'
     [ "$status" -eq 2 ]
     [ ! -s "$T/out" ]
     [ -z "$(ls -A "$TMPDIR")" ]
+    gone
   done
+
+  kill -0 "$other"
 }
