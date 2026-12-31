@@ -27,9 +27,11 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 ## Resuming a work branch
 
 Before it reuses or replaces an existing work tree, `init.sh` refuses a detached
-HEAD and any staged, unstaged or untracked change (ignored paths apart), whether
-or not a merge is needed (record 0204). Nothing is fetched, replaced or written.
-Index flags and stale stat data do not hide an edit.
+HEAD, an existing merge in progress, and any staged, unstaged or untracked change
+(ignored paths apart), including inside an initialized submodule, whether or not
+a merge is needed (record 0204). Nothing is fetched, replaced or written. Index
+flags and stale stat data do not hide an edit; submodules are inspected through a
+clean view, and unsafe or failed submodule inspection fails closed.
 
 On both resume paths `init.sh` merges the fetched target into `arb/<slug>`
 before it reports success (decision 0201). A fresh clone uses its own
@@ -60,9 +62,9 @@ none of them decides the merge:
 
 Each of these failures exits 1 with no output and a reason on stderr, which halts
 the run for a decision. No hook, signer, fetch or transport runs. Init also
-exits 1 without merging when a merge is already in progress, or when the git
-directory or its HEAD, refs, objects, index or reflog would lead a write outside
-the workspace (symbolic links included).
+exits 1 when a merge is already in progress, or when the git directory or its
+HEAD, refs, objects, index or reflog would lead a write outside the workspace
+(symbolic links included).
 
 ## Trust model
 

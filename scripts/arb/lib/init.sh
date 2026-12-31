@@ -26,11 +26,13 @@
 #   - else the clone is made fresh; if origin has arb/<slug> it is checked out
 #     (resumed), otherwise arb/<slug> is cut from origin/<target>.
 # An existing work tree at work_dir is inspected before anything else (record
-# 0204): a detached HEAD, or any staged, unstaged or untracked change (ignored
-# paths apart), exits 1 for a decision before anything is fetched, replaced or
+# 0204): a detached HEAD, an existing merge in progress, or any staged, unstaged
+# or untracked change (ignored paths apart), including inside an initialized
+# submodule, exits 1 for a decision before anything is fetched, replaced or
 # written. The check reads through a private git directory, so no config,
-# attribute, filter, fsmonitor or hook of the work tree takes part in it, and
-# index flags and stat data cannot hide an edit.
+# attribute, filter, fsmonitor or hook of the work tree (or a submodule) takes
+# part in it, and index flags and stat data cannot hide an edit. Unsafe or
+# failed submodule inspection fails closed.
 # A resumed branch (both resume paths) that lacks the target's tip is merged
 # with it (decision 0201), so the doer and gates work on the merged tree. The
 # target is the fresh clone's origin/<target>, or on reuse the trusted fetch's.
@@ -227,9 +229,93 @@ seen_at() {
   printf '%s\n' "$1" > "$SEEN/HEAD" || fail "cannot create the scratch repository"
 }
 
+# list_gitlinks <commit> <out>: every gitlink in <commit>, as
+# "<commit> <base64 path>" lines.
+list_gitlinks() {
+  _t="$(mktemp "$SCR/tree.XXXXXX")" || fail "cannot inspect the work tree"
+  cg ls-tree -r -z --full-tree --format='%(objectmode) %(objectname) %(path)' "$1" > "$_t" ||
+    fail "cannot inspect the work tree"
+  # shellcheck disable=SC2016 # the snippet runs in the inner sh.
+  xargs -0 sh -c '
+    for r; do
+      case "$r" in "160000 "*) ;; *) continue ;; esac
+      rest="${r#160000 }"
+      obj="${rest%% *}"
+      path="${rest#* }"
+      enc="$(printf "%s" "$path" | base64 | tr -d "\n")" || exit 1
+      printf "%s %s\n" "$obj" "$enc"
+    done' sh < "$_t" > "$2" || fail "cannot inspect the work tree"
+  rm -f "$_t"
+}
+
+# inspect_submodule <work tree> <recorded commit> <relative path>: check one
+# initialized submodule through a clean view of its HEAD, index, objects and
+# work tree, so its own config, attributes and commands cannot take part.
+inspect_submodule() {
+  _sub="$1"; _expected="$2"; _rel="$3"; _root="$WORK"
+  if [ ! -e "$_sub" ] && [ ! -L "$_sub" ]; then return 0; fi
+  if [ -L "$_sub" ] || [ ! -d "$_sub" ]; then
+    fail "the work tree at $_root is not clean: submodule $_rel is not a directory"
+  fi
+  if [ ! -e "$_sub/.git" ] && [ ! -L "$_sub/.git" ]; then return 0; fi
+  [ ! -L "$_sub/.git" ] ||
+    fail "cannot safely inspect submodule $_rel: its .git is a symbolic link"
+  _sgd="$(ng -C "$_sub" rev-parse --path-format=absolute --git-dir)" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  _scd="$(ng -C "$_sub" rev-parse --path-format=absolute --git-common-dir)" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  _sfmt="$(ng -C "$_sub" rev-parse --show-object-format)" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  _ws="$(physical "$WS")" || fail "cannot inspect the work tree at $_root"
+  _pgd="$(physical "$_sgd")" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  _pcd="$(physical "$_scd")" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  case "$_pgd/" in "${_ws%/}"/?*) ;; *)
+    fail "cannot safely inspect submodule $_rel: its git directory is outside the workspace" ;; esac
+  case "$_pcd/" in "${_ws%/}"/?*) ;; *)
+    fail "cannot safely inspect submodule $_rel: its git directory is outside the workspace" ;; esac
+  for _p in "$_pgd/index" "$_pgd/HEAD" "$_pcd/objects" "$_pcd/objects/pack" \
+    "$_pcd/refs" "$_pcd/packed-refs"; do
+    [ ! -L "$_p" ] || fail "cannot safely inspect submodule $_rel: '$_p' is a symbolic link"
+  done
+  _shead="$(ng GIT_DIR="$_pgd" GIT_COMMON_DIR="$_pcd" GIT_OPTIONAL_LOCKS=0 \
+    rev-parse --verify -q 'HEAD^{commit}')" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  [ "$_shead" = "$_expected" ] ||
+    fail "the work tree at $_root is not clean: submodule $_rel is not at its recorded commit"
+  WORK="$_sub"; GD="$_pgd"; CD="$_pcd"; FMT="$_sfmt"
+  seen_at "$_shead"
+  INDEX="$GD/index"
+  cg status --porcelain --untracked-files=all --ignore-submodules=dirty > "$SCR/sub-status" ||
+    fail "cannot inspect the work tree at $_root: submodule $_rel"
+  if [ -s "$SCR/sub-status" ]; then
+    cat "$SCR/sub-status" >&2
+    fail "the work tree at $_root is not clean: submodule $_rel"
+  fi
+  tracked_match "$_shead"
+  check_submodules "$_sub" "$_shead"
+}
+
+# check_submodules <work tree> <commit>: inspect every initialized submodule
+# work tree under the clean view, recursively, failing closed on any failure.
+check_submodules() {
+  INDEX="$GD/index"
+  _gl="$(mktemp "$SCR/gitlinks.XXXXXX")" || fail "cannot inspect the work tree"
+  list_gitlinks "$2" "$_gl"
+  while IFS=' ' read -r _obj _enc; do
+    _subpath="$(printf '%s' "$_enc" | base64 -d; printf x)" || fail "cannot inspect the work tree"
+    _subpath="${_subpath%x}"
+    ( inspect_submodule "$1/$_subpath" "$_obj" "$_subpath" ) || exit 1
+  done < "$_gl"
+  rm -f "$_gl"
+}
+
 # check_clean: the work tree at its HEAD has no change of any kind.
 check_clean() {
   _head="$(gx -C "$WORK" rev-parse --verify -q 'HEAD^{commit}')" || fail "cannot read HEAD in $WORK"
+  [ ! -e "$GD/MERGE_HEAD" ] && [ ! -L "$GD/MERGE_HEAD" ] ||
+    fail "a merge is already in progress in $WORK"
   seen_at "$_head"
   INDEX="$GD/index"
   cg status --porcelain --untracked-files=all --ignore-submodules=dirty > "$SCR/status" ||
@@ -239,6 +325,9 @@ check_clean() {
     fail "the work tree at $WORK is not clean; not merging or replacing it"
   fi
   tracked_match "$_head"
+  # The checks above ignore dirty submodule work trees so git never recurses
+  # into their config; inspect each initialized submodule under the clean view.
+  check_submodules "$WORK" "$_head"
 }
 
 # inspect_work: halts on a detached or unclean work tree, writing nothing in it.

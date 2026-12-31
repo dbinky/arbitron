@@ -1748,6 +1748,106 @@ other_identity() {
   [ ! -e "$WS/work/a.txt" ]
 }
 
+@test "dirty submodules halt init without changes" {
+  local before
+  mkrepo "$T/subrepo"
+  git -C "$T/subrepo" config user.name seed
+  git -C "$T/subrepo" config user.email seed@example.com
+  commit_file "$T/subrepo" sub.txt base
+  git -C "$T/seed" config user.name seed
+  git -C "$T/seed" config user.email seed@example.com
+  git -C "$T/seed" -c protocol.file.allow=always submodule add -q "$T/subrepo" sm
+  git -C "$T/seed" commit -q -m add-submodule
+  push_from_seed main
+
+  WS="$T/sub"; mkdir -p "$WS"
+  init_lib
+  [ "$status" -eq 0 ]
+  git -C "$WS/work" -c protocol.file.allow=always submodule update -q --init
+  [ -f "$WS/work/sm/sub.txt" ]
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+
+  # The submodule's own config must neither run nor hide its changes.
+  git -C "$WS/work/sm" config core.fsmonitor "touch $T/SUBMOD_FSMON; false"
+  git -C "$WS/work/sm" config status.showUntrackedFiles no
+
+  echo dirty >> "$WS/work/sm/sub.txt"
+  before="$(snapshot)"
+  init_lib
+  refused "is not clean"
+  [ "$(snapshot)" = "$before" ]
+  [ ! -e "$T/SUBMOD_FSMON" ]
+
+  git -C "$WS/work/sm" -c core.fsmonitor=false checkout -q -- sub.txt
+  echo untracked > "$WS/work/sm/extra.txt"
+  before="$(snapshot)"
+  init_lib
+  refused "is not clean"
+  [ "$(snapshot)" = "$before" ]
+  [ ! -e "$T/SUBMOD_FSMON" ]
+
+  rm "$WS/work/sm/extra.txt"
+  git -C "$WS/work/sm" -c core.fsmonitor=false update-index --assume-unchanged sub.txt
+  echo hidden >> "$WS/work/sm/sub.txt"
+  before="$(snapshot)"
+  init_lib
+  refused "is not clean"
+  [ "$(snapshot)" = "$before" ]
+  git -C "$WS/work/sm" -c core.fsmonitor=false update-index --no-assume-unchanged sub.txt
+  git -C "$WS/work/sm" -c core.fsmonitor=false checkout -q -- sub.txt
+
+  # On a different branch the work tree would be replaced; a dirty submodule
+  # must still halt before anything is removed.
+  git -C "$WS/work" checkout -q -b elsewhere
+  echo untracked > "$WS/work/sm/extra.txt"
+  before="$(snapshot)"
+  init_lib
+  refused "is not clean"
+  [ "$(snapshot)" = "$before" ]
+  [ -f "$WS/work/sm/extra.txt" ]
+
+  rm "$WS/work/sm/extra.txt"
+  git -C "$WS/work" checkout -q arb/feat-x
+  mv "$WS/work/sm/.git" "$WS/work/sm/.git.bak"
+  printf 'gitdir: %s\n' "$T/missing-submodule-git-dir" > "$WS/work/sm/.git"
+  before="$(snapshot)"
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -n "$stderr" ]
+  [ "$(snapshot)" = "$before" ]
+  mv "$WS/work/sm/.git.bak" "$WS/work/sm/.git"
+}
+
+@test "an existing merge is refused on a no-op resume and before replacement" {
+  local before
+  WS="$T/noop"; mkdir -p "$WS"
+  init_lib
+  [ "$status" -eq 0 ]
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  git -C "$WS/work" rev-parse HEAD > "$(git -C "$WS/work" rev-parse --git-path MERGE_HEAD)"
+  before="$(snapshot)"
+  init_lib
+  refused 'already in progress'
+  [ "$(snapshot)" = "$before" ]
+  [ "$(git -C "$WS/work" rev-parse MERGE_HEAD)" = "$OLD" ]
+
+  WS="$T/replace"; mkdir -p "$WS"
+  init_lib
+  [ "$status" -eq 0 ]
+  git -C "$WS/work" checkout -q -b elsewhere
+  OLD="$(git -C "$WS/work" rev-parse HEAD)"
+  git -C "$WS/work" rev-parse HEAD > "$(git -C "$WS/work" rev-parse --git-path MERGE_HEAD)"
+  before="$(snapshot)"
+  init_lib
+  refused 'already in progress'
+  [ "$(snapshot)" = "$before" ]
+  [ "$(git -C "$WS/work" rev-parse MERGE_HEAD)" = "$OLD" ]
+}
+
 @test "conflict halts with branch and work tree untouched" {
   write_identity "$ARB_TRUSTED_ROOT"
   conflicting_reuse
