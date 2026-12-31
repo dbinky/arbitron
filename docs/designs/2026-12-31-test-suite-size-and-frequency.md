@@ -131,9 +131,11 @@ browser. A comparison of both runs' results in a green CI log (decision 0213)
 found that every test that passes in the first run also passes in the second,
 except five `TestBrowserGate_*` tests, which skip themselves when a browser is
 required. Those keep their own line in the first step. `make test` is unchanged.
+Accepted cost (0213): apart from those five tests, the first Go step no longer
+covers these two packages, so a failure there shows up later in the job.
 
-**Accepted cost:** a break outside the affected set appears at the full gate
-instead of mid-slice, and costs an extra pass.
+**Accepted cost (A1 and A2):** a break outside the affected set appears at the
+full gate instead of mid-slice, and costs an extra pass.
 
 ## Part B: prune
 
