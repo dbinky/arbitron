@@ -23,10 +23,16 @@
 # it that failed in any run, as passed. A run that
 # exits 0 but reports a failure is a failure.
 #
-# Flags are an allowlist: -count=1, -race, -v, -timeout <d> or -timeout=<d>.
+# Flags are an allowlist: -count=1, -race, -v, -timeout <d> or -timeout=<d>,
+# and -except <./package dir>.
 # Packages must start with ./. GOFLAGS as go sees it (including `go env -w`)
 # may hold only -mod=, -buildvcs=, -trimpath and -tags=. Anything else exits 2
 # before go runs. A failure to capture or parse go's events exits 3.
+# -except, repeatable, is allowed only when the package list is exactly ./...:
+# go test then gets every package `go list ./...` names, in its order, but the
+# excepted ones. An excepted directory that list does not name, or nothing left
+# to run, exits 2; a `go list ./...` that fails or names nothing exits 3. No
+# test runs in either case.
 # Output: the readable test output, streamed as go prints it, and one line per
 # verdict: `go-test-rerun: flaky: <pkg> <test> ...` or
 # `go-test-rerun: failed every time: <pkg> <test>`.
@@ -37,18 +43,24 @@ say() { echo "go-test-rerun: $*"; }
 usage() { say "$1"; exit 2; }
 die() { say "$1"; exit 3; }
 
-FLAGS=() RERUN=() PKGS=()
+FLAGS=() RERUN=() PKGS=() EXCEPT=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -count=1) FLAGS+=("$1") ;;
     -race|-v|-timeout=?*) FLAGS+=("$1"); RERUN+=("$1") ;;
     -timeout) [ $# -ge 2 ] || usage "-timeout needs a value"; FLAGS+=("$1" "$2"); RERUN+=("$1" "$2"); shift ;;
+    -except)
+      [ $# -ge 2 ] || usage "-except needs a value"
+      [[ "$2" == ./* && "$2" != *...* ]] || usage "-except takes a package directory, not $2"
+      EXCEPT+=("$2"); shift ;;
     ./*) PKGS+=("$1") ;;
-    *) usage "not allowed: $1 (flags: -count=1 -race -v -timeout; packages: ./...)" ;;
+    *) usage "not allowed: $1 (flags: -count=1 -race -v -timeout -except; packages: ./...)" ;;
   esac
   shift
 done
 [ "${#PKGS[@]}" -gt 0 ] || usage "no packages"
+[ "${#EXCEPT[@]}" -eq 0 ] || [ "${PKGS[*]}" = "./..." ] \
+  || usage "-except needs the package list to be exactly ./..."
 # GOFLAGS as go sees it (the environment, else `go env -w`): every token must
 # be a flag that cannot change which tests run, or whether they run.
 goflags="$(go env GOFLAGS)" || usage "cannot read GOFLAGS from go env"
@@ -60,6 +72,24 @@ for tok in "${toks[@]}"; do
     *) usage "GOFLAGS has $tok (allowed: -mod= -buildvcs= -trimpath -tags=)" ;;
   esac
 done
+
+# Replace ./... with the packages go list names, less the excepted ones. Any
+# doubt stops here: falling back to ./... would run what was to be left out.
+if [ "${#EXCEPT[@]}" -gt 0 ]; then
+  all="$(go list ./...)" || die "go list ./... failed"
+  [ -n "$all" ] || die "go list ./... named no packages"
+  declare -A drop=()
+  for e in "${EXCEPT[@]}"; do
+    p="$(go list "$e")" && grep -Fxq -- "$p" <<< "$all" \
+      || usage "-except $e: not a package that go list ./... names"
+    drop["$p"]=1
+  done
+  PKGS=()
+  while IFS= read -r p; do
+    [ -n "${drop[$p]:-}" ] || PKGS+=("$p")
+  done <<< "$all"
+  [ "${#PKGS[@]}" -gt 0 ] || usage "no packages left after -except"
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

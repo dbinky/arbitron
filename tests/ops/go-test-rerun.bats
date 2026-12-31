@@ -467,3 +467,72 @@ fakego() {
   [ "$status" -eq 1 ]
   [ "$(runs a.F)" -eq 1 ]
 }
+
+@test "-except leaves the named package out and runs the rest" {
+  local real; real="$(command -v go)"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/bash\n[ "$1" != test ] || printf "%%s\\n" "$*" >> "$GTR_STATE/argv"\nexec %q "$@"\n' "$real" > "$BATS_TEST_TMPDIR/bin/go"
+  chmod +x "$BATS_TEST_TMPDIR/bin/go"
+  pkg a 'func TestFlaky(t *testing.T) { if bump(t, "F") == 1 { t.Fatal("x") } }'
+  pkg b 'func TestB(t *testing.T) { bump(t, "B"); t.Fatal("left out") }'
+  pkg c 'func TestC(t *testing.T) { bump(t, "C"); t.Fatal("left out") }'
+  pkg d 'func TestD(t *testing.T) { bump(t, "D") }'
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 -except ./b -except ./c/ ./...
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"flaky: ex.com/m/a TestFlaky"* ]]
+  [ "$(sed -n 1p "$GTR_STATE/argv")" = "test -json -count=1 ex.com/m/a ex.com/m/d" ]
+  [ "$(runs b.B)" -eq 0 ]
+  [ "$(runs c.C)" -eq 0 ]
+  [ "$(runs d.D)" -eq 1 ]
+}
+
+@test "-except with an unknown package exits 2 before any test runs" {
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  # Loads by name, but ./... does not include it.
+  pkg testdata/hidden 'func TestH(t *testing.T) {}'
+  local args want
+  while IFS='|' read -r args want; do
+    # shellcheck disable=SC2086
+    run "$SCRIPT" -count=1 $args ./...
+    [ "$status" -eq 2 ] || { echo "status $status for: $args"; return 1; }
+    [[ "$output" == *"go-test-rerun: $want"* ]] || { echo "for $args: $output"; return 1; }
+  done <<'TABLE'
+-except ./nope|-except ./nope: not a package
+-except ./testdata/hidden|-except ./testdata/hidden: not a package
+-except ./a/...|-except takes a package directory
+-except ex.com/m/a|-except takes a package directory
+-except ./a|no packages left
+TABLE
+  [ "$(runs a.A)" -eq 0 ]
+}
+
+@test "-except without ./... exits 2" {
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  local args want
+  while IFS='|' read -r args want; do
+    # shellcheck disable=SC2086
+    run "$SCRIPT" $args
+    [ "$status" -eq 2 ] || { echo "status $status for: $args"; return 1; }
+    [[ "$output" == *"go-test-rerun: $want"* ]] || { echo "for $args: $output"; return 1; }
+  done <<'TABLE'
+-except ./a ./a/|-except needs the package list to be exactly ./...
+-except ./a ./... ./a/|-except needs the package list to be exactly ./...
+-except ./a|no packages
+./... -except|-except needs a value
+TABLE
+  [ "$(runs a.A)" -eq 0 ]
+}
+
+@test "-except stops when go list fails" {
+  fakego 'if [ "$1 $2" = "list ./..." ]; then eval "$GTR_LIST"; fi; exec "$real" "$@"'
+  pkg a 'func TestA(t *testing.T) { bump(t, "A") }'
+  pkg b 'func TestB(t *testing.T) {}'
+  local list
+  # A failure after partial output, then a success that names nothing.
+  for list in 'echo ex.com/m/a; exit 1' 'exit 0'; do
+    GTR_LIST="$list" PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$SCRIPT" -count=1 -except ./b ./...
+    [ "$status" -eq 3 ] || { echo "status $status for: $list"; return 1; }
+    [[ "$output" == *"go-test-rerun: go list ./... "* ]] || { echo "for $list: $output"; return 1; }
+  done
+  [ "$(runs a.A)" -eq 0 ]
+}

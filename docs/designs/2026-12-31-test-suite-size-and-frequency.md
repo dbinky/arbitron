@@ -127,8 +127,10 @@ them all. The gate's detail names the suites chosen and why.
 
 **A3. One `cmd/arbitron` run in CI.** The first Go step leaves out
 `cmd/arbitron` and `adapter/renderreview`, which `test-render` runs whole with a
-browser. Before landing, prove from both runs' JSON results that every test that
-passes in the first run also runs in the second. `make test` is unchanged.
+browser. A comparison of both runs' results in a green CI log (decision 0213)
+found that every test that passes in the first run also passes in the second,
+except five `TestBrowserGate_*` tests, which skip themselves when a browser is
+required. Those keep their own line in the first step. `make test` is unchanged.
 
 **Accepted cost:** a break outside the affected set appears at the full gate
 instead of mid-slice, and costs an extra pass.

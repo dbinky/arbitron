@@ -6,9 +6,35 @@ bats_require_minimum_version 1.5.0
   cd "$BATS_TEST_DIRNAME/../.."
   run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
   [ "$status" -eq 0 ]
-  set -- scripts/ops/go-test-rerun.sh -timeout 60m ./...
+  set -- scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./...
   grep -Fxq -- "$*" <<< "$output"
   [[ "$output" != *"-timeout 30m"* ]]
+}
+
+@test "the CI go test run leaves the browser packages to test-render" {
+  cd "$BATS_TEST_DIRNAME/../.."
+  run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
+  [ "$status" -eq 0 ]
+  [ "$(grep -F go-test-rerun.sh <<< "$output")" = "scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./..." ]
+  run --separate-stderr make --no-print-directory -n -o ui test-render
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" ./adapter/renderreview/ "* ]]
+  [[ "$output" == *" ./cmd/arbitron/ "* ]]
+}
+
+@test "the CI go test run keeps the tests that need no browser" {
+  cd "$BATS_TEST_DIRNAME/../.."
+  run --separate-stderr make --no-print-directory -n -o check-ui-fresh test-go-fresh-ui
+  [ "$status" -eq 0 ]
+  grep -Fxq -- "go test -timeout 60m -run '^TestBrowserGate_' ./adapter/renderreview/ ./cmd/arbitron/" <<< "$output"
+}
+
+@test "a failure in the tests that need no browser fails the CI run" {
+  stubs ""
+  export GO_BODY='[ $n -eq 1 ] && { echo "{\"Action\":\"pass\",\"Package\":\"example.com/m\"}"; exit 0; }; exit 1'
+  run make --no-print-directory -o ui test-go-fresh-ui
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$CALLS")" -eq 2 ]
 }
 
 @test "the local test target keeps its thirty minute limit" {
@@ -31,6 +57,13 @@ stubs() {
   cat > "$BATS_TEST_TMPDIR/bin/go" <<'GO'
 #!/bin/sh
 [ "$1" = env ] && exit 0
+if [ "$1" = list ]; then
+  case "$2" in
+    ./...) printf 'example.com/m%s\n' "" /adapter/renderreview /cmd/arbitron ;;
+    *) echo "example.com/m/${2#./}" ;;
+  esac
+  exit 0
+fi
 echo "$*" >> "$CALLS"
 n=$(($(wc -l < "$CALLS")))
 eval "$GO_BODY"
@@ -62,9 +95,10 @@ event() {
   export GO_BODY
   run make --no-print-directory -o ui test-go-fresh-ui
   [ "$status" -eq 0 ]
-  [ "$(sed -n 1p "$CALLS")" = "test -json -timeout 60m ./..." ]
+  [ "$(sed -n 1p "$CALLS")" = "test -json -timeout 60m example.com/m" ]
   [ "$(sed -n 2p "$CALLS")" = 'test -json -timeout 60m -count=1 -run ^TestF$ example.com/m' ]
-  [ "$(wc -l < "$CALLS")" -eq 2 ]
+  [ "$(sed -n 3p "$CALLS")" = 'test -timeout 60m -run ^TestBrowserGate_ ./adapter/renderreview/ ./cmd/arbitron/' ]
+  [ "$(wc -l < "$CALLS")" -eq 3 ]
 }
 
 @test "a package that reaches the CI limit fails the run with no re-run" {
@@ -83,7 +117,7 @@ event() {
   cd "$BATS_TEST_DIRNAME/../.."
   run --separate-stderr make --no-print-directory -n test-gate
   [ "$status" -eq 0 ]
-  [ "$(grep -c -- 'go-test-rerun\.sh -timeout 60m \./\.\.\.$' <<< "$output")" -eq 1 ]
+  [ "$(grep -c -- 'go-test-rerun\.sh -timeout 60m -except \./adapter/renderreview -except \./cmd/arbitron \./\.\.\.$' <<< "$output")" -eq 1 ]
   [ "$(grep -c -- '-timeout 90m$' <<< "$output")" -eq 1 ]
   [[ "$output" != *"-timeout 30m"* ]]
 }
