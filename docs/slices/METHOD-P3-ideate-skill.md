@@ -51,7 +51,7 @@ This slice runs only after the 0120 gate change is merged and live.
 
 ## Task 1: Test and write the ideate skill
 
-- [ ] Add the root test `tests/arb/plugin-skill-ideate.bats:the ideate skill file loads and names the shared idea doc template and the goal handoff`
+- [x] Add the root test `tests/arb/plugin-skill-ideate.bats:the ideate skill file loads and names the shared idea doc template and the goal handoff`
   in a new file `tests/arb/plugin-skill-ideate.bats`, which `load`s `plugin_skill` and `cd`s to the
   repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the ideate skill file loads and names the shared idea doc template and the goal handoff" {` runs `[ -f plugin/skills/ideate/SKILL.md ]` (the literal path as a command argument, which is how the wiring gate finds it in the body), then sets `f=plugin/skills/ideate/SKILL.md`, and then
@@ -65,8 +65,8 @@ This slice runs only after the 0120 gate change is merged and live.
   to be followed, before the end of the file, by a fenced block (the goal
   template) that names one epic;
   and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-skill-ideate.bats` and confirm the root test fails.
-- [ ] Write `plugin/skills/ideate/SKILL.md`: when to use it; how to brainstorm
+- [x] Run `bats tests/arb/plugin-skill-ideate.bats` and confirm the root test fails.
+- [x] Write `plugin/skills/ideate/SKILL.md`: when to use it; how to brainstorm
   (grounded in the repository, one question at a time, no plan until the
   owner says "make it happen"); the idea doc, written from the shared
   skeleton `samples/_lib/idea-doc-skeleton.md` (linked, not copied) to
@@ -74,4 +74,4 @@ This slice runs only after the 0120 gate change is merged and live.
   to `charter`; and the handoff, built with the `goal` skill: the exact line
   `Type this as your goal statement:` followed by the one-epic goal in a
   fenced block, as the last thing the skill prints.
-- [ ] Run `bats tests/arb/plugin-skill-ideate.bats` and `go test ./samples/ -count=1`; both pass.
+- [x] Run `bats tests/arb/plugin-skill-ideate.bats` and `go test ./samples/ -count=1`; both pass.
