@@ -4,7 +4,7 @@ title: Reuse passing gates for an identical commit
 depends_on: [gates-race-limit-and-seccomp]
 root_test: tests/arb/gates.bats:reuse returns the passing gate evidence across runs
 entry_point: scripts/arb/lib/gates.sh
-scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, scripts/arb/lib/finalize-pr.sh, scripts/arb/lib/epic-cycle.sh, scripts/arb/README.md, tests/arb/gates.bats, tests/arb/finalize-pr.bats, tests/arb/epic-cycle.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
+scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, scripts/arb/lib/finalize-pr.sh, scripts/arb/lib/epic-cycle.sh, samples/_lib/arb/gates.sh, samples/_lib/arb/trust.sh, samples/_lib/arb/finalize-pr.sh, scripts/arb/README.md, scripts/arb/RESIDUAL-RISKS.md, tests/arb/gates.bats, tests/arb/finalize-pr.bats, tests/arb/epic-cycle.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
 produces: []
 consumes: []
 ---
@@ -16,12 +16,12 @@ commit. From 2026-12-08 through planning, the ARB-review row ran 78 gates
 for about 42 hours. ARB-review already invokes `gates.sh` in full mode.
 The lookup and the writer belong in its existing check-mode entry point.
 
-Start the implementation on a base containing PR #316, including the race
-limit and the seccomp profile from `gates-race-limit-and-seccomp`. Check that
-those changes are in the trusted gate library used to judge this slice as
-well. Place the lookup before any suite runs, including any base or head
-race work. Leave sharding, test coverage and limits to the existing race
-gate. Decisions 0096, 0116 and 0120 govern how the slice is judged. The root
+The base holds race sharding (#316), the seccomp profile, test-defect mode
+with its bats roots (#425, decision 0203) and the 120-minute race limit (#452).
+Place the lookup before any suite runs, including any base or head
+race work: in `gates.sh`, after the tier, the changed paths and `race.dirs` are
+known and before the `build` gate. Leave sharding, test coverage and limits to
+the existing race gate. Decisions 0096, 0116 and 0120 govern how the slice is judged. The root
 runs the proposed script, and the outer gate judges the slice from the
 trusted library on the target. The usual library sync follows merge.
 
@@ -31,6 +31,34 @@ Decisions 0002 and 0034 govern the branch-code boundary and interpretation
 of test output. Decision 0063 governs fresh isolation reruns. Decisions 0133
 and 0143 govern the scripts gate's comparison where deployed. The bypass is
 for a complete pass, so these checks still apply on every fresh run.
+
+`gates.sh`, `trust.sh` and `finalize-pr.sh` have generated copies under
+`samples/_lib/arb/`; `epic-cycle.sh` has none. Run `make arb-samples` after
+changing any of the three and commit the copies with the change.
+
+## What must match
+
+A reusable pass is found by, and compared with, one `match` object. A new
+input that can decide whether a gate passes, or what it runs, belongs here.
+
+| Field | Source |
+|---|---|
+| `head`, `base` | HEAD fetched into the trusted repo; the init base, checked against the target now |
+| `tools` | SHA-256 per role of the bytes this run executes: `gates.sh`, `trust.sh`, `risk.sh`, `tamper-gate.sh`, `gate-container.sh`, `gate-seccomp.json`, `gate-reaper.sh`, and the shared tamper gate as resolved |
+| `image` | the immutable id of `ARB_GATE_IMAGE`, asked of the engine; the tag alone can move |
+| `gates` | every gate, in order (a part run has no lookup) |
+| `tier`, `race` | the effective tier, and whether the race gate would run on this diff |
+| `named_tests` | the caller's names, sorted and unique |
+| `limits` | go test and race time limits, race shard count and minimum, baseline OS, semaphore limit and timeout, container memory and CPUs, engine, module and npm cache paths |
+| `plan` | the approved record of the current run without `plan_sha256`, `plan_hash`, `plan_file`, `run_id` and `recorded_at`, so scope, roots, entry point, `test_defect`, `test_file` and `race` are all in it; and the digest of the approved plan with real task boxes normalized |
+
+The baseline is compared beside `match`, against the packages the recorded race
+run covered: sha, OS, architecture, the ordinary results, and the race results
+of those packages.
+
+Not matched, and why: the semaphore directory (it names a queue), the run's own
+paths, and the versions of host tools such as git, jq and perl, which this
+library has never recorded.
 
 ## Contract
 
@@ -47,15 +75,16 @@ for a complete pass, so these checks still apply on every fresh run.
   supplies a reusable pass. A full pass cannot satisfy a part request.
   `--record-baseline`, `--repeat` and `--record-judge` have no reuse lookup.
 - **Hash the tools that run.** Hash `gates.sh` and every trusted helper it
-  sources or invokes, directly or through another helper. On the #316 base,
-  check `trust.sh`, `risk.sh`, the ARB `tamper-gate.sh`, the effective shared
-  tamper gate, `gate-container.sh` and `gate-seccomp.json`. Resolve the shared
+  sources or invokes, directly or through another helper: the `tools` roles
+  above. Resolve the shared
   file with `arb_shared_gate`'s rules, including the file on the fetched
   target when configured with `@target`. Use a deterministic, unambiguous
   digest of helper roles and contents with checked read and hash status.
-  Bind the version to the actual bytes used in a fresh run. Pin the trusted
-  tools for the run or fall back to fresh-only if the version cannot be
-  bound. A move of the library or target must never label a result with a
+  Bind the version to the actual bytes used in a fresh run: a full check
+  with the container runner first copies the library files to a private
+  directory and executes that copy, resolves the shared gate once into the
+  run's evidence directory and passes that copy on, and runs the image by its
+  id. If any of these cannot be pinned, the run is fresh-only. A move of the library or target must never label a result with a
   mixture of versions. Keep checkout contents, logs and tool outputs out of
   the gate version.
 - **Check applicability.** A hit still needs the current run's validated
@@ -69,7 +98,9 @@ for a complete pass, so these checks still apply on every fresh run.
   the meaning of `[n/a]`. Use the current run's own approved plan SHA in
   its evidence. Check that the validated baseline coverage and results the
   pass depended on still agree. An added race section for an unrelated
-  package need not change the comparison.
+  package need not change the comparison. For that to be sound, the secrets
+  gate excuses a race baseline's test names only in the packages this diff
+  races.
 - **Write the pass.** Only `gates.sh`, after a fresh completed container run
   whose summary passes all selected gates, may publish a reusable record.
   Store it under the trusted root, outside all snapshots and any mount or
@@ -81,14 +112,19 @@ for a complete pass, so these checks still apply on every fresh run.
   Reject symlinks, special files, duplicate or missing fields, multiple JSON
   values and inconsistent evidence. Neither an ordinary historical summary
   nor a doer or workflow variable can supply a reuse entry. The test-only
-  host and custom runners cannot read or publish reusable passes.
+  host and custom runners cannot read or publish reusable passes. The layout
+  is `<trusted root>/reuse/<head>/{.lock,generation,<sha256 of match>.json}`.
+  A generation is a random token, never a counter: revoking deletes it, and a
+  token made later can never equal one a stale writer holds.
 - **Return the pass.** Serve the recorded gate results without invoking or
   splicing suites. Materialize the summary and host-generated tamper
   findings under `evidence/<run_id>/<head>/` for the receiving run, under
   the existing evidence lock. Bind the summary's run, evidence directory
   and plan SHA to that run and retain the producing run and generation in
-  private evidence there. Make a reused summary identifiable even if its
-  provenance becomes unreadable or goes missing. Publish the summary last,
+  private evidence there (`reuse.json`, with the hashes of the summary and
+  findings it vouches for). Make a reused summary identifiable even if its
+  provenance becomes unreadable or goes missing: it carries `reused_from`, the
+  producing run, which a fresh summary never has. Publish the summary last,
   after staging the provenance and findings. Keep the stdout JSON and
   ordinary evidence shape that ARB-review, `--record-judge` and
   `finalize-pr.sh` read. Keep raw suite
@@ -118,7 +154,9 @@ for a complete pass, so these checks still apply on every fresh run.
   reuse. Take the evidence run's lock before the shared lock, and keep both
   lock descriptors out of branch code.
 - **Run fresh on a miss.** Use `-count=1` for every result-bearing Go test
-  invocation, including base, head, race, shards, isolation and repeat.
+  invocation, including base, head, race, shards, isolation and repeat. The
+  suite's stubs told a re-run from a shard by that flag; they now go by the
+  package argument (an import path, not `./dir`).
   Keep the existing isolated container and read-only dependency cache
   rules. Compare fresh failures and allow baseline-derived secrets
   exemptions using only that invocation's validated baseline. Capture the
@@ -136,8 +174,8 @@ for a complete pass, so these checks still apply on every fresh run.
 
 ## Task 2. Reject incompatible or untrusted evidence
 
-- [ ] Add `reuse checks every trusted gate helper` in `tests/arb/gates.bats`. Start with a real pass through a temporary trusted copy of the library, making the container stub observable. Change one effective file at a time, including the entry script, the directly sourced and invoked helpers, the resolved shared gate, the container runner and the seccomp profile. Use valid harmless byte changes and reset between cases. Exercise both shared-gate resolution forms, and use a barrier to change a helper while the producer runs. Verify a changed or missing component, or a mixed-version run, never supplies a reusable pass under another version. For a miss assert fresh gate work or its ordinary missing-tool failure, not just the gate's exit status.
-- [ ] Add `reuse checks both commits and the current gate requirements`. Vary HEAD and base independently, leaving the alternative base a valid merge-base in the test's separate target fixture. Test a full request after a passing `--only` run, a part request after a full pass, different part gate lists, and an effective race change by raising the tier on a race-eligible fixture. Exercise changed approved scope or root tests, missing current approval, changed named tests, and a dirty tree or invalid base at the same head. Check launch counters and the real gate failures or refusals, using an actual changed requirement that would fail if old evidence were replayed.
+- [ ] Add `reuse checks every trusted gate helper` in `tests/arb/gates.bats`. Start with a real pass through a temporary trusted copy of the library, making the container stub observable. Change one effective file at a time, including the entry script, the directly sourced and invoked helpers, the resolved shared gate, the container runner, the reaper and the seccomp profile, and the image id behind an unchanged tag. Use valid harmless byte changes and reset between cases. Exercise both shared-gate resolution forms, and use a barrier to change a helper while the producer runs. Verify a changed or missing component, or a mixed-version run, never supplies a reusable pass under another version. For a miss assert fresh gate work or its ordinary missing-tool failure, not just the gate's exit status.
+- [ ] Add `reuse checks both commits and the current gate requirements`. Vary HEAD and base independently, leaving the alternative base a valid merge-base in the test's separate target fixture. Test a full request after a passing `--only` run, a part request after a full pass, different part gate lists, and an effective race change by raising the tier on a race-eligible fixture. Change each limit that is part of the match. Exercise changed approved scope or root tests, a test-defect record, missing current approval, changed named tests, and a dirty tree or invalid base at the same head. Check launch counters and the real gate failures or refusals, using an actual changed requirement that would fail if old evidence were replayed.
 - [ ] Add `reuse misses on broken or nonpassing trusted records`. Starting from a real pass, independently remove each matching field, provenance and required evidence, change the verdict, make the record unreadable, replace it with malformed or ambiguous JSON and test an unsafe path type. Assert the fresh work is actually done. Put a lookalike pass in the worktree fixture, workspace and stdin, and have a branch-side tool emit one as output. Assert the real fresh failure is still reported and no future pass can come from the lookalikes. Verify a host/custom run cannot prime a container hit. Run these focused tests before the remaining validation changes and see each catch its missing guard.
 - [ ] Complete the version and matching checks, validating the evidence and directory chain before trusting a read and verifying the tool bytes used for publication. Use `arb_strict_json` on the private record, and expose its existing host dependency to the reuse fixtures through the test PATH. Keep the shared-gate trust rules and pre-lookup refusals. Derive the version and evidence location entirely from trusted inputs. Run the focused tests and the root.
 
@@ -183,7 +221,8 @@ for a complete pass, so these checks still apply on every fresh run.
 
 ## Task 4. Keep fresh evidence independent of prior gate results
 
-- [ ] Add `fresh gates disable Go test result caching on every result run` in `tests/arb/gates.bats`. Force misses and cover baseline recording, head Go and race tests and their isolation reruns, with enough listed tests to take the #316 shard path. Assert each observed result-bearing `go test` includes `-count=1` and each requested suite or rerun actually ran. Exercise `--record-baseline` and `--repeat` through their normal invocations. First observe the missing flag on the fresh suite path.
+- [ ] Add `fresh gates disable Go test result caching on every result run` in `tests/arb/gates.bats`. Force misses and cover baseline recording, head Go and race tests and their isolation reruns, with enough listed tests to take the shard path. Assert each observed result-bearing `go test` includes `-count=1` and each requested suite or rerun actually ran. Exercise `--record-baseline` and `--repeat` through their normal invocations. First observe the missing flag on the fresh suite path.
 - [ ] Add `fresh gates use only this run validated baseline for exemptions`. First create a real pass with an ordinary or race baseline exemption, then require fresh execution for that head. In independent cases remove, replace or invalidate the applicable baseline and present an exemption in prior evidence, branch output or an unvalidated baseline. Use the existing secrets test harness with harmless scanner stubs for log findings, with no credential-shaped literals. Assert fresh runs reject exemptions absent from the run's validated data, and reject stale reuse after the validated baseline changes. Include a positive control with a currently valid exemption. Run the focused cases and observe the failures before changing the baseline reads.
-- [ ] Add `-count=1` at the shared Go result invocation on the #316 base and make the baseline command description reflect the actual invocation. Keep the current completeness checks and 0063 rerun policy. Validate and hold a private baseline view for current-run exemptions. Use the applicable base and race sections for the comparisons and the secrets check instead of reading them afresh from a mutable file. Run the focused tests, including the existing isolation, scripts and baseline tests.
-- [ ] Describe full passes, exact matching, provenance, misses, revocation and the dispatcher receipt check in the gate header and `scripts/arb/README.md`. Run the root alone, then `make test-arb`. Confirm both pass on the #316 base with the slice applied. Record any failure also present on the baseline with a `NOTE:` line and keep the suite and its timeouts intact.
+- [ ] Add `-count=1` at the shared Go result invocation (`go_test`) and make the baseline command description reflect the actual invocation. Keep the current completeness checks and 0063 rerun policy. Validate and hold a private baseline view for current-run exemptions. Use the applicable base and race sections for the comparisons and the secrets check instead of reading them afresh from a mutable file. Run the focused tests, including the existing isolation, scripts and baseline tests.
+- [ ] Describe full passes, exact matching, provenance, misses, revocation and the dispatcher receipt check in the gate header and `scripts/arb/README.md`. Run the root alone, then the suites for the changed library files. Record any failure also present on the baseline with a `NOTE:` line and keep the suite and its timeouts intact.
+- [ ] Run `make arb-samples`, then `cmp scripts/arb/lib/<file> samples/_lib/arb/<file>` for `gates.sh`, `trust.sh` and `finalize-pr.sh`, then `go test ./samples/ -run TestARBSamples_Root`. Expected: identical pairs and a pass. Commit the copies.
