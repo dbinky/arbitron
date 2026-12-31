@@ -202,20 +202,29 @@ func localTurnHold(key string, release func()) *turnLeaseHold {
 // holdTurnLease acquires key and starts renewal. A nil store (SetTurnLeases
 // never called) yields a local no-op hold: pre-Phase-4 behaviour.
 func holdTurnLease(ctx context.Context, store TurnLeaseStore, key string, ttl time.Duration) (context.Context, *turnLeaseHold, error) {
+	return holdTurnLeaseSplit(ctx, ctx, store, key, ttl)
+}
+
+// holdTurnLeaseSplit separates the bounded acquisition context from the
+// independent caller/lease lifetime. Existing callers pass the same context
+// for both. Resolution uses a deadline-bounded acquisition context and the
+// caller's unbounded lifetime, so retiring the first phase deadline cannot
+// stop lease renewal or the post-registration turn.
+func holdTurnLeaseSplit(acquireCtx, lifetimeCtx context.Context, store TurnLeaseStore, key string, ttl time.Duration) (context.Context, *turnLeaseHold, error) {
 	if store == nil {
-		return ctx, localTurnHold(key, func() {}), nil
+		return lifetimeCtx, localTurnHold(key, func() {}), nil
 	}
-	l, recovered := recoveredTurnLeaseFrom(ctx)
+	l, recovered := recoveredTurnLeaseFrom(acquireCtx)
 	if recovered && l.Key == key {
-		ctx = context.WithValue(ctx, recoveredLeaseKey{}, nil)
+		lifetimeCtx = context.WithValue(lifetimeCtx, recoveredLeaseKey{}, nil)
 	} else {
 		var err error
-		l, err = store.Acquire(ctx, key, ttl)
+		l, err = store.Acquire(acquireCtx, key, ttl)
 		if err != nil {
-			return ctx, nil, err
+			return lifetimeCtx, nil, err
 		}
 	}
-	turnCtx, cancel := context.WithCancelCause(ctx)
+	turnCtx, cancel := context.WithCancelCause(lifetimeCtx)
 	h := &turnLeaseHold{store: store, ttl: ttl, cancel: cancel, stop: make(chan struct{}), done: make(chan struct{}), lease: l}
 	go h.renewLoop(turnCtx)
 	// Keep derived attempt contexts attached to the held lease, not a stale

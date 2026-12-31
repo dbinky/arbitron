@@ -292,14 +292,22 @@ func (s *StepDispatcher) Dispatch(ctx context.Context, req ExecRequirements, job
 // caller/operation context. For the confirmation path the dispatcher owns the
 // post-registration timeout and releases it only after the operation completes.
 type operationContext struct {
-	ctx       context.Context
-	parent    context.Context
-	cancel    context.CancelFunc
-	opStarted bool
+	ctx        context.Context
+	parent     context.Context
+	cancel     context.CancelFunc
+	opStarted  bool
+	resolution *engine.ResolutionTurnBudget
 }
 
 func newOperationContext(ctx context.Context, job StepJob) *operationContext {
 	rc := &operationContext{ctx: ctx, parent: ctx}
+	// Only the autonomous resolution stream carries the engine-owned budget;
+	// the bridge owns cancellation of the post-registration context.
+	if job.Op == OpStream {
+		if b, ok := engine.ResolutionTurnBudgetFromContext(ctx); ok {
+			rc.resolution = b
+		}
+	}
 	if job.OperationTimeout > 0 {
 		if p := operationCaller(ctx); p != nil {
 			rc.parent = callerValues(ctx, p)
@@ -313,6 +321,23 @@ func (c *operationContext) release() {
 		c.cancel()
 		c.cancel = nil
 	}
+}
+
+// leaseCauseValuesContext keeps callerValues' dispatch values and independent
+// cancellation while letting context.Cause find the lifetime's cancelCtx. The
+// callerValues wrapper delegates values through context.WithoutCancel, which
+// deliberately hides the cancel cause; without this fallback a lost lease
+// would collapse to context.Canceled after the registration handoff.
+type leaseCauseValuesContext struct {
+	context.Context
+	cause context.Context
+}
+
+func (c leaseCauseValuesContext) Value(key any) any {
+	if v := c.Context.Value(key); v != nil {
+		return v
+	}
+	return c.cause.Value(key)
 }
 
 func (s *StepDispatcher) registrationSucceeded() bool {
@@ -367,10 +392,19 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 			base = rc.parent
 		}
 		budget := s.registrationBudget(job)
-		waitCtx, cancel := context.WithCancel(base)
-		if budget > 0 {
-			cancel()
-			waitCtx, cancel = context.WithTimeout(base, budget)
+		var waitCtx context.Context
+		var cancel context.CancelFunc
+		if rc.resolution != nil {
+			// The first-phase context already carries the absolute t0+T
+			// deadline, dispatch values, caller cancellation and lease loss.
+			// Do not start a fresh T at gate entry.
+			waitCtx, cancel = context.WithCancel(base)
+		} else {
+			waitCtx, cancel = context.WithCancel(base)
+			if budget > 0 {
+				cancel()
+				waitCtx, cancel = context.WithTimeout(base, budget)
+			}
 		}
 		defer cancel()
 		status := s.d.Registration.Status()
@@ -417,6 +451,19 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 			}
 		}
 		cancel()
+		if rc.resolution != nil {
+			// Actual first registration success earns a fresh full turn budget
+			// from the independent caller/lease lifetime with the same values.
+			if lifetime := rc.resolution.Lifetime(); lifetime != nil {
+				base := leaseCauseValuesContext{Context: callerValues(rc.ctx, lifetime), cause: lifetime}
+				fresh, freshCancel := context.WithTimeout(base, rc.resolution.Timeout())
+				if rc.resolution.Handoff(fresh, freshCancel) {
+					rc.ctx = fresh
+				} else {
+					freshCancel()
+				}
+			}
+		}
 	}
 	if job.OperationTimeout > 0 && !rc.opStarted {
 		base := rc.ctx

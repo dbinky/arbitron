@@ -266,6 +266,9 @@ func (b *GroupResolutionBridge) InvocationStore() InvocationStore { return b.inv
 // still-conflicted merge needs operator end/abandon. The sentinel alone never
 // proves that file conflicts were resolved.
 func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instance.GroupRun, parent *instance.Instance, req ResolutionRequest) (refResult *instance.ResolutionSessionRef, resultErr error) {
+	// Capture the first absolute deadline at turn entry, before preparation.
+	t0 := b.now()
+	firstDeadline := t0.Add(b.turnTimeout)
 	if run == nil || parent == nil {
 		return nil, errors.New("group resolution: run and parent instance are required")
 	}
@@ -276,24 +279,37 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 	if len(req.ConflictPaths) == 0 {
 		return nil, fmt.Errorf("group resolution %q: run %s: no conflicted paths to resolve", run.NodeID, run.ID)
 	}
-	// Bound the autonomous turn independently of the adapter: a provider can
-	// leave its channel open (or nil) after its own timeout. Cancelling this
-	// scope on every exit also releases a provider stopped at a Done chunk.
-	ctx, cancel := context.WithTimeout(ctx, b.turnTimeout)
-	defer cancel()
+	// The first budget covers preparation and the first registration wait.
+	// The acquire context is bounded by t0+T; the lease renewal lifetime stays
+	// attached only to the caller and lease loss.
+	acquireCtx, acquireCancel := context.WithDeadline(ctx, firstDeadline)
+	defer acquireCancel()
 	ref := instance.ResolutionSessionRef{GroupRunID: run.ID, InstanceID: parent.ID, NodeID: run.NodeID, MergeIndex: req.MergeIndex, Attempt: req.Attempt}
-	if existing, err := findGroupSessionExec(ctx, b.nodeExecs, ref); err != nil {
+	if existing, err := findGroupSessionExec(acquireCtx, b.nodeExecs, ref); err != nil {
 		return nil, fmt.Errorf("group resolution: find existing session: %w", err)
 	} else if existing != nil {
 		return &ref, nil
 	}
-	ctx, hold, err := holdTurnLease(ctx, b.leases, ResolutionLeaseKey(GroupResolutionIdentity{
+	leaseCtx, hold, err := holdTurnLeaseSplit(acquireCtx, ctx, b.leases, ResolutionLeaseKey(GroupResolutionIdentity{
 		GroupRunID: run.ID, MergeIndex: req.MergeIndex, Attempt: req.Attempt, TaskKey: req.TaskKey,
 	}), b.leaseTTL)
 	if err != nil {
 		return nil, fmt.Errorf("group resolution %q: %w", run.NodeID, err)
 	}
 	defer hold.Release()
+	acquireCancel()
+	// Bound the autonomous turn independently of the adapter: a provider can
+	// leave its channel open (or nil) after its own timeout. The first phase
+	// keeps the absolute t0+T deadline over the lease-aware caller lifetime.
+	phaseCtx, phaseCancel := context.WithDeadline(leaseCtx, firstDeadline)
+	budget := newResolutionTurnBudget(b.turnTimeout, firstDeadline, leaseCtx, phaseCtx, phaseCancel)
+	defer budget.Cancel()
+	defer func() {
+		if resultErr != nil {
+			resultErr = turnLeaseErr(budget.ActiveContext(), resultErr)
+		}
+	}()
+	ctx = ContextWithResolutionTurnBudget(phaseCtx, budget)
 
 	alias := groupConfigString(run.Config, "resolverProfile")
 	if alias == "" {
@@ -373,6 +389,7 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 		WorkDir:   req.Handle.StagingDir,
 		ToolScope: binding.AllowedTools,
 	})
+	ctx = budget.ActiveContext()
 	if err != nil {
 		return nil, fmt.Errorf("group resolution %q: stream call: %w", run.NodeID, err)
 	}
@@ -382,16 +399,16 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 	var sawDone bool
 	for !sawDone {
 		// Prefer cancellation even when a buffered Done or EOF is also ready.
-		if err := ctx.Err(); err != nil {
+		if err := resolutionTurnContextErr(ctx); err != nil {
 			return nil, fmt.Errorf("group resolution %q: autonomous turn: %w", run.NodeID, err)
 		}
 		var chunk ChatChunk
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("group resolution %q: autonomous turn: %w", run.NodeID, ctx.Err())
+			return nil, fmt.Errorf("group resolution %q: autonomous turn: %w", run.NodeID, resolutionTurnContextErr(ctx))
 		case next, ok := <-stream:
 			if !ok {
-				if err := ctx.Err(); err != nil {
+				if err := resolutionTurnContextErr(ctx); err != nil {
 					return nil, fmt.Errorf("group resolution %q: autonomous turn: %w", run.NodeID, err)
 				}
 				return nil, fmt.Errorf("group resolution %q: stream closed without completion", run.NodeID)
@@ -413,7 +430,7 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 			sawDone = true
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := resolutionTurnContextErr(ctx); err != nil {
 		return nil, fmt.Errorf("group resolution %q: autonomous turn: %w", run.NodeID, err)
 	}
 	fullResponse := response.String()
@@ -484,6 +501,10 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 		InstanceID: parent.ID,
 		NodeID:     run.NodeID,
 	}, nil
+}
+
+func resolutionTurnContextErr(ctx context.Context) error {
+	return turnLeaseErr(ctx, runCtxErr(ctx))
 }
 
 // NotifyResolutionRequired is called only after the gatherer verifies that
