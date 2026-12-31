@@ -99,10 +99,11 @@ arb profile list
 
 Compare the roles the chosen workflows name with these lists. A profile whose
 connection does not exist is defined but not runnable. Add each missing
-connection, reading the key from standard input or `ARB_API_KEY`:
+connection with the provider's endpoint URL, reading the key from standard input
+or `ARB_API_KEY`:
 
 ```sh
-arb connection create <name> --provider <provider> --api-key-file -
+arb connection create <name> --provider <provider> --base-url <url> --api-key-file -
 ```
 
 Add any missing profile with `arb profile create`. Then validate each workflow

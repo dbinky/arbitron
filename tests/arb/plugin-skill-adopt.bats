@@ -39,3 +39,87 @@ setup() {
   fi
   [ -x plugin/skills/adopt/redaction-check.sh ]
 }
+
+# fenced_commands <prefix>: the skill's shell commands that start with <prefix>.
+fenced_commands() {
+  awk -v p="$1" '/^```/ { in_sh = ($0 == "```sh"); next } in_sh && index($0, p) == 1' \
+    plugin/skills/adopt/SKILL.md
+}
+
+# The server is down: a command the client accepts gets as far as the
+# connection. Exit 2 means the command as written could never have run.
+@test "every arb command the adopt skill shows is complete when the server is down" {
+  arb="$BATS_TEST_TMPDIR/arb"
+  go build -o "$arb" ./cmd/arb
+  export ARB_SERVER=http://127.0.0.1:1 XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
+  unset ARB_API_KEY ARB_CA_CERT ARBITRON_TOKEN
+  printf 'x\n' > "$BATS_TEST_TMPDIR/local-file"
+
+  commands="$(fenced_commands 'arb ')"
+  [ -n "$commands" ]
+  bad=0
+  while IFS= read -r line; do
+    line="${line//<name>/ARB-fix}"
+    line="${line//<path>/x.sh}"
+    line="${line//<local-file>/$BATS_TEST_TMPDIR/local-file}"
+    line="${line//<provider>/openrouter}"
+    line="${line//<url>/https://example.com/v1}"
+    read -r -a words <<< "$line"
+    run "$arb" "${words[@]:1}" <<< "placeholder"
+    if [ "$status" -eq 2 ]; then
+      printf 'usage error: %s\n%s\n' "$line" "$output"
+      bad=1
+    fi
+  done <<< "$commands"
+  [ "$bad" -eq 0 ]
+}
+
+# adopted_project: a new git repository holding only what the adopt skill
+# copies in; sets $scan to the skill's own ledger scan command.
+adopted_project() {
+  scan="$(awk '/^git ls-files /, /xargs /' plugin/skills/adopt/SKILL.md)"
+  [ -n "$scan" ]
+  project="$BATS_TEST_TMPDIR/project"
+  mkdir -p "$project/scripts/ops" "$project/docs/state/orchestrator/journal" \
+    "$project/docs/decision-requests" "$project/docs/decisions"
+  cp -p plugin/skills/adopt/redaction-check.sh "$project/scripts/ops/"
+  cd "$project"
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  : > "$BATS_TEST_TMPDIR/deny"
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/deny"
+}
+
+@test "the adopt ledger scan passes a clean ledger and fails on a private address" {
+  adopted_project
+  git init -q
+  echo "ordinary prose" > "docs/state/orchestrator/journal/a day.md"
+  run bash -c "$scan"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"redaction-check: clean"* ]]
+
+  # Assembled at run time so this file never holds the address.
+  printf 'host 10.%s\n' 1.2.3 > docs/decisions/0001.md
+  run bash -c "$scan"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"docs/decisions/0001.md:1: ip"* ]]
+}
+
+@test "the adopt ledger scan does not report clean when it has nothing to scan" {
+  adopted_project
+  # An empty ledger.
+  git init -q
+  run bash -c "$scan"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"redaction-check: clean"* ]]
+
+  # git itself fails: not a repository.
+  rm -rf .git
+  echo "ordinary prose" > docs/decisions/0001.md
+  GIT_CEILING_DIRECTORIES="$BATS_TEST_TMPDIR" run bash -c "$scan"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"redaction-check: clean"* ]]
+}
