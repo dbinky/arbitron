@@ -97,11 +97,13 @@ new name:
 arb workflow copy <name> --new-name <new-name>
 ```
 
-For one the server does not have, copy its manifest from the Arbitron
-repository's `samples/<name>/workflow.json`, set its `name` to the new name,
-and create it:
+For one the server does not have, take its manifest from the Arbitron
+repository's `samples/<name>/workflow.json`. Give the copy the new name and
+remove its `id`, so that the server allocates a new identity: a bundled `id`
+may already belong to another copy. Then create it:
 
 ```sh
+jq 'del(.id) | .name = "<new-name>"' samples/<name>/workflow.json > <manifest-file>
 arb workflow create --file <manifest-file>
 ```
 
@@ -160,19 +162,21 @@ and have the owner put the names in it, one per line:
 mkdir -p ~/.arbitron && touch ~/.arbitron/redaction-denylist
 ```
 
-Every scan passes `--require-denylist`, so it fails when no denylist is found.
+Every scan names that file with `--denylist`, because the check would otherwise
+prefer `ARB_REDACT_DENYLIST` or a machine-wide list, and passes
+`--require-denylist`, so it fails when the file is missing.
 Adoption is not complete until the scan passes with it. Run it once over the
 ledger:
 
 ```sh
 git ls-files -z --cached --others --exclude-standard -- docs/state docs/decision-requests docs/decisions |
-  xargs -0 scripts/ops/redaction-check.sh --require-denylist --files
+  xargs -0 scripts/ops/redaction-check.sh --denylist "$HOME/.arbitron/redaction-denylist" --require-denylist --files
 ```
 
 Later checks of a change pass the project's own ledger paths after `--`:
 
 ```sh
-scripts/ops/redaction-check.sh --require-denylist --diff <base> -- <ledger-path>...
+scripts/ops/redaction-check.sh --denylist "$HOME/.arbitron/redaction-denylist" --require-denylist --diff <base> -- <ledger-path>...
 ```
 
 Report the findings, and fix them before anything is published.

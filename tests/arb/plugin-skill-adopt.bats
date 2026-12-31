@@ -86,8 +86,9 @@ adopted_project() {
   cp -p plugin/skills/adopt/redaction-check.sh "$project/scripts/ops/"
   cd "$project"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-  : > "$BATS_TEST_TMPDIR/deny"
-  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/deny"
+  export HOME="$BATS_TEST_TMPDIR/home"
+  mkdir -p "$HOME/.arbitron"
+  : > "$HOME/.arbitron/redaction-denylist"
 }
 
 @test "the adopt ledger scan passes a clean ledger and fails on a private address" {
@@ -161,7 +162,7 @@ adopted_project() {
   # No denylist anywhere, including the machine-wide one.
   sed -i "s|/etc/arbitron/redaction-denylist|$BATS_TEST_TMPDIR/none|" scripts/ops/redaction-check.sh
   unset ARB_REDACT_DENYLIST
-  export HOME="$BATS_TEST_TMPDIR/home"
+  export HOME="$BATS_TEST_TMPDIR/nohome"
   for command in "$scan" "$diff_scan"; do
     run bash -c "$command"
     echo "$output"
@@ -169,4 +170,41 @@ adopted_project() {
     [[ "$output" == *"no denylist found (required)"* ]]
     [[ "$output" != *"redaction-check: clean"* ]]
   done
+}
+
+@test "the adopt redaction scans use the denylist the skill has the owner fill" {
+  diff_scan="$(grep -E '^scripts/ops/redaction-check.sh .*--diff ' plugin/skills/adopt/SKILL.md)"
+  [ -n "$diff_scan" ]
+  adopted_project
+  git init -q
+  git -c user.name=t -c user.email=t@example.com commit -qm base --allow-empty
+  # Assembled at run time so this file never holds the listed name.
+  name="zebra$(printf 'quartz')"
+  printf '%s\n' "$name" > "$HOME/.arbitron/redaction-denylist"
+  printf 'about %s\n' "$name" > docs/decisions/0001.md
+  git add -A
+  git -c user.name=t -c user.email=t@example.com commit -qm change
+  diff_scan="${diff_scan//<base>/HEAD~1}"
+  diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
+
+  # A conflicting default must not take the place of the filled list.
+  : > "$BATS_TEST_TMPDIR/other"
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/other"
+  for command in "$scan" "$diff_scan"; do
+    run bash -c "$command"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *": denylist"* ]]
+  done
+}
+
+@test "the adopt manifest copy takes the new name and drops the original identity" {
+  command="$(fenced_commands 'jq ')"
+  [ -n "$command" ]
+  command="${command//<new-name>/demo-ARB-fix}"
+  command="${command//<name>/ARB-fix}"
+  command="${command//<manifest-file>/$BATS_TEST_TMPDIR/manifest.json}"
+  bash -euc "$command"
+  [ "$(jq -r .name "$BATS_TEST_TMPDIR/manifest.json")" = "demo-ARB-fix" ]
+  [ "$(jq 'has("id")' "$BATS_TEST_TMPDIR/manifest.json")" = "false" ]
 }
