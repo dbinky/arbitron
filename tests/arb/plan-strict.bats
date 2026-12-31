@@ -182,6 +182,11 @@ produces: [$names]"$'\n'"consumes: [$names]"$'\n---\n'
   adding 'a bad byte in prose' 'not valid UTF-8' $'text \xff here'
   adding 'a bad byte in a halt line' 'not valid UTF-8' $'GAP: \xff undecided'
   no_case_failed
+  # A bash string cannot hold a NUL byte, so this plan is written directly.
+  printf '%stext \0 here\n' "$GOOD" > "$T/plan.md"
+  run --separate-stderr perl "$LIB/plan-strict.pl" < "$T/plan.md"
+  [ "$status" -eq 0 ]
+  [ "$(j '"\(.ok) \(.rule) \(.detail)"')" = 'false format the plan holds a NUL byte' ]
 }
 
 @test "too many task headings, checkboxes or halt lines are refused" {
