@@ -1723,10 +1723,10 @@ def why:
 # SELECT_JQ: {why, pkgs, total, dirs, names}: the head packages (of total) the
 # changed Go files reach, or why that is not certain; each head package by its
 # directory; and the texts by which a test file names a changed file or a
-# package whose code is reached. Input: each commit's go_graph ($g0, $g1) and
-# go_list ($l0, $l1). The base places deleted files and embeds; what depends on
-# what is read from the head: where a chain of imports of the base is broken
-# there, the package at the break changed too.
+# package whose code is reached, one that ./... leaves out (_x) too. Input: each
+# commit's go_graph ($g0, $g1) and go_list ($l0, $l1). The base places deleted
+# files and embeds; what depends on what is read from the head: where a chain of
+# imports of the base is broken there, the package at the break changed too.
 # shellcheck disable=SC2016 # jq's own $variables
 SELECT_JQ='
 def lines: split("\n") | map(select(. != ""));
@@ -1758,6 +1758,7 @@ def graph($R; $I; $at):
               | under((.GoFiles // []) + (.CgoFiles // []) + (.TestGoFiles // []) + (.XTestGoFiles // []) + (.IgnoredGoFiles // []))
               | {key: ., value: $p}] | from_entries),
      embeds: ([$P[] | under((.EmbedFiles // []) + (.TestEmbedFiles // []) + (.XTestEmbedFiles // []))] | set),
+     paths: ([$P[] | {key: rel, value: .ImportPath}] | from_entries),
      dirs: ([$P[] | select($inv[.ImportPath] == true) | {key: rel, value: .ImportPath}] | from_entries),
      imports: $imports};
 def seeds($g; $fs; $at): $fs[] | . as $f | $g.files[$f] // error("\($f) is in no package of the \($at)");
@@ -1776,9 +1777,9 @@ try (
   | ($S | set) as $seed
   | ([$G1.imports | keys[] | select($seed[strip] == true)] | set | grow($G1.imports)) as $reached
   | {why: null, pkgs: [$I1[] | select($reached[.] == true or $reached[. + ".test"] == true)], total: ($I1 | length), dirs: $G1.dirs,
-     # A package only its own tests reach is the same to everyone else.
-     names: ([$G1.dirs | to_entries[] | select($reached[.value] == true)
-              | .value, (.key | select(contains("/"))), (.key | select(. != "") | "./" + (split("/") | last))]
+     # Not searched for: a package only its own tests reach (RESIDUAL-RISKS 23).
+     names: ([$G0.paths, $G1.paths | to_entries[] | select($seed[.value] == true or $reached[.value] == true)
+              | .value, (.key | select(. != "") | if contains("/") then . else . + "/" end, "./" + (split("/") | last))]
              + [($c[0].go_base + $c[0].go_head)[] | split("/") | (.[-2:] | select(length > 1) | join("/")), "./" + last] | unique)}
 ) catch {why: (if type == "string" then . else "the package graph cannot be read" end)}'
 

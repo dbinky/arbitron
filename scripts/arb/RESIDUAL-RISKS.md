@@ -189,7 +189,12 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     - a test that reaches other Go code without naming it: by a path built from
       pieces (`filepath.Join("..", "alone")`), by a bare directory name below its
       own (`"alone"`), by walking directories, or through a helper outside its
-      test files.
+      test files;
+    - a test that inspects another package's tests (`go list -deps -test`, or
+      reading its `_test.go` files), when the change reaches that package only
+      through those tests. No test in the repository did so when this was
+      written; searching for those names too would raise the median from 15
+      packages to about 24.
 
     Such a break shows at the full gate before review, which costs a pass. A part
     run is never a pass, so it cannot reach a pull request.

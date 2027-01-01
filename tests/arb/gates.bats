@@ -5522,8 +5522,14 @@ alone/sub|const src = "../extra.go"
 up|const dir = "../../top"
 upfile|const src = "top/top.go"
 uppath|const pkg = "example.com/m/top"
+upglob|const src = "top/*.go"
+helps|const pkg = "example.com/m/lib/_helper"
+reach|const pkg = "example.com/m/lib/trans"
 ROWS
   gofile top/top.go top
+  # go lists lib/_helper as a dependency only, never in ./...
+  gofile lib/_helper/h.go helper
+  gofile lib/client/c.go client _helper
   # The external test of lib/cycle uses a package that imports lib/cycle, which
   # go builds again for it, with the internal test.
   gofile lib/cycle/c.go cycle
@@ -5538,11 +5544,13 @@ ROWS
     [ "$(suite)" = "$want" ]
   done <<'ROWS'
 a new package|lib/fresh|mkdir lib/fresh && echo 'package fresh' > lib/fresh/f.go
-a deleted file|lib/direct lib/leaf lib/trans lib/xtest|git rm -q lib/leaf/more.go
-a dependency gone at the head only|lib/base lib/direct lib/leaf lib/trans lib/xtest|echo 'package leaf' > lib/leaf/leaf.go && echo 'var V = 1' >> lib/base/base.go
+a deleted file|lib/direct lib/leaf lib/reach lib/trans lib/xtest|git rm -q lib/leaf/more.go
+a dependency gone at the head only|lib/base lib/direct lib/leaf lib/reach lib/trans lib/xtest|echo 'package leaf' > lib/leaf/leaf.go && echo 'var V = 1' >> lib/base/base.go
 a package tests name|lib/alone lib/alone/sub lib/cmd lib/file lib/glob lib/text|echo 'package alone' > lib/alone/extra.go
 a package used by the test of one it imports|lib/cycle lib/user|echo 'var V = 1' >> lib/user/u.go
-a package at the top|lib/up lib/upfile lib/uppath top|echo 'var V = 1' >> top/top.go
+a package at the top|lib/up lib/upfile lib/upglob lib/uppath top|echo 'var V = 1' >> top/top.go
+a package ./... leaves out|lib/client lib/helps|echo 'var V = 1' >> lib/_helper/h.go
+such a package, deleted|lib/client lib/helps|git rm -q -r lib/_helper && echo 'package client' > lib/client/c.go
 ROWS
 }
 
