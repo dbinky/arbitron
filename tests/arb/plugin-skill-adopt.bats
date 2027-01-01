@@ -208,3 +208,22 @@ adopted_project() {
   [ "$(jq -r .name "$BATS_TEST_TMPDIR/manifest.json")" = "demo-ARB-fix" ]
   [ "$(jq 'has("id")' "$BATS_TEST_TMPDIR/manifest.json")" = "false" ]
 }
+
+# section <heading>: the text of one "## " section of the skill.
+section() {
+  awk -v h="## $1" '/^## / { s = ($0 == h) } s' plugin/skills/adopt/SKILL.md
+}
+
+@test "the adopt skill applies the customized manifest before it validates" {
+  update="$(grep -nxF 'arb workflow update <new-name> --file <manifest-file>' plugin/skills/adopt/SKILL.md | cut -d: -f1)"
+  validate="$(grep -nxF 'arb workflow validate <name>' plugin/skills/adopt/SKILL.md | cut -d: -f1)"
+  [ -n "$update" ]
+  [ -n "$validate" ]
+  [ "$update" -lt "$validate" ]
+}
+
+@test "the adopt project library stays out of the path the bundled install writes" {
+  writes="$(section "Project lib" | grep '^arb workflow files write @lib ')"
+  [ "$writes" = "arb workflow files write @lib <project>/<path> --file <local-file>" ]
+  [[ "$(section "Starter workflows")" == *'@lib/<project>/'* ]]
+}

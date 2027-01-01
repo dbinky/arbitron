@@ -72,12 +72,14 @@ Then give each new file a sentence saying what it holds, and commit them.
 
 Write the `@lib` scripts that the project's extensions need, such as its test
 gate, risk map and tamper wrapper. Keep their source in the repository with
-tests, and change them through pull requests. Look first, then write each file
+tests, and change them through pull requests. Keep them in a directory of the
+library named for the project, `<project>/`, never `arb/`: the bundled install
+under Starter workflows overwrites `@lib/arb/`. Look first, then write each file
 to your private library:
 
 ```sh
 arb workflow files list @lib
-arb workflow files write @lib <path> --file <local-file>
+arb workflow files write @lib <project>/<path> --file <local-file>
 ```
 
 ## Starter workflows
@@ -112,10 +114,25 @@ error, and upload nothing: writing to a name that is already taken could
 overwrite another workflow's files.
 
 Then adapt the new workflow to the project's gate and paths, including any
-reference to another workflow that you renamed. Upload its supporting files,
-under the new name, and confirm that it is listed:
+reference to another workflow that you renamed. For a copied workflow, first
+save the output of this command as `<manifest-file>`:
 
 ```sh
+arb workflow get <new-name>
+```
+
+Where the workflow should run a project script, change its `@lib/arb/`
+reference to `@lib/<project>/`. The bundled scripts call one another from their
+own directory, so a project that changes one of them, such as the gate or the
+risk map, keeps a copy of all of `scripts/arb/lib/` under `<project>/` and
+points every `@lib/arb/` reference there.
+
+Editing the file changes nothing on the server, and uploading supporting files
+does not update the manifest. Apply the edited manifest, upload the supporting
+files under the new name, and confirm that the workflow is listed:
+
+```sh
+arb workflow update <new-name> --file <manifest-file>
 arb workflow files write <new-name> <path> --file <local-file>
 arb workflow list
 ```
