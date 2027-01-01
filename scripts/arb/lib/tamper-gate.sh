@@ -164,7 +164,7 @@ g() { tg "$@"; }
 mkdir -p "$TMP/shared-ws"
 set +e
 jq -nc --arg w "$TREPO" --arg ws "$TMP/shared-ws" '{work_dir:$w, workspace:$ws}' |
-  GIT_CONFIG_NOSYSTEM=1 sh "$TMP/shared-gate.sh" "$B" "$H" > "$TMP/shared.json"
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null sh "$TMP/shared-gate.sh" "$B" "$H" > "$TMP/shared.json"
 RC=$?
 set -e
 if [ "$RC" -ne 0 ]; then
