@@ -520,8 +520,10 @@ merge_commit() {
     fi
     set -- "$@" -c "$_k=$_v"
   done
+  # Git's diagnostic can echo the configured identity when it rejects one, so
+  # discard its stderr and report a controlled failure instead.
   MERGE="$(sg -c user.useConfigOnly=true "$@" commit-tree --no-gpg-sign "$TREE" -p "$PRE_HEAD" -p "$TARGET_SHA" \
-    -m "Merge remote-tracking branch 'origin/$TARGET' into $BRANCH")" ||
+    -m "Merge remote-tracking branch 'origin/$TARGET' into $BRANCH" 2>/dev/null)" ||
     fail "merging target '$TARGET' failed; no merge commit could be made"
   [ "$(sg rev-parse --verify "$MERGE^{tree}")" = "$TREE" ] &&
     [ "$(sg rev-list --parents -n 1 "$MERGE")" = "$MERGE $PRE_HEAD $TARGET_SHA" ] ||

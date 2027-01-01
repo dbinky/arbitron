@@ -2331,6 +2331,21 @@ unnamed() {
   done
 }
 
+@test "merge commit failure does not print identity values" {
+  stale_reuse
+  local name='<>' email='angle-only@example.com'
+  write_identity "$ARB_TRUSTED_ROOT" "$(jq -nc --arg n "$name" --arg e "$email" '{name:$n, email:$e}')"
+  drop_identity_env
+  init_lib
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"no merge commit could be made"* ]]
+  [[ "$output$stderr" != *"$name"* ]]
+  [[ "$output$stderr" != *"$email"* ]]
+  [[ "$output$stderr" != *"fatal:"* ]]
+  untouched "$WS/work" "$OLD"
+}
+
 @test "configured identity in an included or worktree config permits the merge" {
   local where n=0 f
   drop_identity_env
