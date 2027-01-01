@@ -4908,6 +4908,15 @@ S
 
 @test "a package directory that cannot be looked up ends the gate" {
   container_engine
+  # A removed directory git could read as pathspec magic is only absent.
+  local d
+  for d in ':!old' ':domain'; do
+    mkdir "$WORK/$d"
+    printf 'package old\n' > "$WORK/$d/x.go"; change; set_base
+    rm -r "${WORK:?}/$d"; change
+    RIN='.tier = "R2"' rg run-0001 --only race
+    [ "$(gs race)" = pass ] || { echo "$d: $status $output $stderr"; false; }
+  done
   touch_go
   cat > "$T/stubs/git" <<S
 #!/bin/sh

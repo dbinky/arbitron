@@ -520,7 +520,7 @@ pick_to() {
 # real absence is a no: a git that failed ends the gate.
 has_dir() {
   [ "$2" != . ] || return 0
-  _hd="$(tg ls-tree "$1" -- "${2#./}")" || die "cannot look for $2 at $1"
+  _hd="$(tg --literal-pathspecs ls-tree "$1" -- "${2#./}")" || die "cannot look for $2 at $1"
   case "$_hd" in "040000 tree "*) ;; *) return 1 ;; esac
 }
 
