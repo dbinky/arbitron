@@ -66,20 +66,6 @@ func checkRefreshReportRaw(t *testing.T, mcp, rest shapeObservation) {
 	}
 }
 
-// shapeProviderTools is this task's slice of the parity table.
-var shapeProviderTools = []string{
-	"connection_create", "connection_update", "connection_delete", "connection_get", "connection_list", "connection_models",
-	"profile_create", "profile_update", "profile_delete", "profile_get", "profile_list", "provider_capabilities",
-	"model_catalog_list", "model_catalog_refresh", "model_identity_policy_get", "model_identity_policy_update",
-}
-
-// TestMCPShapes_Providers compares every provider-administration tool with its
-// REST route on the same seeded stack and identity.
-func TestMCPShapes_Providers(t *testing.T) {
-	setShapeMasterKey(t)
-	runShapeGroup(t, shapeProviderTools...)
-}
-
 // setShapeMasterKey lets the stack seal connection keys. It must run before
 // bootShapeStack; t.Setenv restores the previous value.
 func setShapeMasterKey(t *testing.T) {

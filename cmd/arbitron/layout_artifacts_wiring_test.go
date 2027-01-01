@@ -21,7 +21,7 @@ func TestLayoutStack_StartReconcilesUnreferencedCaptures(t *testing.T) {
 	db := layoutE2EOpenDB(t)
 	root := t.TempDir()
 	cfg := layoutE2EConfig(root, 3)
-	ls, err := newLayoutStack(cfg, db, filesystem.NewWorkflowRepo(root), adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), layoutE2EDiscardLogger())
+	ls, err := newLayoutStack(cfg, db, filesystem.NewWorkflowRepo(root), adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), layoutE2EDiscardLogger(), 0)
 	require.NoError(t, err)
 	t.Cleanup(ls.stop)
 	require.Implements(t, (*layout.ArtifactReleaser)(nil), ls.renderer)

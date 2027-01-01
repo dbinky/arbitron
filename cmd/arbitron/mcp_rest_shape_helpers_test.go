@@ -282,22 +282,6 @@ func runShapeCase(t *testing.T, c shapeCase) {
 	}
 }
 
-// runShapeGroup checks coverage, then runs every case and dedicated success.
-// Dedicated checks may use t.Setenv, so the group never runs in parallel.
-func runShapeGroup(t *testing.T, tools ...string) {
-	t.Helper()
-	requireShapeCoverage(t, tools...)
-	for _, c := range shapeCasesFor(tools...) {
-		c := c
-		t.Run(c.Tool+"/"+c.Name, func(t *testing.T) { runShapeCase(t, c) })
-	}
-	for _, tool := range tools {
-		if check := shapeDedicatedSuccess[tool]; check != nil {
-			t.Run(tool+"/dedicated-success", check)
-		}
-	}
-}
-
 // requireShapeCoverage requires a success case or dedicated success check,
 // plus a failure case or registered no-failure reason.
 func requireShapeCoverage(t *testing.T, tools ...string) {

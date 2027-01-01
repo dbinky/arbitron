@@ -780,7 +780,7 @@ func TestLayoutE2E_StackConstructionAndSave(t *testing.T) {
 	db := layoutE2EOpenDB(t)
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
-	ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), nil)
+	ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), nil, 0)
 	require.NoError(t, err)
 	t.Cleanup(ls.stop)
 	require.IsType(t, &renderreview.BrowserRenderer{}, ls.renderer)
@@ -814,7 +814,7 @@ func TestLayoutE2E_ExplicitStandaloneNoRegistrySave(t *testing.T) {
 	db := layoutE2EOpenDB(t)
 	root := t.TempDir()
 	repo := filesystem.NewWorkflowRepo(root)
-	ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, nil, nil, layoutE2EDiscardLogger())
+	ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, nil, nil, layoutE2EDiscardLogger(), 0)
 	require.NoError(t, err)
 	t.Cleanup(ls.stop)
 	ls.start(nil)
@@ -849,7 +849,7 @@ func TestLayoutE2E_StackRejectsMissingCollaborators(t *testing.T) {
 			case "registry":
 				reg = nil
 			}
-			_, err := newLayoutStack(cfg, db, repo, pub, reg, nil)
+			_, err := newLayoutStack(cfg, db, repo, pub, reg, nil, 0)
 			require.Error(t, err)
 		})
 	}
@@ -865,11 +865,11 @@ func TestLayoutE2E_RendererFactoryCleanupAndStopBeforeStart(t *testing.T) {
 	layoutRenderReviewerFactory = func(*config.Config, *slog.Logger) (layout.Renderer, layout.Reviewer, func(), error) {
 		return nil, nil, func() { closed++ }, fmt.Errorf("factory failed")
 	}
-	_, err := newLayoutStack(cfg, db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), nil)
+	_, err := newLayoutStack(cfg, db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), nil, 0)
 	require.ErrorContains(t, err, "factory failed")
 	require.Equal(t, 1, closed)
 	layoutRenderReviewerFactory = old
-	ls, err := newLayoutStack(cfg, db, repo, nil, nil, nil)
+	ls, err := newLayoutStack(cfg, db, repo, nil, nil, nil, 0)
 	require.NoError(t, err) // explicit no-registry test mode
 	ls.stop()
 	ls.start(nil)
