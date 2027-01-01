@@ -85,8 +85,10 @@ arb workflow files write @lib <project>/<path> --file <local-file>
 ## Starter workflows
 
 Ask which ARB workflows the project will run. Each project copy gets its own
-name, such as `<project>-ARB-fix`, because workflow names are unique across the
-server and Arbitron may already have seeded the bundled ones. See what exists:
+name, such as `ARB-<project>-fix`, because workflow names are unique across the
+server and Arbitron may already have seeded the bundled ones. Every new name
+must start with `ARB-`: the server applies the second model family rule and
+counts runs for admission by that prefix. See what exists:
 
 ```sh
 arb workflow list
@@ -137,8 +139,28 @@ arb workflow files write <new-name> <path> --file <local-file>
 arb workflow list
 ```
 
-The ARB workflows also use the library that the Arbitron repository's
-`scripts/arb/install-lib.sh` installs; preview it with `--dry-run` first.
+The ARB workflows also use the library, and the trusted tools, that the
+Arbitron repository's `scripts/arb/install-lib.sh` installs. The trusted tools
+are written to the local disk, and gates and publication read them on the
+execution host, the machine where the server runs its scripts. So run the
+installer there, as the account the server runs as, from an up-to-date Arbitron
+checkout (the tools come from its `main` branch). Running it on another machine,
+or only previewing it, leaves the server without them. Preview it, say what it
+will write, and after agreement run it for real:
+
+```sh
+sh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port> --dry-run
+sh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port>
+```
+
+Then verify, still on the execution host: the first command must list
+`redaction-check.sh`, `tamper-gate.sh` and `docs-paths.sh`, and the second the
+`arb/` library files. Do not go on until both do:
+
+```sh
+ls -l "${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin"
+arb workflow files list @lib
+```
 
 ## Connections and profiles
 
@@ -147,21 +169,32 @@ arb connection list
 arb profile list
 ```
 
-Compare the roles the chosen workflows name with these lists. A profile whose
-connection does not exist is defined but not runnable. Add each missing
-connection with the provider's endpoint URL, reading the key from standard input
-or `ARB_API_KEY`:
+Before creating anything, validate each newly named workflow:
+
+```sh
+arb workflow validate <name>
+```
+
+`arb profile list` leaves out default profiles that are still pending, so a role
+missing from it is not always absent. Go by the findings:
+
+- `UNKNOWN_CONNECTION`: the profile is defined and needs the named connection.
+  Add that connection; do not create a replacement profile.
+- `PROFILE_NOT_RUNNABLE`: the profile is defined but no model could be resolved.
+  Sign in to the named vendor or add a connection for it; do not create a
+  replacement profile.
+- `UNKNOWN_PROFILE`: no definition exists. Only then create the profile, with
+  `arb profile create`.
+
+Add each missing connection with the provider's endpoint URL, reading the key
+from standard input or `ARB_API_KEY`:
 
 ```sh
 arb connection create <name> --provider <provider> --base-url <url> --api-key-file -
 ```
 
-Add any missing profile with `arb profile create`. Then validate each workflow
-and report every profile that is still not runnable, with what it needs:
-
-```sh
-arb workflow validate <name>
-```
+Then validate the same workflows again with the same command, and report every
+profile that is still not runnable, with what it needs.
 
 Judges must be from a different model family than the doer, so the runnable
 profiles need to span at least two families.

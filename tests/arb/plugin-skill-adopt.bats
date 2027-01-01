@@ -201,11 +201,11 @@ adopted_project() {
 @test "the adopt manifest copy takes the new name and drops the original identity" {
   command="$(fenced_commands 'jq ')"
   [ -n "$command" ]
-  command="${command//<new-name>/demo-ARB-fix}"
+  command="${command//<new-name>/ARB-demo-fix}"
   command="${command//<name>/ARB-fix}"
   command="${command//<manifest-file>/$BATS_TEST_TMPDIR/manifest.json}"
   bash -euc "$command"
-  [ "$(jq -r .name "$BATS_TEST_TMPDIR/manifest.json")" = "demo-ARB-fix" ]
+  [ "$(jq -r .name "$BATS_TEST_TMPDIR/manifest.json")" = "ARB-demo-fix" ]
   [ "$(jq 'has("id")' "$BATS_TEST_TMPDIR/manifest.json")" = "false" ]
 }
 
@@ -226,4 +226,25 @@ section() {
   writes="$(section "Project lib" | grep '^arb workflow files write @lib ')"
   [ "$writes" = "arb workflow files write @lib <project>/<path> --file <local-file>" ]
   [[ "$(section "Starter workflows")" == *'@lib/<project>/'* ]]
+}
+
+@test "the adopt skill keeps the ARB prefix on a renamed workflow" {
+  text="$(section "Starter workflows")"
+  [[ "$text" == *'`ARB-<project>-fix`'* ]]
+  [[ "$text" != *'<project>-ARB-'* ]]
+}
+
+@test "the adopt skill installs the trusted tools on the execution host" {
+  text="$(section "Starter workflows")"
+  [[ "$text" == *'execution host'* ]]
+  [[ "$text" == *$'\nsh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port>\n'* ]]
+  [[ "$text" == *$'\nls -l "${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin"\n'* ]]
+}
+
+@test "the adopt skill validates the workflows before it creates a connection or profile" {
+  text="$(section "Connections and profiles")"
+  before="${text%%arb workflow validate <name>*}"
+  [ "$before" != "$text" ]
+  [[ "$before" != *'arb connection create'* ]]
+  [[ "$before" != *'arb profile create'* ]]
 }
