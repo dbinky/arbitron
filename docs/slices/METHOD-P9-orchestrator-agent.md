@@ -51,7 +51,7 @@ runs only after the 0120 gate change is merged and live.
 
 ## Task 1: The agent's contract and implementation
 
-- [ ] Add the root test `tests/arb/plugin-agent-orchestrator.bats:claude loads the orchestrator agent and it names the cycle the rules and the skills it drives`
+- [x] Add the root test `tests/arb/plugin-agent-orchestrator.bats:claude loads the orchestrator agent and it names the cycle the rules and the skills it drives`
   in a new file `tests/arb/plugin-agent-orchestrator.bats`, which `load`s
   `plugin_skill` and `cd`s to the repository root
   (`$BATS_TEST_DIRNAME/../..`). The root test is
@@ -70,9 +70,9 @@ runs only after the 0120 gate change is merged and live.
   `pauses runs as its hold requires`
   and `a peer session's guess is never the owner's answer`; `assert_has` for
   `arb instance list`; and `assert_no_mcp_tool "$f"`.
-- [ ] Run `bats tests/arb/plugin-agent-orchestrator.bats` and confirm the
+- [x] Run `bats tests/arb/plugin-agent-orchestrator.bats` and confirm the
   root test fails.
-- [ ] Write `plugin/agents/orchestrator.md` with front matter `name:
+- [x] Write `plugin/agents/orchestrator.md` with front matter `name:
   orchestrator` and a description that says it drives a goal through the
   Arbitron Method and keeps the ledger; the body: its role (link
   `docs/method/roles.md`), one cycle step by step (link
@@ -82,5 +82,5 @@ runs only after the 0120 gate change is merged and live.
   `docs/method/decision-requests.md`) and the books (link
   `docs/method/ledger.md`); runs are read with `arb instance list` and
   `arb instance get`.
-- [ ] Run `bats tests/arb/plugin-agent-orchestrator.bats` and
+- [x] Run `bats tests/arb/plugin-agent-orchestrator.bats` and
   `bats tests/arb/plugin-layout.bats`; both pass.
