@@ -135,7 +135,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   8. Release notes and their compatibility-rule guard are assigned to Area 11; Area 2 checks live MCP tool registration/results for paired row 4.
   9. `adapter/http/shared_dto_guard_test.go` — handlers on parity routes use `apidto` types.
   10. The rollout checklist is assigned to Area 11; install/upgrade guidance is assigned to Area 12.
-  11. Seeded item 14 registry, DTO and import guards: `cmd/arbitron/parity_table_test.go:TestParityTable`, per-family mcp_shapes tests and `adapter/importboundary/importboundary.go:ListDeps`; resource areas retain their own real-service response checks.
+  11. Seeded item 14 registry, DTO and import guards: `cmd/arbitron/parity_table_test.go:TestParityTable`, `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` over the per-family mcp_shapes cases, and `adapter/importboundary/importboundary.go:ListDeps`; resource areas retain their own real-service response checks.
   12. Seeded item 17 command documentation, skills and inventory examples: `samples/arb_repairs_doc_test.go:TestRepairedDocsUseRealArbCommands` and `tests/release/docs_commands.bats`; sample scans and rollout obligations are folded into Area 11, installer guidance into Area 12.
 
 - **Review 1 — wiring lens:**
@@ -148,7 +148,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   7. `adapter/arbcli/errors.go:errorFromResponse` preserves server codes and `exitcodes.go:ExitForStatus` supplies exits through RunContext.Fail. Watched outcomes remain in Areas 1 and 12.
   8. `adapter/arbcli/runner.go:RunContext.Emit` feeds redacting writers to WriteJSONValue, WriteTable and quiet output; `cmd/arb/main.go:terminalDetector` selects pretty versus compact JSON.
   9. `adapter/arbcli/commands_cli.go:commandInventory` covers ordinary and CLI-only commands offline; doc tests compare README, AGENTS, plugin skills and examples against it.
-  10. `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` and sibling family suites compare live REST/MCP results with explicit row expectations, narrow volatile masks and no equal-error-only success. `adapter/mcp/register.go:RegisterAllTools` omits removed subscriptions; import/DTO guards remain build gates.
+  10. `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` compares, over the cases in `cmd/arbitron/mcp_shapes_*_test.go`, live REST/MCP results with explicit row expectations, narrow volatile masks and no equal-error-only success. `adapter/mcp/register.go:RegisterAllTools` omits removed subscriptions; import/DTO guards remain build gates.
 
 - **Review 2 — failure lens:**
   1. `adapter/arbcli/runner.go:runner.leaf` / positionalArgs reject unknown commands/flags and wrong positional counts with exit 2 before networking; --api-key=value errors must not echo the value.
@@ -246,7 +246,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   2. `adapter/mcp/tools_instance.go:RegisterInstanceTools` — `mcp/tools_instance.go` list returns `unavailable` when `InstanceList` is nil (L158) — prove production never takes it (`cmd/arbitron/list_window_mcp_test.go`).
   3. `adapter/arbcli/commands_instance.go:instanceCommands` — Each lifecycle tool, REST route and arb row is bound by one parity row (`adapter/apiparity/rows.go` `instance_*`, `trace_*`, `variables_*`) and reaches the engine method; `cmd/arbitron/arb_instance_commands_e2e_test.go` drives the real router.
   4. `adapter/http/workflow_handler.go:Trigger` — `instance_trigger` (POST `/workflows/{name}/trigger`): MCP's JSON-string `variables` and REST's object body (parity row note) and arb's `--input` / `--inputs-json` reach the same engine trigger with the same values; `--quiet` prints only the new instance id.
-  5. `cmd/arbitron/mcp_shapes_instances_test.go:TestMCPShapes_Instances` — MCP results equal REST for every instance row (`cmd/arbitron/mcp_shapes_instances_test.go`), including dismissal-aware listing and the variables of a cancelled run (`instance-variables-cancelled-nil.json`).
+  5. `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` — MCP results equal REST for every instance row (cases in `cmd/arbitron/mcp_shapes_instances_test.go`), including dismissal-aware listing and the variables of a cancelled run (`instance-variables-cancelled-nil.json`).
 
 - **Review 2 — failure lens:**
   1. `adapter/apimap/classify.go:Classify` — Private peer run: REST 404 (`instance-get-private-peer-404.json`), MCP NOT_FOUND, arb exit 3; public peer pause: 403 / exit 4 (`instance-pause-public-peer-forbidden.json`). Covered in this area’s visibility checks.
@@ -283,7 +283,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   1. `adapter/http/server.go:NewRouterFromDeps` — Every admin route is registered in `adapter/http/server.go` with the same auth middleware as the existing workflow routes, and `AuditSvc` is non-nil in production (`cmd/arbitron/main.go` `httpDeps`).
   2. `adapter/http/workflow_admin_handler.go:Transfer` — Each of `workflow_archive`, `_unarchive`, `_publish`, `_unpublish`, `_set_visibility`, `_transfer_ownership`, `_rename`, `_copy`, `_duplicate`, `_delete`, `_audit`, `_stats`, `_group_*` has a parity row, a REST binding and an arb row, and all three reach the same `workflow.Service` method.
   3. `adapter/arbcli/commands_workflow.go:runWorkflowGroupGet` — `arb workflow group get` (`runWorkflowGroupGet`) is a composite: confirm both bindings it calls are real routes.
-  4. `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` — MCP results equal REST (`cmd/arbitron/mcp_shapes_workflows_test.go`).
+  4. `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` — MCP results equal REST (cases in `cmd/arbitron/mcp_shapes_workflows_test.go`).
 
 - **Review 2 — failure lens:**
   1. `adapter/http/workflow_admin_handler.go:Transfer` — Non-owner delete, transfer, visibility change, unpublish: refused (403 or 404 per the visibility rule) with no mutation; inspect the actual authorization/audit policy for refusals.
@@ -322,7 +322,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   1. `adapter/http/workflow_handler.go:SetWorkflowRead` — `SetScopedFileReader(fileReader)` is called at the root (`cmd/arbitron/main.go`), so `ReadFileExact` never returns `ErrScopedReadUnavailable` in production; `SetWorkflowRead(d.WorkflowRead)` (`adapter/http/server.go:244`) gets a non-nil service, so `?result=json` never takes the 503 at `adapter/http/workflow_handler.go:224`.
   2. `adapter/http/result_query.go:parseWorkflowScope` — REST `?workflowScope=` reads call `LoadExact`/`ListFilesExact`/`ReadFileExact` (`workflow_handler.go:230,731,791`); MCP and ordinary arb workflow reads remain effective-scope reads; their scope flag is only for @lib. Exact workflowScope is a REST scanner path.
   3. `domain/workflow/library_route.go:RouteLibrary` — `workflow.RouteLibrary` and `ParseLibraryScope` are the single routing rule on both transports (`adapter/mcp/tools_workflow.go:455,486,520,558`; `adapter/http/library_routes.go:22,46`).
-  4. `cmd/arbitron/mcp_shapes_workflows_test.go:TestMCPShapes_Workflows` — MCP results equal REST for create, validate, get, update and file operations (`cmd/arbitron/mcp_shapes_workflows_test.go`, `canonical_results_e2e_test.go`).
+  4. `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` — MCP results equal REST for create, validate, get, update and file operations (cases in `cmd/arbitron/mcp_shapes_workflows_test.go`; also `canonical_results_e2e_test.go`).
 
 - **Review 2 — failure lens:**
   1. `domain/workflow/exact_scope.go:exactScopeVisible` — A private workflow shadowing a shared one with the same name: `?workflowScope=shared` reads the shared one; another user's private scope is not-found and not read (`TestReadFileExact_OtherUsersPrivateNotFoundAndNotRead`).
@@ -430,7 +430,7 @@ Each row traces one behaviour from entry to sink across transports. Shared helpe
   1. `domain/notification/authz.go:OwnerScope` — `notification.OwnerScope` is the single scope source for REST (`adapter/http/notification_handler.go:37`) and MCP (`adapter/mcp/tools_system.go:355`).
   2. `adapter/arbcli/commands_admin.go:adminCommands` — Each schedule, user and notification arb row binds to the parity row and reaches the real service (`cmd/arbitron/arb_admin_commands_e2e_test.go`).
   3. `adapter/http/user_handler.go:SetRole` — `user_set_role` reaches `adapter/sqlite/user_repo.go` and is admin-gated on both transports.
-  4. `cmd/arbitron/mcp_shapes_admin_test.go:TestMCPShapes_Admin` — MCP results equal REST for each row (`cmd/arbitron/mcp_shapes_admin_test.go`).
+  4. `cmd/arbitron/parity_fixtures_test.go:TestParityFixtures` — MCP results equal REST for each row (cases in `cmd/arbitron/mcp_shapes_admin_test.go`).
 
 - **Review 2 — failure lens:**
   1. `domain/notification/authz.go:OwnerScope` restricts absent identity to uuid.Nil, never unrestricted nil; this need not be an HTTP error. Only authenticated admins receive unrestricted scope.

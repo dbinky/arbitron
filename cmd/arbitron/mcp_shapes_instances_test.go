@@ -41,16 +41,6 @@ const (
 	instShapeBulkRuns   = 51 // one more than the old MCP default page
 )
 
-var instShapeTools = []string{
-	"instance_list", "instance_get", "instance_trigger", "instance_pause", "instance_resume",
-	"instance_cancel", "instance_retry", "instance_rerun", "instance_set_priority",
-	"trace_get", "trace_get_node", "variables_get", "variables_history", "trace_interventions",
-}
-
-func TestMCPShapes_Instances(t *testing.T) {
-	runShapeGroup(t, instShapeTools...)
-}
-
 // TestMCPDeps_InstanceListWired proves the composition root hands MCP the
 // same list query REST uses, and that the dismissal filter reaches both sinks.
 func TestMCPDeps_InstanceListWired(t *testing.T) {

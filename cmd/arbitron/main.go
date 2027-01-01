@@ -836,7 +836,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	publishedRepo := adaptsqlite.NewPublishedWorkflowRepo(db)
 	// One identity authority supplies Service, Seeder and durable commit proof.
 	identityRepo := adaptsqlite.NewWorkflowIdentityRepo(db)
-	ls, err := newLayoutStack(cfg, db, workflowRepo, publishedRepo, identityRepo, logger)
+	ls, err := newLayoutStack(cfg, db, workflowRepo, publishedRepo, identityRepo, logger, modelDeps.layoutPollInterval)
 	if err != nil {
 		return nil, fmt.Errorf("constructing layout stack: %w", err)
 	}

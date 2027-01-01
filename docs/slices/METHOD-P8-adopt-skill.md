@@ -155,3 +155,109 @@ This slice runs only after the 0120 gate change is merged and live.
   change on a server before changing it.
 - [x] Run `bats tests/arb/plugin-skill-adopt.bats` and
   `go test ./samples/ -count=1`; both pass.
+
+- [ ] Extend `tests/arb/plugin-skill-adopt.bats` with five tests which load
+  `plugin/skills/adopt/SKILL.md` and check the contract below. Check the
+  setup instructions in the relevant sections (and the single-host scope
+  before the first `##` section), using fixed-string assertions and line
+  positions for ordered actions. Give each missing or out-of-order action
+  a failing assertion:
+  - `the adopt skill is single host and verifies the installed private lib`:
+    require the opening to name the server, arb CLI, project checkout and
+    agent doers on one machine, with arb pointed at that server, and to
+    forbid remote or multi-host adoption. Require the installer and the
+    private file-read command below, using the same `ARB_SERVER` setting,
+    and explicit verification of installed contents in the run owner's
+    private library.
+  - `the adopt skill keeps the ARB workflow prefix`: require
+    `ARB-<project>-<role>` and `ARB-myproj-fix` in Starter workflows; reject
+    `<project>-ARB-` and any concrete name with a project prefix before
+    `ARB-` anywhere in the skill (a negative match for a name component
+    followed by `-ARB-`).
+  - `the adopt skill installs the bundled lib before the project lib`:
+    require `scripts/arb/install-lib.sh --base-url "$ARB_SERVER"` before
+    `arb workflow files write @lib <project>/<path> --scope private --file <local-file>`
+    in Project lib; require the `@lib/<project>/` destination there and
+    the manifest references to that namespace in Starter workflows. Check
+    that the instructions reserve `@lib/arb/` for the bundled files.
+  - `the adopt skill applies and validates the customised copy`: require
+    removal of the original top-level `id` before creation, the copy's
+    `arb workflow create --file <manifest.json>` before
+    `arb workflow update <name> --file <manifest.json>`, and the update
+    before `arb workflow validate <name>` in Starter workflows.
+  - `the adopt skill writes the default denylist and passes it to both scans`:
+    require the default denylist path selection below in Redaction check,
+    including the environment override and both fallback paths in their
+    lookup order, and the instruction to write the list at the selected
+    path outside the checkout before scanning. Require both scan commands
+    below, each with `--denylist "$denylist"` on the command itself.
+- [ ] Run the five new bats tests against the skill from the existing steps
+  and confirm each fails before making the refinements below.
+- [ ] At the top of `plugin/skills/adopt/SKILL.md`, before the seven setup
+  sections, state the single-host scope: the Arbitron server, `arb` CLI,
+  project checkout and agent doers are all on the same machine, with `arb`
+  pointed at that server. Remote or multi-host adoption is out of scope;
+  the skill must stop before making changes if that is the setup. In Check
+  the server, confirm the server is in local auth mode and export its root
+  URL as `ARB_SERVER` for the whole adoption (numeric loopback HTTP with
+  explicit port and no API suffix, as `scripts/arb/lib/trust.sh` requires
+  for the ARB scripts).
+  Use that setting throughout, without a different server override, and
+  the same run-owner identity for the installer and all `arb` operations.
+  All installations, checks and denylist work take place on this host;
+  do not continue after a failed install or verification.
+- [ ] In Project lib, first run the bundled installer from the Arbitron
+  source checkout, `scripts/arb/install-lib.sh --base-url "$ARB_SERVER"`,
+  so the trusted tools and API address are set up and the bundled library
+  is installed into the run owner's private `@lib/arb/`. Verify the
+  installed files against their source using
+  `arb workflow files read @lib <path> --scope private` with the same
+  `ARB_SERVER` and a library-relative path `arb/<file>` for each bundled
+  file. Compare the returned `content` to the source, failing on a missing
+  or different file. Only after the bundled
+  install and verification succeed, write the project's files under
+  `@lib/<project>/` with
+  `arb workflow files write @lib <project>/<path> --scope private --file <local-file>`
+  and verify them the same way. Reserve `@lib/arb/` for the bundled files;
+  the project namespace must be distinct from `arb`. Use the run owner's
+  private library throughout, never a shared-scope write or an effective
+  read that could silently find a shared file.
+- [ ] In Starter workflows, name every adopted copy of an `ARB-*` sample
+  `ARB-<project>-<role>` (for example `ARB-myproj-fix`), keeping `ARB-` at
+  the start so the two-family rule (0086, `domain/provider/arb_family_snapshot.go`)
+  and admission accounting (`scripts/arb/lib/arb-admission.sh`) still apply;
+  the project counts its own `ARB-<project>-` prefix as in
+  `docs/method/shared-server.md`. Copy each selected manifest locally from
+  `samples/`, remove its original top-level `id` (leave node ids intact),
+  set its name to the adopted name and create it with
+  `arb workflow create --file <manifest.json>` so the server assigns the
+  new workflow id. Copy its supporting workflow files with
+  `arb workflow files write <name> <path> --file <local-file>`. Customise
+  the copy for the project's extensions, with references to its own
+  library files under `@lib/<project>/` and references between adopted
+  workflows using their adopted names. Keep the bundled library references
+  under `@lib/arb/` for bundled files. Apply the edited manifest to the
+  new workflow with `arb workflow update <name> --file <manifest.json>`
+  and then run `arb workflow validate <name>` on that copy. Report and
+  resolve validation findings as applicable, including re-validation
+  after the Connections and profiles step for profiles still not runnable.
+- [ ] In Redaction check, prepare the project denylist on that same host,
+  at the default location the checker will read: `$ARB_REDACT_DENYLIST`
+  if set, otherwise `/etc/arbitron/redaction-denylist` if readable, otherwise
+  `$HOME/.arbitron/redaction-denylist`, following the script's lookup order.
+  Write the project's private names there (one per line), keeping any
+  existing entries and the list outside the repository. If the selected
+  location cannot be written or is inside the checkout, stop and report
+  it rather than silently choosing another location. Bind `denylist` to
+  that path and run both scans with the same list explicitly supplied:
+  `redaction-check.sh --require-denylist --denylist "$denylist" --files <ledger files>`
+  over the current ledger files, and
+  `redaction-check.sh --require-denylist --denylist "$denylist" --diff <base> --head <head> -- <ledger paths>`
+  over the ledger's outgoing commits from the publication base. Use the
+  path to the copied checker for both commands, running them from the
+  project checkout, and require both scans to pass before publishing.
+  The ledger's rule to scan PR text before publication also applies
+  (with the same explicit denylist).
+- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` (the five new tests and
+  all three existing ones, including the unchanged root test name) and
+  `go test ./samples/ -count=1`; both pass.

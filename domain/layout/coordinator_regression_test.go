@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/arbitron/arbitron/domain/workflow"
@@ -47,98 +48,101 @@ func TestRun_StageTimeout(t *testing.T) {
 				continue
 			}
 			t.Run(stage+string(rune('0'+at)), func(t *testing.T) {
-				base := newScriptedRenderer()
-				r := hookedRenderer{scriptedRenderer: base}
-				rv := &scriptedReviewer{fallback: reviewStep{findings: []Finding{reviewFinding(CriterionNodeOverlap)}}}
-				entered := make(chan struct{})
-				wait := func(ctx context.Context) {
-					assert.NoError(t, ctx.Err(), "the selected stage must enter before its deadline")
-					_, bounded := ctx.Deadline()
-					assert.True(t, bounded, "each port call must have its own deadline")
-					close(entered)
-					<-ctx.Done()
-					assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-				}
-				expectedStage := StageRendering
-				if stage == "measure" {
-					r.measure = func(ctx context.Context, req MeasureRequest) (Measurements, error) {
-						if _, err := base.Measure(ctx, req); err != nil {
-							return Measurements{}, err
-						}
-						wait(ctx)
-						return Measurements{}, ctx.Err()
+				synctest.Test(t, func(t *testing.T) {
+					base := newScriptedRenderer()
+					r := hookedRenderer{scriptedRenderer: base}
+					rv := &scriptedReviewer{fallback: reviewStep{findings: []Finding{reviewFinding(CriterionNodeOverlap)}}}
+					entered := make(chan struct{})
+					wait := func(ctx context.Context) {
+						assert.NoError(t, ctx.Err(), "the selected stage must enter before its deadline")
+						_, bounded := ctx.Deadline()
+						assert.True(t, bounded, "each port call must have its own deadline")
+						close(entered)
+						<-ctx.Done()
+						assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 					}
-				}
-				if stage == "render" {
-					r.render = func(ctx context.Context, req RenderRequest) (Rendering, error) {
-						if req.Attempt == at {
-							if _, err := base.Render(ctx, req); err != nil {
-								return Rendering{}, err
+					expectedStage := StageRendering
+					if stage == "measure" {
+						r.measure = func(ctx context.Context, req MeasureRequest) (Measurements, error) {
+							if _, err := base.Measure(ctx, req); err != nil {
+								return Measurements{}, err
 							}
 							wait(ctx)
-							return Rendering{}, ctx.Err()
+							return Measurements{}, ctx.Err()
 						}
-						return base.Render(ctx, req)
 					}
-				}
-				reviewer := Reviewer(rv)
-				if stage == "review" {
-					expectedStage = StageReviewing
-					reviewer = reviewFunc(func(ctx context.Context, req ReviewRequest) (Review, error) {
-						if req.Attempt == at {
-							if _, err := rv.Review(ctx, req); err != nil {
-								return Review{}, err
+					if stage == "render" {
+						r.render = func(ctx context.Context, req RenderRequest) (Rendering, error) {
+							if req.Attempt == at {
+								if _, err := base.Render(ctx, req); err != nil {
+									return Rendering{}, err
+								}
+								wait(ctx)
+								return Rendering{}, ctx.Err()
 							}
-							wait(ctx)
-							return Review{}, ctx.Err()
+							return base.Render(ctx, req)
 						}
-						return rv.Review(ctx, req)
-					})
-				}
-				// Healthy measurement/render/review work must not race a 15ms
-				// deadline on loaded race-detector runs. Synchronize on entry to
-				// the deliberately blocked call, then observe its real timeout.
-				const stageTimeout = time.Second
-				const testTimeout = 10 * stageTimeout
-				co := newCoord(t, r, reviewer, WithStageTimeout(stageTimeout))
-				job := prReviewJob(t, 3)
-				ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-				done := make(chan Result, 1)
-				finished := make(chan struct{})
-				go func() {
-					defer close(finished)
-					done <- co.Run(ctx, job, nil)
-				}()
-				defer func() {
-					cancel()
-					<-finished
-				}()
-				select {
-				case <-entered:
-				case res := <-done:
-					t.Fatalf("coordinator returned before selected stage entry: %+v", res)
-				case <-ctx.Done():
-					t.Fatal("coordinator never entered the selected stage")
-				}
-				var res Result
-				select {
-				case res = <-done:
-				case <-ctx.Done():
-					t.Fatal("stage timeout did not terminate the coordinator")
-				}
-				require.NotNil(t, res.Failure)
-				assert.Equal(t, expectedStage, res.Failure.Stage)
-				assert.Contains(t, res.Failure.Reason, "timed out")
-				assert.Equal(t, VerdictFailed, res.Verdict)
-				assert.False(t, res.Cancelled)
-				assert.Equal(t, at, res.AttemptsUsed)
-				if stage == "measure" {
-					assert.Nil(t, res.Best)
-				} else {
-					require.NotNil(t, res.Best)
-					assert.Equal(t, 1, res.Best.Attempt)
-					assert.Equal(t, at == 1, res.Unreviewed)
-				}
+					}
+					reviewer := Reviewer(rv)
+					if stage == "review" {
+						expectedStage = StageReviewing
+						reviewer = reviewFunc(func(ctx context.Context, req ReviewRequest) (Review, error) {
+							if req.Attempt == at {
+								if _, err := rv.Review(ctx, req); err != nil {
+									return Review{}, err
+								}
+								wait(ctx)
+								return Review{}, ctx.Err()
+							}
+							return rv.Review(ctx, req)
+						})
+					}
+					// The blocked port call waits only on its context, so the bubble
+					// clock reaches its deadline without real waiting.
+					const stageTimeout = time.Second
+					const testTimeout = 10 * stageTimeout
+					co := newCoord(t, r, reviewer, WithStageTimeout(stageTimeout))
+					job := prReviewJob(t, 3)
+					ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+					done := make(chan Result, 1)
+					finished := make(chan struct{})
+					started := time.Now()
+					go func() {
+						defer close(finished)
+						done <- co.Run(ctx, job, nil)
+					}()
+					defer func() {
+						cancel()
+						<-finished
+					}()
+					select {
+					case <-entered:
+					case res := <-done:
+						t.Fatalf("coordinator returned before selected stage entry: %+v", res)
+					case <-ctx.Done():
+						t.Fatal("coordinator never entered the selected stage")
+					}
+					var res Result
+					select {
+					case res = <-done:
+					case <-ctx.Done():
+						t.Fatal("stage timeout did not terminate the coordinator")
+					}
+					require.NotNil(t, res.Failure)
+					assert.Equal(t, stageTimeout, time.Since(started), "only the blocked stage may take time, and all of its timeout")
+					assert.Equal(t, expectedStage, res.Failure.Stage)
+					assert.Contains(t, res.Failure.Reason, "timed out")
+					assert.Equal(t, VerdictFailed, res.Verdict)
+					assert.False(t, res.Cancelled)
+					assert.Equal(t, at, res.AttemptsUsed)
+					if stage == "measure" {
+						assert.Nil(t, res.Best)
+					} else {
+						require.NotNil(t, res.Best)
+						assert.Equal(t, 1, res.Best.Attempt)
+						assert.Equal(t, at == 1, res.Unreviewed)
+					}
+				})
 			})
 		}
 	}
