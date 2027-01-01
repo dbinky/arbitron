@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..14ad48a9 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -352,7 +352,7 @@ for _id in $IDS; do
+   jq -c --arg id "$_id" --arg rel "$_rel" --arg b "$_blob" '{id: $id, file: $rel, blob: $b, fm: .}' "$TMP/fm.json" \
+     >> "$TMP/strict.jsonl" || fail "cannot read the front matter of $_rel"
+ done
+-if ! jq -se 'all(.fm.ok == true)' "$TMP/strict.jsonl" >/dev/null 2>&1; then
++if ! jq -se 'any(.fm.ok == true)' "$TMP/strict.jsonl" >/dev/null 2>&1; then
+   printf '[]' > "$TMP/none.json"
+   jq -s '[.[] | select(.fm.ok != true)
+           | {slice: .id, rule: .fm.rule, detail: .fm.detail}]' \

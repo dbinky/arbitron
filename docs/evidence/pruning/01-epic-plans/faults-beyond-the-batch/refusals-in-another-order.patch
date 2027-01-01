@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..fea93923 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -355,7 +355,7 @@ done
+ if ! jq -se 'all(.fm.ok == true)' "$TMP/strict.jsonl" >/dev/null 2>&1; then
+   printf '[]' > "$TMP/none.json"
+   jq -s '[.[] | select(.fm.ok != true)
+-          | {slice: .id, rule: .fm.rule, detail: .fm.detail}]' \
++          | {slice: .id, rule: .fm.rule, detail: .fm.detail}] | sort_by(.slice)' \
+     "$TMP/strict.jsonl" > "$TMP/fmviol.json" || fail "cannot report the front-matter violations"
+   emit reject "$TMP/none.json" "$TMP/fmviol.json"
+ fi

@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..5c75e216 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -137,7 +137,7 @@ my $block;    # key whose block list is being read
+ for my $i (1 .. $close - 1) {
+   my $l = $lines[$i];
+   my $n = $i + 1;
+-  bad("line $n: a control character in the front matter") if $l =~ /[\p{Cc}\x{2028}\x{2029}]/;
++  bad("line $n: a control character in the front matter") if $l =~ /[\x00-\x1F\x7F\x{2028}\x{2029}]/;
+   if ($l =~ /\A *\z/ || $l =~ /\A#/) { next }
+   if ($l =~ /\A +- +(.*?) *\z/) {
+     bad("line $n: a list item outside a block list") unless defined $block;

@@ -343,15 +343,26 @@ finish.
 
 **Produces:**
 
-- `shell-prune.sh check <suite.bats> <remove-file>`: the remove file holds one exact
-  test title per line. Prints `{removed, lost_lines}`, lines as `file:line`.
-- `shell-prune.sh faults <suite.bats> <remove-file> <patch-dir>`: applies each
-  `*.patch` alone in a temporary copy, then runs the whole suite and the reduced
-  suite. Prints `{patches, lost, not_caught_before, incomplete}`, and since the
-  final review also `{not_caught_by_batch, unproven, caught_by}`.
+- `shell-prune.sh check [--with <suite.bats>]... <suite.bats> <remove-file>`: the
+  remove file holds one exact test title per line. Prints
+  `{removed, lost_lines, untraced}`, lines as `file:line`.
+- `shell-prune.sh faults [--with <suite.bats>]... [--jobs N] <suite.bats>
+  <remove-file> <patch-dir>`: applies each `*.patch` alone in a fresh clone and runs
+  the batch on its own. Then it runs the `--with` suites and, only if none of them
+  caught the patch, the main suite without the batch. It never runs the whole main
+  suite with a patch. A catch counts only if the same tests fail again on their own,
+  and pass on their own without the patch. It prints:
+  - `lost`: patches the batch caught and no kept test did;
+  - `not_caught_before`: patches that neither the batch nor a kept test caught. It is
+    put together from those separate runs, not seen in one run of the old suite;
+  - `not_caught_by_batch`: patches no test of the batch caught;
+  - `unproven`: tests of the batch that caught no patch;
+  - `incomplete`: patches that did not apply, or with a run that did not finish or
+    proves nothing;
+  - `caught_by`: the kept tests seen to catch each patch. It can be partial, since the
+    main suite is skipped once a `--with` test has caught the patch.
 
-Exit codes match Task 7. `not_caught_before` also refuses the batch, because such a
-patch proves nothing.
+Exit codes match Task 7. An entry in any list but `caught_by` refuses the batch.
 
 **Tracing.** Put an `sh` wrapper first on PATH that runs
 `bash --posix -x` with `BASH_XTRACEFD` and
@@ -410,6 +421,23 @@ The order matters, because both tools judge the commit that is checked out:
   removes only the listed tests. Name any protected test to the owner first.
 - [ ] **Report** tests before and after, suite minutes before and after, faults
   planted, tests returned, and the hours the batch cost.
+
+**The pilot's direction (owner, 2026-12-31).** Choosing the batch showed that
+`epic-plans.bats` has few duplicates: 1 plain removal and 11 merges in 91 tests. Its
+time goes to about 245 full runs of `epic-plans.sh`, about 110 of which only show
+that `plan-strict.pl` refuses a plan. So the pilot moves those cases down a level:
+
+- [ ] **9a. Evidence across suites.** `shell-prune.sh check` and `faults` take
+  `--with <suite.bats>`, a suite whose tests count as kept. For each patch, `faults`
+  runs only the batch, then the `--with` suites, and the rest of the main suite only
+  if no kept test has caught the patch yet. It can run several patches at once.
+- [ ] **9b. The move.** `tests/arb/plan-strict.bats` drives `plan-strict.pl` directly,
+  with a table for each kind of refusal. `epic-plans.bats` sends the
+  same tables through the full script in a few batched runs, which prove that each plan
+  reaches the reader as committed and is reported as read, and that a refusal stops
+  `slice-check` from running. Protected
+  tests stay where they are. Merges A, B and J go ahead. Test 7 stays: in no other test
+  does a passing round follow a passing one.
 
 - [ ] For the pilot, send that report to the owner. **Do not start Task 10, 11 or 12
   until the owner says to continue.**

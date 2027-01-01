@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..620432ed 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -204,7 +204,7 @@ sub list_of {
+ }
+ 
+ my $ID = qr/\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\z/;
+-my $NAME = qr/\A(?=.{1,200}\z)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\z/;
++my $NAME = qr/\A(?=.{1,200}\z)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
+ 
+ my $slice = scalar_of('slice');
+ bad("no slice id") unless defined $slice;

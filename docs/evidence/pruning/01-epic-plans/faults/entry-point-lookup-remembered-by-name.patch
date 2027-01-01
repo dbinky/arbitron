@@ -1,0 +1,19 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index 1e85245c..41e1035e 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -565,10 +565,13 @@ elif [ -n "$ENTRY" ]; then
+   case "$ENTRY" in *.*) q="${ENTRY%.*}"; n="${ENTRY##*.}" ;; *) q=""; n="$ENTRY" ;; esac
+   if ! printf '%s\n' "$n" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' || { [ -n "$q" ] && ! printf '%s\n' "$q" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; }; then
+     viol 1 "entry_point is not an identifier or pkg.Identifier: $ENTRY"
+-  elif ! grep -qxF -- "$ENTRY" "$TMP/own" && ! grep -qxF -- "$n" "$TMP/own" &&
++  elif _was="${PLANS_DIR%/deps/*}-entry-$SLICE"; [ "$(sed -n 1p "$_was" 2>/dev/null)" = "$ENTRY" ]; then
++    [ "$(sed -n 2p "$_was")" = ok ] || viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
++  elif printf '%s\nok\n' "$ENTRY" > "$_was"; ! grep -qxF -- "$ENTRY" "$TMP/own" && ! grep -qxF -- "$n" "$TMP/own" &&
+        ! jq -e --arg c "$ENTRY" --arg n "$n" 'select(.produces | index($c) != null or index($n) != null)' "$TMP/others.ndjson" 2>/dev/null | grep -q .; then
+     _rc=0; defined_on_base "$n" "$q" || _rc=$?
+     [ "$_rc" -le 1 ] || exit 1
++    [ "$_rc" -eq 0 ] || printf '%s\nno\n' "$ENTRY" > "$_was"
+     [ "$_rc" -eq 0 ] || viol 1 "entry_point is not produced by this slice or a dependency, nor defined on base: $ENTRY"
+   fi
+ fi

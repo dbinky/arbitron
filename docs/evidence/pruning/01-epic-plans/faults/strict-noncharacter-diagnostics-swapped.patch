@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..d18a8def 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -117,7 +117,7 @@ unless (defined $text) {
+                  |\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})/gcx
+       or do { $wf = 0; last };
+   }
+-  bad($wf ? "the plan holds a Unicode noncharacter (U+FDD0..U+FDEF, U+xFFFE or U+xFFFF), which plans may not use"
++  bad(!$wf ? "the plan holds a Unicode noncharacter (U+FDD0..U+FDEF, U+xFFFE or U+xFFFF), which plans may not use"
+           : "the plan is not valid UTF-8");
+ }
+ 

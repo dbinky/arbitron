@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..67dbe986 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -250,7 +250,7 @@ my $LINK = qr/\[[^\[\]\\`<>\p{Cc}]*\]\((?:[^\s()<>\\`\p{Cc}]+(?: (?:"[^"\\`\p{Cc
+ for my $i (0 .. $#lines) {
+   my $l = $lines[$i];
+   my $n = $i + 1;
+-  if ($l =~ /\A[\s\p{Zs}]*(?:[-*][\s\p{Zs}]+)?(?:GAP|DECISION):/) {
++  if ($l =~ /\A[ \t]*(?:[-*][\s\p{Zs}]+)?(?:GAP|DECISION):/) {
+     $halts++;
+     bad("line $n: a GAP: or DECISION: line over 500 characters") if length($l) > 500;
+   }

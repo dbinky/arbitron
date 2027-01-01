@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..552ceb4c 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -249,7 +249,7 @@ my $fence;    # [char, length] of the open fence
+ my $LINK = qr/\[[^\[\]\\`<>\p{Cc}]*\]\((?:[^\s()<>\\`\p{Cc}]+(?: (?:"[^"\\`\p{Cc}]*"|'[^'\\`\p{Cc}]*'))?)?\)/;
+ for my $i (0 .. $#lines) {
+   my $l = $lines[$i];
+-  my $n = $i + 1;
++  my $n = $i;
+   if ($l =~ /\A[\s\p{Zs}]*(?:[-*][\s\p{Zs}]+)?(?:GAP|DECISION):/) {
+     $halts++;
+     bad("line $n: a GAP: or DECISION: line over 500 characters") if length($l) > 500;

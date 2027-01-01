@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..ebb66148 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -255,7 +255,7 @@ for my $i (0 .. $#lines) {
+     bad("line $n: a GAP: or DECISION: line over 500 characters") if length($l) > 500;
+   }
+   next if $i <= $close;
+-  bad("line $n: an HTML comment in the body") if $l =~ /<!--/;
++  bad("line $n: an HTML comment in the body", 'contract') if $l =~ /<!--/;
+   if (defined $fence) {
+     my ($c, $len) = @$fence;
+     if ($l =~ /\A\Q$c\E{$len,}[ \t]*\z/) { $fence = undef; next }
