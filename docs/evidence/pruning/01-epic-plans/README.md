@@ -10,32 +10,38 @@ Part B of [the design](../../../designs/2026-12-31-test-suite-size-and-frequency
 Test numbers below are positions in the suite of 91 tests, before the new tests were
 added (commit `6ae9d994`).
 
-| `epic-plans.bats` | Tests | Runs of `epic-plans.sh`, counted by hand |
+| `epic-plans.bats` | Tests | Runs of `epic-plans.sh`, recorded |
 |---|---|---|
-| Before | 91 | about 245 |
-| Added: merges A, B and J, and three full runs | 6 | 29 |
+| Before | 91 | 245 |
+| Added: merges A, B and J, and five tests of full runs | 8 | 32 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| Removed in the end: the batch without 7 and 38 | 27 | 130 |
-| After the removal | 70 | about 144 |
+| To remove in the end: the batch without 7 and 38 | 27 | 130 |
+| After the removal | 72 | 147 |
+| After the removal, if 18 stays too | 73 | 154 |
 
-`plan-strict.bats` is new: 10 tests, 141 cases. 29 protected tests are left out of
+`plan-strict.bats` is new: 10 tests, 139 cases. 29 protected tests are left out of
 the batch.
 
 **Test 7 stays.** It is in `remove.txt` for the evidence runs only; the removal commit
 leaves it out. It is the only test where a round follows a round that passed as a
 whole, so it checks something distinct.
 
-**Test 38 stays too.** It touches a protected category: one of its cases repeats `scope_paths` with
-`.github/` added, so it is about what a slice may write. Like 7, it is in
-`remove.txt` for the evidence runs only, and the removal commit leaves it out. The same
+**Test 38 stays too.** It touches a protected category: one of its cases
+repeats `scope_paths` with `.github/` added, so it is about what a slice may write.
+Like 7, it is in `remove.txt` for the evidence runs only, and the removal commit leaves it out. The same
 case is in `plan-strict.bats` ("scope_paths twice").
+
+**Test 18 may be protected.** One of the bodies in "a malformed index is a reject" is a
+path escape (`"../S01"`), so it can be read as a security test. Merge B holds the same
+body with the same assertions. The owner is asked about 18 by name; it stays in
+`remove.txt` for the evidence runs.
 
 ## What this says about the suite
 
 - There is little plain duplication. Tests that look like copies usually differ
   in data that a small fault can tell apart (see "Looked like duplicates").
-- The cost is inside the tests. Counted by hand, the 91 tests run
-  `epic-plans.sh` about 245 times. In about 110 of those runs the plan is refused
+- The cost is inside the tests. The 91 tests run
+  `epic-plans.sh` 245 times. In about 110 of those runs the plan is refused
   by `plan-strict.pl`, which could be driven directly. Test 49 alone makes 35
   runs and took 50 s in one run on a busy machine. Ten direct runs of
   `plan-strict.pl` took 0.7 s in total.
@@ -98,12 +104,14 @@ now; `slice-check.bats` and `plan-progress.bats` test the later guards against o
 
 ## What stays in full runs
 
-The old tests also proved things about `epic-plans.sh`. Three new tests in
+The old tests also proved things about `epic-plans.sh`. Five new tests in
 `epic-plans.bats` keep them:
 
 | New test | Keeps |
 |---|---|
-| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for a `format` and a `contract` refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46). Its plans also keep what those runs proved through their input. One is over a megabyte and refused at line 30,016, so a large plan (39, 41, 45, 58) and a long one (40) reach the reader whole. Five more are each refused only for a carriage return (38), bad UTF-8 (55, 56), a noncharacter (55), a form feed (54) or a tab (38, 49), so the reader gets the committed bytes |
+| plans the strict reader refuses are each reported, and slice-check runs on none | From all 20: exit 0, `reject`, and a slice, rule and detail for each refusal; good plans beside them do not save the epic; no evidence is written (39, 40, 41, 45, 46). One plan is exactly 2 MiB, the largest allowed, and is refused only for its last line, number 30,016 and over 1.7 MB long (39, 40, 41, 45, 58). Another has 300 KB of front matter (39, 46, 58). Corrected in the same run, the plans pass (41, 48, 49, 52, 53, 54) |
+| a plan refused only for its contract rejects the epic by that rule alone | 76, 77 and 78: no `format` refusal beside it |
+| the strict reader gets the bytes of every plan as committed | 13 plans, each refused only for the bytes of one line: control characters (38, 49, 54), a no-break space and quotes (54, 76), bad UTF-8 and a noncharacter (55, 56), leading spaces (48) and a backslash (49). Each was seen to pass when those bytes were changed on the way |
 | plans in every form the strict reader allows pass slice-check, read the same | The passing plans of 48, 49, 51, 52, 53 and 54, as six slices of one epic. `slice-check.sh` has its own reader, so the parser's answer alone does not settle these |
 | a halt line of 455 characters halts, its text cut to 300 | The second half of 41, unchanged |
 
@@ -112,6 +120,36 @@ protected test: its checkout has carriage returns, which the parser refuses.
 
 These candidates stay as they are: 42, 44 and 47 (limits `epic-plans.sh` applies
 itself), 75 and 79 (the contract flag in the result), and 57 and 73 (protected).
+
+## What the full runs are given, compared
+
+Three reviews each found a property of the old inputs that no staying full run had. So
+all 277 runs of the suite (the 91 old tests and the 8 new ones) were recorded: every
+plan and index at HEAD, the arguments and the result. A script then compared what the
+27 tests to be removed give `epic-plans.sh` with what the 72 staying ones give it:
+
+- for plans the reader accepts, plans it refuses, and plans it never gets to: bytes,
+  lines, longest and last line, front matter bytes, non-ASCII bytes, counts of tasks,
+  checkboxes and halts, each control and non-ASCII character, and each kind of markup;
+- number of plans, bytes of the index and of all plans, file modes and names;
+- which plan is refused (first, last, between; alone or with others) and by which rule;
+- rounds in a run, each pair of results that follow each other, each violation's text.
+
+The comparison led to the 300 KB of front matter and to most of the bytes in the last
+test above. This is all that only a removed test still reaches:
+
+| Only in a removed test | Why no full run keeps it |
+|---|---|
+| Refused plans with 40 tasks, 602 checkboxes or 40 halt lines (40), 36,000 non-ASCII bytes (50), an em space (43) | Only the reader counts these, and `plan-strict.bats` has the same plans. `epic-plans.sh` passes the file on and reads only the answer. 42 stays and sends 14 plans with 32 halt lines and 37,760 non-ASCII bytes each through the reader |
+| Refused plans of 270 bytes, with 14 lines or a 3-byte last line (49) | Nothing has a lower limit. Accepted plans in staying runs are as small |
+| Headings, fences, tables, HTML, quotes, `+` bullets and other markup in a refused plan (48, 49, 52) | Same as the first row. The staying run of every allowed form sends fences, links, quotes and lists in accepted plans |
+| 22 of the reader's details (40, 41, 43, 45, 48-50, 52, 54, 76) | `epic-plans.sh` copies the detail without reading it. Staying runs send others, the longest one, with its quotes and brackets, among them |
+| The last plan alone refused, for its contract (54) | 38 stays and has the last plan alone, for `format`; the contract test has the first alone. The rule and the position are read by the same two `jq` lines, which treat every plan alike |
+| A `contract` result after a `contract` or `format` one, `format` after `contract`, a pass after `format` alone (41, 48, 49, 52-54, 76-78) | A round keeps nothing of the one before but its record and snapshot. That a refused run can pass is kept, after both rules at once |
+| 35 rounds in one run (49) | The index table has 18, and 83 has seven that reach `slice-check.sh`. Nothing counts rounds |
+
+Were 38 removed too, no staying run would have the last plan alone refused. That is
+another reason to keep it.
 
 ## Test 7, first proposed for removal, stays
 
@@ -128,11 +166,14 @@ pass.
 
 ## Faults
 
-74 patches, each one small mistake. Every one applies, passes a syntax check of the
+81 patches, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
 were written.) The full runs of `faults` will show the rest.
+
+The batch tests named for each patch come from those trial runs of single tests. They are
+not in the output of `faults`, which reports only the kept tests that caught a patch.
 
 ### Test 7
 
@@ -206,20 +247,27 @@ All in `epic-plans.bats`.
 
 | Patch in `faults/` | What must hold, and does not | Batch tests that caught it | New tests that caught it |
 |---|---|---|---|
-| `refusal-ignored-beside-a-good-plan` | one refusal rejects the epic | 38, 40 | refusals reported |
+| `refusal-ignored-beside-a-good-plan` | one refusal rejects the epic | 38, 40 | refusals reported; contract alone |
 | `last-refusal-ignored` | the last plan in the index is checked like the others | 38 | refusals reported |
-| `refusal-always-format` | the parser's rule is reported | 78 | refusals reported |
+| `refusal-always-format` | the parser's rule is reported | 78 | refusals reported; contract alone |
 | `refusal-detail-lost` | the parser's detail is reported | 55 | refusals reported |
 | `refusal-without-its-slice` | the refused slice is named | 38 | refusals reported |
-| `refusal-exits-1` | a refusal is routed, exit 0 | 58 | refusals reported |
-| `refusal-reported-after-slice-check` | `slice-check.sh` does not run after a refusal | 39, 40 | refusals reported |
+| `refusal-exits-1` | a refusal is routed, exit 0 | 58 | refusals reported; contract alone |
+| `refusal-reported-after-slice-check` | `slice-check.sh` does not run after a refusal | 39, 40 | refusals reported; contract alone |
 | `plan-size-limit-64-kib` | a plan up to 2 MiB reaches the reader | 39, 41, 45 | refusals reported |
 | `plan-text-passed-as-an-argument` | a large plan is never a command argument | 39, 45, 58 | refusals reported |
-| `carriage-returns-stripped-before-the-reader` | the reader gets the committed bytes | 38 | refusals reported |
-| `bad-utf8-dropped-before-the-reader` | the same | 55, 56 | refusals reported |
-| `noncharacters-stripped-before-the-reader` | the same | 55 | refusals reported |
-| `control-characters-stripped-before-the-reader` | the same | 54 | refusals reported |
-| `tabs-expanded-before-the-reader` | the same | 49 | refusals reported |
+| `carriage-returns-stripped-before-the-reader` | the reader gets the committed bytes | 38 | bytes as committed |
+| `bad-utf8-dropped-before-the-reader` | the same | 55, 56 | bytes as committed |
+| `noncharacters-stripped-before-the-reader` | the same | 55 | bytes as committed |
+| `control-characters-stripped-before-the-reader` | the same | 54 | bytes as committed |
+| `tabs-expanded-before-the-reader` | the same | 49 | bytes as committed |
+| `no-break-spaces-made-plain-before-the-reader` | the same | 54 | bytes as committed |
+| `lines-copied-by-the-shell-before-the-reader` | the same: leading spaces and backslashes | 48 | bytes as committed |
+| `plan-size-limit-1400000` | a plan up to 2 MiB reaches the reader | 45 | refusals reported |
+| `last-line-passed-as-an-argument` | a long line is never a command argument | 45 | refusals reported |
+| `front-matter-passed-as-an-argument` | nor is long front matter | 39, 58 | refusals reported |
+| `contract-refusal-alone-ignored` | a contract refusal needs no other beside it | 78 | contract alone |
+| `refusal-sticks-for-the-run` | a refused run can be corrected | 53 | refusals reported |
 | `reader-sees-only-400-lines` | the reader sees every line | 40 | refusals reported |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
@@ -296,5 +344,6 @@ owner's approval by name, and none is proposed here:
    `--with tests/arb/plan-strict.bats`. The parser is Perl, which `check` does not
    trace, so its patches are the only evidence for the moved cases.
 2. This record gets the SHA and the results of those runs.
-3. A commit that only removes 27 tests: those in `remove.txt` without 7 and 38.
+3. A commit that only removes 27 tests: those in `remove.txt` without 7 and 38, and
+   without 18 if the owner says so.
 4. Suite times before and after, for the report to the owner.
