@@ -2,7 +2,8 @@
 # The slice plans that plan-strict.pl is tested on, each with what the reader
 # must make of it. Two suites use them: plan-strict.bats gives each plan to the
 # reader alone, and epic-plans.bats sends them all through epic-plans.sh. So a case
-# added to a table here is in both; a new table also needs a test in
+# added to a table here is in both, and each suite says how many cases it expects, so
+# none is lost unseen: raise both numbers. A new table also needs a test in
 # plan-strict.bats.
 #
 # Each cases_* function is a table: one line per case, led by the case's name. A
@@ -79,7 +80,7 @@ cases_front_matter() {
   front 'depends_on twice' format 'appears twice' 'depends_on: [S01]' $'depends_on: [S01]\ndepends_on: []'
   front 'scope_paths twice' format 'appears twice' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' \
     $'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]\nscope_paths: [adapter/runner/, docs/slices/ep/S02.md, .github/]'
-  front 'an unknown key' format 'not one a slice plan uses' 'slice: S02' $'slice: S02\nextra_key: x'
+  front 'an unknown key' format 'line 3: the key "extra_key" is not one a slice plan uses' 'slice: S02' $'slice: S02\nextra_key: x'
   front 'empty slots around an item' format 'an empty slot' 'depends_on: [S01]' 'depends_on: [, S01, ,]'
   front 'an empty last slot' format 'an empty slot' 'produces: [Dispatcher]' 'produces: [Dispatcher, ]'
   front 'an empty block list item' format 'an empty list item' 'depends_on: [S01]' $'depends_on:\n  - S01\n  - '
@@ -213,7 +214,7 @@ cases_fences() {
 # a checkbox is exactly [ ], [x] or [n/a]; a bracket that is no link is refused
 cases_checkboxes() {
   local box='neither exactly'
-  adding 'upper case X' "$box" '- [X] upper'
+  adding 'upper case X' "line 16: a list item starting" '- [X] upper'
   adding 'two letters' "$box" '- [xx] long'
   adding 'two spaces' "$box" '- [  ] wide'
   adding 'upper case N/A' "$box" '- [N/A] caps'
@@ -279,11 +280,15 @@ cases_hidden_steps() {
 
 # Large plans, each refused only for something a reader of part of it would miss.
 cases_large() {
-  local head prose
-  adding 'a fault only after 1.5 MB' 'neither exactly' "$(times 1500 "$(times 999 p)"$'\n')"$'\n- [X] late'
+  local head prose step
+  adding 'a fault only after 1.5 MB' 'line 1516: a list item starting' "$(times 1500 "$(times 999 p)"$'\n')"$'\n- [X] late'
   adding 'a fault only after a line of 1.5 MB' 'neither exactly' "$(times 1500000 p)"$'\n- [X] late'
-  adding 'a fault only on the last of 30000 lines' 'neither exactly' "$(times 30000 $'prose\n')"$'\n- [X] late'
-  # 2 MiB, the most a plan may be; without its last byte it would be accepted.
+  adding 'a fault only on the last of 30000 lines' 'line 30016: a list item starting' "$(times 30000 $'prose\n')"$'\n- [X] late'
+  # Two plans of 2 MiB, the most a plan may be.
+  head="$GOOD$(times 30000 $'prose\n')"$'\n- [ ] '
+  step="$(times $((2097152 - ${#head})) z)"
+  refused 'a step line of over 1.9 MB' format 'line 30016: a checkbox line over 500 characters' "$head$step"
+  # Without its last byte, this one would be accepted.
   prose="$(times 2097152 p)"
   head="$GOOD"$'\n- [ ] '"$(times 495 z)"
   refused 'a fault only in the last byte of 2 MiB' format 'a checkbox line over 500 characters' \

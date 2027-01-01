@@ -583,53 +583,66 @@ fm() { sed -i "$2" "$D/$1.md"; }
 # no_evidence: slice-check never ran in this run (its records live here).
 no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 
-# as_read <ids>: what the check must report of these plans, one violation a line:
-# for each plan plan-strict.pl refuses, in this order, just what it says of it.
+# as_read <ids>: the violations the check must report of these plans, as JSON: for each plan plan-strict.pl refuses, in this order, just what it says of it.
 as_read() {
   local id
   for id; do
     printf '{"slice": "%s", "fm": ' "$id"
     perl "$LIB/plan-strict.pl" < "$D/$id.md" || return 1
     printf '}\n'
-  done | jq -c 'select(.fm.ok == false) | {slice, rule: .fm.rule, detail: .fm.detail}'
+  done | jq -s '[.[] | select(.fm.ok == false) | {slice, rule: .fm.rule, detail: .fm.detail}]'
 }
 
 # refuses <ids>: the check rejects HEAD, whose index lists these plans. It gives the
 # reader the bytes of each, reports what the reader refuses and nothing else, and
 # stops there. What the reader should refuse is tested in plan-strict.bats.
 refuses() {
-  local id
+  local id n=0 blobs=() given=()
+  for id; do
+    blobs+=("HEAD:docs/slices/$EPIC/$id.md") given+=("$T/read/$n")
+    n=$((n + 1))
+  done
   as_read "$@" > "$T/want"
-  for id; do cat "$D/$id.md"; done > "$T/committed"
-  : > "$T/read"
+  rm -rf "$T/read"
+  mkdir "$T/read"
   PATH="$T/stubs:$PATH" ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
-  [ "$(j '.slices | length')" -eq 0 ]
-  j '.violations[] | tojson' > "$T/got"
-  diff "$T/want" "$T/got"
-  cmp "$T/committed" "$T/read"
+  [ "$(j '.slices == []')" = true ]
+  diff <(jq -S . "$T/want") <(j .violations | jq -S .)
+  [ "$(find "$T/read" -type f | wc -l)" -eq $# ]
+  diff <(git -C "$WORK" rev-parse "${blobs[@]}") <(git hash-object --no-filters "${given[@]}")
   no_evidence
 }
 
-# record_reader: in refuses, a copy of all that plan-strict.pl is given goes to $T/read.
+# record_reader: in refuses, what plan-strict.pl is given goes to $T/read/<n> too, one
+# file for each call.
 record_reader() {
   mkdir -p "$T/stubs"
-  printf '#!/bin/sh\ncase "$1" in */plan-strict.pl) tee -a "%s/read" | "%s" "$@" ;; *) exec "%s" "$@" ;; esac\n' \
-    "$T" "$(command -v perl)" "$(command -v perl)" > "$T/stubs/perl"
+  cat > "$T/stubs/perl" <<EOF
+#!/bin/sh
+case "\$1" in
+  */plan-strict.pl)
+    n=0
+    while [ -e "$T/read/\$n" ]; do n=\$((n + 1)); done
+    tee "$T/read/\$n" | "$(command -v perl)" "\$@" ;;
+  *) exec "$(command -v perl)" "\$@" ;;
+esac
+EOF
   chmod +x "$T/stubs/perl"
 }
 
 @test "every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass" {
-  local i n=0 per=16 round table ids=() names=()
+  local i n=0 per=16 round table ids=() case_names=()
   record_reader
   plan_cases_setup
   # Each case's plan, numbered, whatever the reader makes of it.
   mkdir "$T/cases"
-  is_read() { mv "$T/plan.md" "$T/cases/$n"; names[n]="$1"; n=$((n + 1)); }
+  is_read() { mv "$T/plan.md" "$T/cases/$n"; case_names[n]="$1"; n=$((n + 1)); }
   is_refused() { is_read "$1"; }
   for table in $(compgen -A function cases_); do "$table"; done
   [ -z "${FAILED:-}" ]
+  [ "$n" -eq 144 ] # all the cases there are, so none is lost unseen
   # Rounds of one run, 16 plans in each (the cheapest split: a slice that passes
   # costs more than a round). Every round has the same ids, so each slice is given
   # one plan after another. The ids are in no order.
@@ -638,7 +651,7 @@ record_reader() {
   index "${ids[@]}"
   for ((round = 0; round * per < n; round++)); do
     for ((i = 0; i < per && round * per + i < n; i++)); do
-      echo "round $round, ${ids[i]}: ${names[round * per + i]}"
+      echo "round $round, ${ids[i]}: ${case_names[round * per + i]}"
       cp "$T/cases/$((round * per + i))" "$D/${ids[i]}.md"
     done
     commit "round $round"
@@ -665,7 +678,7 @@ record_reader() {
       fm "$id" "s/^slice: .*/&\n$line/"
       commit "$id $line"
       refuses S01 S02
-      [ "$(wc -l < "$T/got")" -eq 1 ]
+      [ "$(jq length "$T/want")" -eq 1 ]
     done
   done
 }
