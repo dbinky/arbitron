@@ -189,12 +189,17 @@ CASES
   prune faults tests/s.bats "$T/remove" "$T/odd"
   refused "dir.patch is not a readable file"
 
-  # The clone of a fault run could not keep it as it is, which git describe shows.
+  # The clone of a fault run could not keep either tag as it is, which git describe
+  # or the history of the later one shows.
   rmdir "$T/odd/dir.patch"
   git tag -a -m one v1
   prune faults tests/s.bats "$T/remove" "$T/odd"
-  refused "an annotated tag points at HEAD: v1"
+  refused "these tags would not survive a changed HEAD: v1"
   git tag -d v1
+  git tag later "$(git commit-tree -p HEAD -m later 'HEAD^{tree}')"
+  prune faults tests/s.bats "$T/remove" "$T/odd"
+  refused "these tags would not survive a changed HEAD: later"
+  git tag -d later
 
   cd scripts
   run --separate-stderr bash "$PRUNE" check ../tests/s.bats "$T/empty"
@@ -562,6 +567,8 @@ moved~mv scripts away; mkdir scripts; stub scripts/pick.sh; sh scripts/pick.sh; 
 link~mkdir other; stub other/pick.sh; ln -s other at; sh at/pick.sh; ln -sfn scripts at
 chain~mkdir other; stub other/pick.sh; ln -s other mid; ln -s mid at; sh at/pick.sh; sleep 0.1; ln -sfn scripts mid
 inner~mkdir -p o/other; stub o/other/pick.sh; ln -s o/other at; sh at/pick.sh; sleep 0.1; rm -r o/other; ln -s ../scripts o/other
+tab~mkdir d other; stub other/pick.sh; ln -s other $'d\tx'; ln -s $'d\tx' at; sh at/pick.sh; sleep 0.1; ln -sfn scripts $'d\tx'
+newline~mkdir d other; stub other/pick.sh; ln -s other $'d\nscripts'; ln -s $'d\nscripts' at; sh at/pick.sh; sleep 0.1; ln -sfn scripts $'d\nscripts'
 CASES
   landed left
   [ "$status" -eq 1 ]
@@ -570,6 +577,12 @@ CASES
     echo "case: $name"
     landed "$name"
     refused "changed after a test ran it"
+  done
+  # Names that the lists of paths cannot hold.
+  for name in tab newline; do
+    echo "case: $name"
+    landed "$name"
+    refused "cannot tell whether a script changed"
   done
 }
 

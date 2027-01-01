@@ -3,7 +3,9 @@
 # root. Every suite run has its own fresh clone of HEAD, HOME, TMPDIR and session,
 # and whatever is left of the session is killed when the run ends. Two things
 # still pass from one run to the next: state in a fixed path such as /tmp/x, and
-# a process that starts a session of its own.
+# a process that starts a session of its own. The suites judged are trusted code: they
+# run as the same user and could signal any process or rewrite any file themselves.
+# This guards against accidents, not against a hostile suite.
 #
 #   shell-prune.sh check  [--with <suite.bats>]... <suite.bats> <remove-file>
 #   shell-prune.sh faults [--with <suite.bats>]... [--jobs N] <suite.bats> <remove-file> <patch-dir>
@@ -37,7 +39,7 @@
 # the patch, the main suite is not run. A test that compares a file with a checksum,
 # HEAD's id or a second copy of the file fails for any change to it, and so gets
 # credit it has not earned. Look for such tests in caught_by: the tool cannot tell.
-# No annotated tag may point at HEAD.
+# No tag may contain HEAD, but for lightweight ones on HEAD itself.
 #
 # --jobs N judges up to N patches (1 to 4, default 1) at the same time. A test that
 # fails because of the other jobs looks like a catch if it fails again in the
@@ -502,10 +504,11 @@ identities() {
 }
 
 # way <file>: every path the system visits on the way to it, each link and what it
-# leads to included, followed by a tab and the file.
+# leads to included, followed by a tab and the file. Fails if one holds a tab or newline.
 way() {
   local todo=$1 at='' part target
   while [ -n "$todo" ]; do
+    [[ $todo != *[$'\t\n']* ]] || return 1
     part=${todo%%/*}
     todo=${todo#"$part"}
     todo=${todo#/}
@@ -516,8 +519,8 @@ way() {
     at+=/$part
     printf '%s\t%s\n' "$at" "$1"
     if [ -L "$at" ]; then
-      target=$(readlink "$at") || return 1
-      todo=$target/$todo
+      target=$(readlink -n "$at" && printf /) || return 1 # the / keeps a last newline
+      todo=$target$todo
       at=${at%/*}
       [[ $target != /* ]] || at=
     fi
@@ -733,9 +736,11 @@ job() {
 
 faults() {
   local i patch changed report tags judged=()
-  # plant could only move such a tag by making it another kind of tag.
-  tags=$({ git show-ref --tags -d || true; } | sed -n "s#^$head refs/tags/\\(.*\\)^{}\$#\\1#p" | joined)
-  [ -z "$tags" ] || die "an annotated tag points at HEAD: $tags; run this from another commit"
+  # plant moves a lightweight tag on HEAD. It cannot move an annotated one, or keep
+  # HEAD in the history of a later one.
+  tags=$(git for-each-ref refs/tags --contains="$head" --format='%(objectname) %(refname:lstrip=2)' |
+    sed -n "/^$head /!s/^[^ ]* //p" | joined)
+  [ -z "$tags" ] || die "these tags would not survive a changed HEAD: $tags; run this from another commit"
   fresh_run
   for patch in "${patches[@]}"; do
     git -C "$clone" apply --cached "$patch" 2>/dev/null || continue
