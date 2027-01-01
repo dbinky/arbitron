@@ -26,6 +26,8 @@ type groupResolutionReleaseFixture struct {
 	leases     *adaptsqlite.TurnLeaseRepo
 	eng        *engine.Engine
 	x          *engine.ParallelGroupExecutor
+	gatherer   *engine.FileGatherer
+	bridge     *engine.GroupResolutionBridge
 	qm         *mockQueueManager
 	agent      *mockStreamingChatProvider
 	notifier   *recordingNotifier
@@ -116,7 +118,7 @@ func newGroupResolutionReleaseFixture(t *testing.T) *groupResolutionReleaseFixtu
 
 	return &groupResolutionReleaseFixture{
 		gatherFixture: f, db: db, instances: instances, nodes: nodes,
-		invRepo: invRepo, leases: leases, eng: eng, x: x, qm: qm,
+		invRepo: invRepo, leases: leases, eng: eng, x: x, gatherer: gatherer, bridge: bridge, qm: qm,
 		agent: agent, notifier: notifier, sink: sink, waitTrace: waitTrace,
 		parentNode: nodeID,
 	}
@@ -147,11 +149,13 @@ type groupReleaseStreamCapture struct {
 
 func TestGroupResolutionRegistrationWaitReleasedLeavesParentRunning(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		direct bool
+		name          string
+		direct        bool
+		placementFact bool
 	}{
-		{"direct stream error", true},
-		{"terminal chunk error with prior placement fact", false},
+		{"direct stream error", true, false},
+		{"direct stream error with prior placement fact", true, true},
+		{"terminal chunk error with prior placement fact", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newGroupResolutionReleaseFixture(t)
@@ -187,14 +191,16 @@ func TestGroupResolutionRegistrationWaitReleasedLeavesParentRunning(t *testing.T
 				startOnce.Do(func() { close(streamStarted) })
 
 				released := fmt.Errorf("shutdown released registration: %w", engine.ErrRegistrationWaitReleased)
+				if tc.placementFact {
+					if sink, ok := engine.PlacementSinkFromContext(ctx); ok {
+						sink.Record(engine.PlacementFact{
+							JobID: uuid.New(), RunnerID: "builtin", SourceID: "test-source",
+							Reason: "rerouted", Generation: 1, Outcome: "runner_lost", At: time.Now(),
+						})
+					}
+				}
 				if tc.direct {
 					return nil, released
-				}
-				if sink, ok := engine.PlacementSinkFromContext(ctx); ok {
-					sink.Record(engine.PlacementFact{
-						JobID: uuid.New(), RunnerID: "builtin", SourceID: "test-source",
-						Reason: "rerouted", Generation: 1, Outcome: "runner_lost", At: time.Now(),
-					})
 				}
 				ch := make(chan engine.ChatChunk, 1)
 				ch <- engine.ChatChunk{Error: released, Done: true}
