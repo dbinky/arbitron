@@ -609,7 +609,8 @@ refuses() {
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(j '.slices == []')" = true ]
-  diff <(jq -S . "$T/want") <(j .violations | jq -S .)
+  # Not by j, whose jq -r would print a string holding the array as the array.
+  diff <(jq -S . "$T/want") <(printf '%s' "$output" | jq -S .violations)
   [ "$(find "$T/read" -type f | wc -l)" -eq $# ]
   diff <(git -C "$WORK" rev-parse "${blobs[@]}") <(git hash-object --no-filters "${given[@]}")
   no_evidence
@@ -633,20 +634,26 @@ EOF
 }
 
 @test "every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass" {
-  local i n=0 per=16 round table ids=() case_names=()
+  local i n=0 per=16 round table ids=(S01) case_names=()
   record_reader
-  plan_cases_setup
-  # Each case's plan, numbered, whatever the reader makes of it.
+  # Rounds of one run, 16 plans in each (the cheapest split: a slice that passes
+  # costs more than a round). Every round has the same ids, so each slice is given
+  # one plan after another. The ids are in no order.
+  for ((i = 1; i < per; i++)); do ids+=("Plan$((i * 29 % 97))"); done
+  # Each case's plan, numbered, whatever the reader makes of it, and built with the
+  # id of the slice it is for.
   mkdir "$T/cases"
-  is_read() { mv "$T/plan.md" "$T/cases/$n"; case_names[n]="$1"; n=$((n + 1)); }
+  plan_cases_setup "${ids[0]}"
+  is_read() {
+    mv "$T/plan.md" "$T/cases/$n"
+    case_names[n]="$1"
+    n=$((n + 1))
+    plan_cases_setup "${ids[n % per]}"
+  }
   is_refused() { is_read "$1"; }
   for table in $(compgen -A function cases_); do "$table"; done
   [ -z "${FAILED:-}" ]
   [ "$n" -eq 144 ] # all the cases there are, so none is lost unseen
-  # Rounds of one run, 16 plans in each (the cheapest split: a slice that passes
-  # costs more than a round). Every round has the same ids, so each slice is given
-  # one plan after another. The ids are in no order.
-  for ((i = 0; i < per; i++)); do ids+=("Plan$((i * 29 % 97))"); done
   git -C "$WORK" rm -q "$D/S01.md" "$D/S02.md"
   index "${ids[@]}"
   for ((round = 0; round * per < n; round++)); do
@@ -691,6 +698,7 @@ EOF
   fm S02 's/^depends_on: \[S01\]$/depends_on:\n  - S01/'
   plan S03 '[]' 'adapter/runner/' Boxes $'- [n/a] skipped\n- [a link](https://example.com)\n- [guide](guide.md "Guide")\n- [g2](g.md \'T\')\n- [x] done\n1. [a](b.md)\n- [ ]'
   plan S04 '[]' 'adapter/runner/' Nested '   - [ ] a sub-step where a<b'
+  fm S04 '/make it pass$/d'
   plan S05 '[]' 'adapter/runner/' Fence $'```sh\n#a comment, not a heading\necho ok\n```'
   plan S06 '[]' 'adapter/runner/' TabCloser $'```sh\necho ok\n```\t\n- [ ] a step after the fence'
   index S01 S02 S03 S04 S05 S06
@@ -1074,10 +1082,9 @@ hide() {
     fi
   done
   no_case_failed
-  # The same run again, S02 corrected and S03 added: this also proves that a
-  # later round re-checks an unchanged plan (S01), takes a new one and can pass.
-  plan S03 '[]' 'adapter/runner/' Three
-  index S01 S02 S03
+  # The same run again, only S02 corrected: this also proves that a later round
+  # re-checks an unchanged plan (S01), reads the dependencies again though the index
+  # is the same, and can pass.
   plan S02 '[S01]' 'adapter/runner/' Dispatcher
   fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
   commit declared

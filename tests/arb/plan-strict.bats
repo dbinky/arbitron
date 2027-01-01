@@ -32,7 +32,7 @@ is_refused() {
   CASES=$((CASES + 1))
   parse
   if [ "$status" -ne 0 ] || [ "${#lines[@]}" -ne 1 ] || [ "$(j ".ok == false and .rule == \"$2\"")" != true ] ||
-     [[ "$(j .detail)" != *"$3"* ]]; then miss "$1"; fi
+     [[ "$(j '.detail | strings')" != *"$3"* ]]; then miss "$1"; fi
 }
 
 # all_pass <n>: the table held n cases, and each came out as it says.

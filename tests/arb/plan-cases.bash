@@ -12,14 +12,31 @@
 #   is_refused <case> <rule> <why> refused by exactly this rule, for this reason (a
 #                                  part of the detail)
 
+# plan_cases_setup [id]: the plans the cases start from, with S01 and S02, or the id
+# given, as their slice ids. Call it again between two cases to change the id.
+#
+# The parts of a plan must agree as in a real one: its steps name its own root test
+# and entry point, its scope_paths hold its own file. A reader that lets a line off for
+# naming the plan's own test is caught only so. So a table takes them from here, when
+# the case is built: a value kept from an earlier case may have another id.
 plan_cases_setup() {
-  FRONT=$'---\nslice: S02\ndepends_on: [S01]\nroot_test: adapter/runner:TestDispatcher_Root\nentry_point: Dispatcher
-scope_paths: [adapter/runner/, docs/slices/ep/S02.md]\nproduces: [Dispatcher]\nconsumes: []\n---\n\n# Slice S02\n\n'
-  GOOD="$FRONT"$'## Task 1: build it\n- [ ] write adapter/runner:TestDispatcher_Root driving Dispatcher\n- [ ] make it pass\n'
+  # S01's plan. Cases about the body change what follows FRONT or GOOD.
+  ID="${1:-S01}"
+  FRONT=$'---\nslice: '"$ID"$'\ndepends_on: []\nroot_test: adapter/runner:TestRegistry_Root\nentry_point: Registry\nscope_paths: '
+  FRONT+="[adapter/runner/, docs/slices/ep/$ID.md]"$'\nproduces: [Registry]\nconsumes: []\n---\n\n# Slice '"$ID"$'\n\n'
+  GOOD="$FRONT"$'## Task 1: build it\n- [ ] write adapter/runner:TestRegistry_Root driving Registry\n- [ ] make it pass\n'
   # What the reader makes of GOOD, and of any plan that differs only in its body.
-  READ='{"ok": true, "slice": "S02", "depends_on": ["S01"], "scope_paths": ["adapter/runner/", "docs/slices/ep/S02.md"],
-    "entry_point": "Dispatcher", "produces": ["Dispatcher"], "consumes": [], "contract": "absent"}'
+  READ='{"ok": true, "slice": "'"$ID"'", "depends_on": [], "scope_paths": ["adapter/runner/", "docs/slices/ep/'"$ID"'.md"],
+    "entry_point": "Registry", "produces": ["Registry"], "consumes": [], "contract": "absent"}'
   STEP='- [ ] adapter/runner:TestRegistry_Root driving Registry'
+  # S02's plan, which depends on S01. Cases about the front matter change a line of it.
+  ID2="${1:-S02}"
+  SCOPE2="scope_paths: [adapter/runner/, docs/slices/ep/$ID2.md]"
+  GOOD2=$'---\nslice: '"$ID2"$'\ndepends_on: [S01]\nroot_test: adapter/runner:TestDispatcher_Root\nentry_point: Dispatcher\n'
+  GOOD2+="$SCOPE2"$'\nproduces: [Dispatcher]\nconsumes: []\n---\n\n# Slice '"$ID2"$'\n\n'
+  GOOD2+=$'## Task 1: build it\n- [ ] write adapter/runner:TestDispatcher_Root driving Dispatcher\n- [ ] make it pass\n'
+  READ2='{"ok": true, "slice": "'"$ID2"'", "depends_on": ["S01"], "scope_paths": ["adapter/runner/", "docs/slices/ep/'"$ID2"'.md"],
+    "entry_point": "Dispatcher", "produces": ["Dispatcher"], "consumes": [], "contract": "absent"}'
 }
 
 # reads <case> <json> <plan>
@@ -34,12 +51,18 @@ refused() {
   is_refused "$1" "$2" "$3"
 }
 
-# front <case> <rule> <why> <line> <new>: GOOD is refused once <line> of its
+# front <case> <rule> <why> <line> <new>: GOOD2 is refused once <line> of its
 # front matter is <new>.
-front() {
-  local plan="${GOOD/$'\n'"$4"$'\n'/$'\n'"$5"$'\n'}"
-  if [ "$plan" = "$GOOD" ]; then FAILED+="$1: GOOD has no line $4"$'\n'; return; fi
-  refused "$1" "$2" "$3" "$plan"
+front() { changed "$GOOD2" "$@"; }
+
+# first <case> <rule> <why> <line> <new>: the same with S01's plan, GOOD.
+first() { changed "$GOOD" "$@"; }
+
+# changed <plan> <case> <rule> <why> <line> <new>
+changed() {
+  local plan="${1/$'\n'"$5"$'\n'/$'\n'"$6"$'\n'}"
+  if [ "$plan" = "$1" ]; then FAILED+="$2: the plan has no line $5"$'\n'; return; fi
+  refused "$2" "$3" "$4" "$plan"
 }
 
 # adding <case> <why> <body>: GOOD is refused with <body> after its task.
@@ -65,7 +88,7 @@ cases_whole() {
       "contract": "true"}' \
     $'---\n# a comment\nslice: "S02.b_c-d"\ntitle: Any: prose, [at] all\ndepends_on:\n  - S01\n  - \'S00\'\n\nroot_test: adapter/runner:TestDispatcher_Root
 entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\nproduces: [Dispatcher,Lease]\nconsumes: [ thing.Existing , Registry ]\ncontract: true\n---\n## Task 1: t\n- [ ] a step\n'
-  reads 'the plan the tables below start from' "$READ" "$GOOD"
+  reads 'the plan most tables below start from' "$READ" "$GOOD"
   reads 'only the keys a plan must have' \
     '{"ok": true, "slice": "S02", "depends_on": [], "scope_paths": ["adapter/"], "entry_point": null, "produces": [], "consumes": [],
       "contract": "absent"}' \
@@ -74,35 +97,35 @@ entry_point: runner.Dispatcher  \nscope_paths: [adapter/runner/, "docs/x.md"]\np
 
 # front matter is read exactly or refused
 cases_front_matter() {
-  front 'a tab in the slice id' format 'a control character' 'slice: S02' $'slice: S02\tsuffix'
-  front 'a carriage return' format 'a carriage return' 'slice: S02' $'slice: S02\r'
-  front 'a list of slice ids' format 'must be one value, not a list' 'slice: S02' 'slice: [S02, S09]'
+  front 'a tab in the slice id' format 'a control character' "slice: $ID2" "slice: $ID2"$'\tsuffix'
+  front 'a carriage return' format 'a carriage return' "slice: $ID2" "slice: $ID2"$'\r'
+  front 'a list of slice ids' format 'must be one value, not a list' "slice: $ID2" "slice: [$ID2, S09]"
   front 'depends_on twice' format 'appears twice' 'depends_on: [S01]' $'depends_on: [S01]\ndepends_on: []'
-  front 'scope_paths twice' format 'appears twice' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' \
-    $'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]\nscope_paths: [adapter/runner/, docs/slices/ep/S02.md, .github/]'
-  front 'an unknown key' format 'line 3: the key "extra_key" is not one a slice plan uses' 'slice: S02' $'slice: S02\nextra_key: x'
+  front 'scope_paths twice' format 'appears twice' "$SCOPE2" \
+    "$SCOPE2"$'\n'"${SCOPE2%]}, .github/]"
+  front 'an unknown key' format 'line 3: the key "extra_key" is not one a slice plan uses' "slice: $ID2" "slice: $ID2"$'\nextra_key: x'
   front 'empty slots around an item' format 'an empty slot' 'depends_on: [S01]' 'depends_on: [, S01, ,]'
   front 'an empty last slot' format 'an empty slot' 'produces: [Dispatcher]' 'produces: [Dispatcher, ]'
   front 'an empty block list item' format 'an empty list item' 'depends_on: [S01]' $'depends_on:\n  - S01\n  - '
-  front 'a vertical tab' format 'a control character' 'slice: S02' $'slice: S02\ncontract: \vtrue'
-  front 'a form feed' format 'a control character' 'slice: S02' $'slice: S02\ncontract: true\f'
-  front 'a no-break space is not trimmed' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: true\xc2\xa0'
-  front 'an escape in the title' format 'a control character' 'slice: S02' $'slice: S02\ntitle: a\x1b''b'
-  front 'a C1 control in the title' format 'a control character' 'slice: S02' $'slice: S02\ntitle: a\xc2\x9b''b'
+  front 'a vertical tab' format 'a control character' "slice: $ID2" "slice: $ID2"$'\ncontract: \vtrue'
+  front 'a form feed' format 'a control character' "slice: $ID2" "slice: $ID2"$'\ncontract: true\f'
+  front 'a no-break space is not trimmed' contract 'bare true or false' "slice: $ID2" "slice: $ID2"$'\ncontract: true\xc2\xa0'
+  front 'an escape in the title' format 'a control character' "slice: $ID2" "slice: $ID2"$'\ntitle: a\x1b''b'
+  front 'a C1 control in the title' format 'a control character' "slice: $ID2" "slice: $ID2"$'\ntitle: a\xc2\x9b''b'
   front 'an entry point without its package' format 'entry_point is not a name' 'entry_point: Dispatcher' 'entry_point: .Existing'
   front 'a consumed name without its package' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [.Existing]'
   front 'a consumed package without a name' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [thing.]'
   front 'a consumed name of three parts' format 'a consumes entry is not a name' 'consumes: []' 'consumes: [a.b.c]'
-  front 'no slice id' format 'no slice id' 'slice: S02' '# no slice'
+  front 'no slice id' format 'no slice id' "slice: $ID2" '# no slice'
   front 'no root test' format 'no root_test' 'root_test: adapter/runner:TestDispatcher_Root' '# no root test'
-  front 'no scope' format 'no scope_paths' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' '# no scope'
+  front 'no scope' format 'no scope_paths' "$SCOPE2" '# no scope'
   front 'an unclosed inline list' format 'an unclosed inline list' 'depends_on: [S01]' 'depends_on: [S01'
-  front 'a list item under no key' format 'a list item outside a block list' 'slice: S02' $'  - S01\nslice: S02'
-  front 'a line of prose' format 'not a "key: value"' 'slice: S02' $'slice: S02\nprose'
-  refused 'no opening line' format 'does not begin with a front-matter line' "${GOOD#$'---\n'}"
-  refused 'no closing line' format 'the front matter is not closed' "${GOOD/$'---\n\n# Slice'/'# Slice'}"
-  local plan="${GOOD/'slice: S02'/$'slice: S02\ntitle: Fix the user\'s workflow'}"
-  reads 'an apostrophe in the title, a block list' "$READ" "${plan/'depends_on: [S01]'/$'depends_on:\n  - S01'}"
+  front 'a list item under no key' format 'a list item outside a block list' "slice: $ID2" $'  - S01\n'"slice: $ID2"
+  front 'a line of prose' format 'not a "key: value"' "slice: $ID2" "slice: $ID2"$'\nprose'
+  refused 'no opening line' format 'does not begin with a front-matter line' "${GOOD2#$'---\n'}"
+  refused 'no closing line' format 'the front matter is not closed' "${GOOD2/$'---\n\n# Slice'/'# Slice'}"
+  local plan="${GOOD2/"slice: $ID2"/"slice: $ID2"$'\ntitle: Fix the user\'s workflow'}"
+  reads 'an apostrophe in the title, a block list' "$READ2" "${plan/'depends_on: [S01]'/$'depends_on:\n  - S01'}"
 }
 
 # every field, and the front matter as a whole, is bounded
@@ -111,18 +134,18 @@ cases_bounds() {
   long="$(times 200000 c)"
   front 'a huge consumed name' format "$whole" 'consumes: []' "consumes: [$long]"
   front 'a huge root test' format "$whole" "$root" "root_test: adapter/runner:T$long"
-  front 'a huge title' format "$whole" 'slice: S02' $'slice: S02\ntitle: '"$long"
+  front 'a huge title' format "$whole" "slice: $ID2" "slice: $ID2"$'\ntitle: '"$long"
   front 'a huge dependency' format "$whole" 'depends_on: [S01]' "depends_on: [S01, $(times 300000 d)]"
-  front '400 comment lines' format "$whole" 'slice: S02' "$(times 400 "# $(times 60 c)"$'\n')"$'\nslice: S02'
+  first '400 comment lines' format "$whole" "slice: $ID" "$(times 400 "# $(times 60 c)"$'\n')"$'\n'"slice: $ID"
   # Within the 16 KiB, each field has its own limit; these are one over it.
   front 'a consumed name of 201 characters' format 'a consumes entry is not a name' 'consumes: []' "consumes: [$(times 201 c)]"
   front 'a root test of 301 characters' format 'a root_test entry is not' "$root" "root_test: a:$(times 299 T)"
-  front 'a title of 301 characters' format 'the title is over 300 characters' 'slice: S02' $'slice: S02\ntitle: '"$(times 301 t)"
+  front 'a title of 301 characters' format 'the title is over 300 characters' "slice: $ID2" "slice: $ID2"$'\ntitle: '"$(times 301 t)"
   front 'a dependency of 61 characters' format 'a depends_on entry is not a slice id' 'depends_on: [S01]' "depends_on: [$(times 61 d)]"
   # So has each list, counted in items.
   front '65 dependencies' format '"depends_on" has more than 64 items' 'depends_on: [S01]' "depends_on: [S0$(times 64 ',S1')]"
   front '9 root tests' format '"root_test" has more than 8 items' "$root" "root_test: [a:T0$(times 8 ',a:T1')]"
-  front '33 scope entries' format '"scope_paths" has more than 32 items' 'scope_paths: [adapter/runner/, docs/slices/ep/S02.md]' \
+  front '33 scope entries' format '"scope_paths" has more than 32 items' "$SCOPE2" \
     "scope_paths: [a/$(times 32 ',b/')]"
   front '65 produced names' format '"produces" has more than 64 items' 'produces: [Dispatcher]' "produces: [A$(times 64 ,B)]"
   front '65 consumed names' format '"consumes" has more than 64 items' 'consumes: []' "consumes: [A$(times 64 ,B)]"
@@ -143,21 +166,22 @@ produces: [$names]"$'\n'"consumes: [$names]"$'\n---\n'
   # 16384 bytes from the first "---" to the end of the second.
   local head="${FRONT%$'---\n\n# Slice'*}"
   reads 'front matter of exactly 16 KiB' "$READ" "$head#$(times $((16384 - ${#head} - 6)) c)"$'\n---\n'
+  head="${FRONT%$'---\n\n# Slice'*}"
   refused 'front matter of 16 KiB and a byte' format "$whole" "$head#$(times $((16384 - ${#head} - 5)) c)"$'\n---\n'
 }
 
 # contract is bare true or false, once; anything else breaks the contract rule
 cases_contract() {
-  front 'another word' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: maybe'
-  front 'no value' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract:'
-  front 'a list' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: [true]'
-  front 'quoted' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: "true"'
-  front 'given twice' contract 'appears twice' 'slice: S02' $'slice: S02\ncontract: false\ncontract: true'
-  front '2000 characters' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: '"$(times 2000 x)"
-  front 'a list with an empty slot' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: [true,]'
-  front 'an unclosed list' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract: [true'
-  front 'a list with no space before it' contract 'bare true or false' 'slice: S02' $'slice: S02\ncontract:[true]'
-  front 'an unknown key that names contract' format 'not one a slice plan uses' 'slice: S02' $'slice: S02\nsubcontract: true'
+  first 'another word' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: maybe'
+  first 'no value' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract:'
+  first 'a list' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: [true]'
+  first 'quoted' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: "true"'
+  first 'given twice' contract 'appears twice' "slice: $ID" "slice: $ID"$'\ncontract: false\ncontract: true'
+  first '2000 characters' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: '"$(times 2000 x)"
+  first 'a list with an empty slot' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: [true,]'
+  first 'an unclosed list' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract: [true'
+  first 'a list with no space before it' contract 'bare true or false' "slice: $ID" "slice: $ID"$'\ncontract:[true]'
+  first 'an unknown key that names contract' format 'not one a slice plan uses' "slice: $ID" "slice: $ID"$'\nsubcontract: true'
 }
 
 # a plan that is not clean UTF-8 is refused, saying which
