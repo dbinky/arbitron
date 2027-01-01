@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -49,29 +50,27 @@ func TestInstallationSecretMissingRequired(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "must not rotate a lost key")
 }
 
-// A blocking OS lock would hang startup. The watchdog releases the real lease
-// before reporting failure so this regression also terminates on the old code.
+// A blocking OS lock would hang startup, and would also stop the bubble's
+// clock. The lease is therefore taken outside the bubble, where a real timer
+// releases it, so that this regression fails instead of hanging.
 func TestInstallationSecretLockTimeoutAndRecovery(t *testing.T) {
 	// The waiter polls the real flock on a ticker, so the bubble clock runs the
 	// real limit.
 	for _, initialized := range []bool{false, true} {
 		t.Run(fmt.Sprintf("initialized-%t", initialized), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "model-state.key")
-				var original []byte
-				if initialized {
-					var err error
-					original, err = LoadOrCreateInstallationSecret(path, false)
-					require.NoError(t, err)
-				}
-				unlock, err := lockInstallationSecret(path + ".lock")
+			path := filepath.Join(t.TempDir(), "model-state.key")
+			var original []byte
+			if initialized {
+				var err error
+				original, err = LoadOrCreateInstallationSecret(path, false)
 				require.NoError(t, err)
-				held := true
-				defer func() {
-					if held {
-						unlock()
-					}
-				}()
+			}
+			unlockLease, err := lockInstallationSecret(path + ".lock")
+			require.NoError(t, err)
+			unlock := sync.OnceFunc(unlockLease)
+			defer unlock()
+			defer time.AfterFunc(20*time.Second, unlock).Stop()
+			synctest.Test(t, func(t *testing.T) {
 				type result struct {
 					key []byte
 					err error
@@ -90,7 +89,6 @@ func TestInstallationSecretLockTimeoutAndRecovery(t *testing.T) {
 					assert.Equal(t, 5*time.Second, time.Since(started), "the wait must last the whole lock timeout")
 				case <-time.After(8 * time.Second):
 					unlock()
-					held = false
 					<-done
 					t.Fatal("startup waited indefinitely for the model-state key lock")
 				}
@@ -103,7 +101,6 @@ func TestInstallationSecretLockTimeoutAndRecovery(t *testing.T) {
 					require.True(t, os.IsNotExist(err), "timeout must not bootstrap a replacement")
 				}
 				unlock()
-				held = false
 				key, err := LoadOrCreateInstallationSecret(path, initialized)
 				require.NoError(t, err, "timeout must close the waiting handle and allow retry")
 				require.Len(t, key, 32)

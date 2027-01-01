@@ -25,6 +25,9 @@ import (
 // for the periodic sweep.
 func (e *layoutE2EEnv) bootFastPoll(t *testing.T) (*domainStack, func()) {
 	t.Helper()
+	// requireFailedPoll reads the log the config file names, at its level.
+	unsetenvForTest(t, "ARBITRON_LOGGING_LEVEL")
+	unsetenvForTest(t, "ARBITRON_LOGGING_FILE")
 	deps := offlineModelDependencies()
 	deps.layoutPollInterval = 50 * time.Millisecond
 	return e.bootWith(t, deps)
