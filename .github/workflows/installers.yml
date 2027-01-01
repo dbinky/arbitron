@@ -96,6 +96,9 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # Our own runners keep the Go caches on disk; restoring the cache there
+          # only costs time. GitHub runners (fork PRs) start empty and use it.
+          cache: ${{ runner.environment == 'github-hosted' }}
 
       - name: Install bats
         run: |
