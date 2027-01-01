@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -34,6 +35,11 @@ type ServiceDeps struct {
 	Sessions RunnerSessionIndex
 	Notifier *PoolNotifier
 	Clock    func() time.Time
+	// TransportReady is the stack-owned transport admission predicate. Nil
+	// keeps existing callers admitted; production supplies the root signal.
+	TransportReady func() bool
+	// Registration is the passive boot-local registration status reader.
+	Registration RegistrationReader
 }
 
 // RunnerView is one runner as the pool page lists it.
@@ -47,9 +53,11 @@ type RunnerView struct {
 	Drain           *DrainProgress
 }
 
-// RunnerDetail adds what is running there now.
+// RunnerDetail adds what is running there now. Registration is attached only
+// to the built-in runner.
 type RunnerDetail struct {
 	RunnerView
+	Registration    *RegistrationStatus
 	Assignments     []AssignmentView
 	RecentTelemetry []Telemetry
 	Homes           []HomeView
@@ -90,7 +98,16 @@ func NewService(d ServiceDeps) *Service {
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
+	if d.Registration == nil {
+		d.Registration = staticRegistrationReader{status: RegistrationStatus{
+			State: RegistrationPending, Since: d.Clock().UTC(),
+		}}
+	}
 	return &Service{d: d}
+}
+
+func (s *Service) registrationStatus() RegistrationStatus {
+	return s.d.Registration.Status()
 }
 
 func svcCaller(ctx context.Context) (identity.Identity, error) {
@@ -112,21 +129,22 @@ func svcAdmin(ctx context.Context) (identity.Identity, error) {
 	return id, nil
 }
 
-// List returns every runner (built-in first) to any authenticated caller.
-func (s *Service) List(ctx context.Context) ([]RunnerView, error) {
+// List returns every runner (built-in first) and this boot's registration
+// status to any authenticated caller.
+func (s *Service) List(ctx context.Context) (RunnerList, error) {
 	if _, err := svcCaller(ctx); err != nil {
-		return nil, err
+		return RunnerList{}, err
 	}
 	snap, active, err := s.state(ctx)
 	if err != nil {
-		return nil, err
+		return RunnerList{}, err
 	}
 	tel := s.d.Telemetry.Latest()
 	out := make([]RunnerView, 0, len(snap.Runners))
 	for _, r := range snap.Runners {
 		v := svcView(r, snap, active, tel)
 		if err := s.attachDrain(ctx, &v); err != nil {
-			return nil, err
+			return RunnerList{}, err
 		}
 		out = append(out, v)
 	}
@@ -136,7 +154,7 @@ func (s *Service) List(ctx context.Context) ([]RunnerView, error) {
 		}
 		return out[i].Runner.ID < out[j].Runner.ID
 	})
-	return out, nil
+	return RunnerList{Runners: out, Registration: s.registrationStatus()}, nil
 }
 
 // Get returns one runner with its active assignments, hiding runs the caller cannot view.
@@ -146,6 +164,9 @@ func (s *Service) Get(ctx context.Context, id RunnerID) (RunnerDetail, error) {
 	}
 	rn, _, err := s.d.Registry.GetRunner(ctx, id)
 	if err != nil {
+		if id == BuiltInRunnerID && errors.Is(err, ErrRunnerNotFound) {
+			return RunnerDetail{}, &RunnerRegistrationError{Status: s.registrationStatus()}
+		}
 		return RunnerDetail{}, err
 	}
 	snap, active, err := s.state(ctx)
@@ -157,6 +178,10 @@ func (s *Service) Get(ctx context.Context, id RunnerID) (RunnerDetail, error) {
 		return RunnerDetail{}, fmt.Errorf("runner: list assignments: %w", err)
 	}
 	d := RunnerDetail{RunnerView: svcView(rn, snap, active, s.d.Telemetry.Latest())}
+	if id == BuiltInRunnerID {
+		status := s.registrationStatus()
+		d.Registration = &status
+	}
 	if err := s.attachDrain(ctx, &d.RunnerView); err != nil {
 		return RunnerDetail{}, err
 	}
@@ -267,6 +292,9 @@ func (s *Service) setCordon(ctx context.Context, id RunnerID, on bool) error {
 func (s *Service) ProbeSource(ctx context.Context, id SourceID) (SourceHealth, error) {
 	if _, err := svcAdmin(ctx); err != nil {
 		return SourceHealth{}, err
+	}
+	if s.d.TransportReady != nil && !s.d.TransportReady() {
+		return SourceHealth{}, ErrRunnerInventoryNotReady
 	}
 	h, err := s.d.Monitor.ProbeNow(ctx, id)
 	if err != nil {

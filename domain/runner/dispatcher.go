@@ -28,6 +28,14 @@ type StepJob struct {
 	// Resource names a separately owned workspace; nil means the run workspace.
 	// ExecRequirements.RunID remains the parent run for authorization and audit.
 	Resource *ResourceDescriptor
+	// RegistrationTimeout is the effective operation timeout used only as the
+	// independent budget for waiting on first runner registration. Zero means the
+	// wait has no timer and ends only on cancellation or readiness.
+	RegistrationTimeout time.Duration
+	// OperationTimeout, when positive, bounds the operation after the
+	// registration phase (the bounded confirmation path). It never bounds
+	// ordinary provider calls, whose adapters own their per-call deadlines.
+	OperationTimeout time.Duration
 }
 
 // Assignment is a reserved, fenced job handed to a StepRunner.
@@ -110,6 +118,13 @@ type DispatcherDeps struct {
 	// Sleep waits d or until ctx ends. nil => a real timer. Tests inject a fake
 	// clock's sleep so backoff is observable and time is actually gated.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Registration is the passive boot-local first-success reader. Nil keeps
+	// existing fixtures admitted; production supplies the root coordinator.
+	Registration RegistrationReader
+	// DefaultTimeout is the configured LLM timeout used as the registration-wait
+	// budget for chat/stream and fallback agent operations when the job/selector
+	// did not supply one. Zero means no timer.
+	DefaultTimeout time.Duration
 }
 
 const (
@@ -256,27 +271,176 @@ func (s *StepDispatcher) Dispatch(ctx context.Context, req ExecRequirements, job
 	}
 	sink, _ := engine.PlacementSinkFromContext(ctx)
 	tries := 0
-	a, out, att, err := s.runOnce(ctx, &j, req, job, sink, &tries, &exclusions{})
+	rc := newOperationContext(ctx, job)
+	defer rc.release()
+	a, out, att, err := s.runOnce(rc, &j, req, job, sink, &tries, &exclusions{})
 	if err != nil {
 		return StepOutput{}, err
 	}
 	if job.Op == OpStream && out.Stream != nil {
 		ch := make(chan engine.ChatChunk)
-		go s.pump(ctx, j, a, req, job, out.Stream, sink, ch, tries)
+		go s.pump(rc.ctx, j, a, req, job, out.Stream, sink, ch, tries)
 		return StepOutput{Stream: ch}, nil
 	}
-	if err := s.completeStep(ctx, a, att, &out, sink); err != nil {
+	if err := s.completeStep(rc.ctx, a, att, &out, sink); err != nil {
 		return StepOutput{}, err
 	}
 	return out, nil
 }
 
+// operationContext carries the registration child context separately from the
+// caller/operation context. For the confirmation path the dispatcher owns the
+// post-registration timeout and releases it only after the operation completes.
+type operationContext struct {
+	ctx       context.Context
+	parent    context.Context
+	cancel    context.CancelFunc
+	opStarted bool
+}
+
+func newOperationContext(ctx context.Context, job StepJob) *operationContext {
+	rc := &operationContext{ctx: ctx, parent: ctx}
+	if job.OperationTimeout > 0 {
+		if p := operationCaller(ctx); p != nil {
+			rc.parent = callerValues(ctx, p)
+		}
+	}
+	return rc
+}
+
+func (c *operationContext) release() {
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+}
+
+func (s *StepDispatcher) registrationSucceeded() bool {
+	if s.d.Registration == nil {
+		return true
+	}
+	ch := s.d.Registration.FirstSuccess()
+	if ch == nil {
+		return true
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *StepDispatcher) registrationBudget(job StepJob) time.Duration {
+	if job.RegistrationTimeout > 0 {
+		return job.RegistrationTimeout
+	}
+	switch job.Op {
+	case OpChat, OpStream:
+		return s.d.DefaultTimeout
+	case OpAgent:
+		if job.Agent != nil && job.Agent.Timeout > 0 {
+			return job.Agent.Timeout
+		}
+		return s.d.DefaultTimeout
+	case OpProcess:
+		if job.Process != nil && job.Process.TimeoutSecs > 0 {
+			return time.Duration(job.Process.TimeoutSecs) * time.Second
+		}
+		return 0
+	case OpConfirm:
+		return job.OperationTimeout
+	default:
+		return 0
+	}
+}
+
+// waitForRegistration is the single new-assignment gate. An incomplete first
+// registration is a visible capacity wait naming registration as missing
+// capacity, independent of the reported pending/failing state. The wait uses
+// its own child context so readiness discards only that phase; the caller's
+// cancellation and deadlines stay in force.
+func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req ExecRequirements, job StepJob) error {
+	if !s.registrationSucceeded() {
+		base := rc.ctx
+		if job.OperationTimeout > 0 && rc.parent != nil {
+			base = rc.parent
+		}
+		budget := s.registrationBudget(job)
+		waitCtx, cancel := context.WithCancel(base)
+		if budget > 0 {
+			cancel()
+			waitCtx, cancel = context.WithTimeout(base, budget)
+		}
+		defer cancel()
+		status := s.d.Registration.Status()
+		state := status.State
+		if state == "" {
+			state = RegistrationPending
+		}
+		w := &WaitReason{Kind: WaitCapacity, Group: req.Group, Model: req.Model,
+			Detail: fmt.Sprintf("waiting · capacity: runner registration %s", state)}
+		if err := s.d.Ledger.SetWait(waitCtx, j.ID, w); err != nil {
+			s.abandon(rc.ctx, *j)
+			return fmt.Errorf("runner: record wait: %w", err)
+		}
+		j.Wait = w
+		s.d.Status.Publish(waitCtx, *j, instance.ExecWaitingCapacity)
+		first := s.d.Registration.FirstSuccess()
+		for {
+			// Expiry or cancellation of the wait budget wins over a readiness
+			// signal observed at or after the deadline, even when both become
+			// ready before this goroutine resumes.
+			if err := waitCtx.Err(); err != nil {
+				s.abandon(rc.ctx, *j)
+				return err
+			}
+			if s.registrationSucceeded() {
+				// The budget may have expired between the check above and observing
+				// successful registration; expiry still wins before discarding waitCtx.
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
+				break
+			}
+			wakeCh := s.waitChan() // taken before rechecking the one-way signal
+			if s.registrationSucceeded() {
+				continue
+			}
+			select {
+			case <-first:
+			case <-wakeCh:
+			case <-waitCtx.Done():
+				s.abandon(rc.ctx, *j)
+				return waitCtx.Err()
+			}
+		}
+		cancel()
+	}
+	if job.OperationTimeout > 0 && !rc.opStarted {
+		base := rc.ctx
+		if rc.parent != nil {
+			base = rc.parent
+		}
+		rc.ctx, rc.cancel = context.WithTimeout(base, job.OperationTimeout)
+		rc.opStarted = true
+	}
+	return nil
+}
+
 // runOnce places and runs until a runner call returns without error (the
 // assignment is returned, still running) or the operation fails terminally.
-func (s *StepDispatcher) runOnce(ctx context.Context, j *Job, req ExecRequirements, job StepJob, sink *engine.PlacementSink, tries *int, ex *exclusions) (Assignment, StepOutput, *WorkspaceAttempt, error) {
-	bg := context.WithoutCancel(ctx)
+// Every new assignment (fresh, orphan recovery and reroute) passes through the
+// registration wait before reading or placing against the registry.
+func (s *StepDispatcher) runOnce(rc *operationContext, j *Job, req ExecRequirements, job StepJob, sink *engine.PlacementSink, tries *int, ex *exclusions) (Assignment, StepOutput, *WorkspaceAttempt, error) {
+	if err := s.waitForRegistration(rc, j, req, job); err != nil {
+		return Assignment{}, StepOutput{}, nil, err
+	}
+	bg := context.WithoutCancel(rc.ctx)
 outer:
 	for {
+		ctx := rc.ctx
 		a, dec, err := s.acquire(ctx, j, req, ex)
 		if err != nil {
 			return Assignment{}, StepOutput{}, nil, err
@@ -635,7 +799,7 @@ func (s *StepDispatcher) pump(ctx context.Context, j Job, a Assignment, req Exec
 					send(ctx, out, engine.ChatChunk{Error: err, Done: true})
 					return
 				}
-				na, nout, _, err := s.runOnce(ctx, &j, req, job, sink, &tries, &exclusions{})
+				na, nout, _, err := s.runOnce(&operationContext{ctx: ctx}, &j, req, job, sink, &tries, &exclusions{})
 				if err != nil {
 					send(ctx, out, engine.ChatChunk{Error: err, Done: true})
 					return

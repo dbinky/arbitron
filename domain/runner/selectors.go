@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/arbitron/arbitron/domain/engine"
 	"github.com/arbitron/arbitron/domain/provider"
@@ -35,28 +36,28 @@ func BuiltInAffinity(provider.ResolvedBinding) Affinity { return AffinityBuiltIn
 // NewRoutingChatSelector wraps a chat selector so every Chat/StreamChat call is
 // placed through the dispatcher. inner is consulted first, so validation errors
 // surface unchanged. A nil affinity uses BuiltInAffinity.
-func NewRoutingChatSelector(inner engine.ChatProviderSelector, d *StepDispatcher, affinity func(provider.ResolvedBinding) Affinity) engine.ChatProviderSelector {
+func NewRoutingChatSelector(inner engine.ChatProviderSelector, d *StepDispatcher, affinity func(provider.ResolvedBinding) Affinity, timeout ...time.Duration) engine.ChatProviderSelector {
 	if d == nil {
 		panic("runner: NewRoutingChatSelector requires a dispatcher")
 	}
-	return newRoutingChatSelector(inner, d, affinity)
+	return newRoutingChatSelector(inner, d, affinity, timeout...)
 }
 
 // NewRoutingAgentSelector wraps an agent selector so RunAgent is placed.
-func NewRoutingAgentSelector(inner engine.AgentProviderSelector, d *StepDispatcher) engine.AgentProviderSelector {
+func NewRoutingAgentSelector(inner engine.AgentProviderSelector, d *StepDispatcher, timeout ...time.Duration) engine.AgentProviderSelector {
 	if d == nil {
 		panic("runner: NewRoutingAgentSelector requires a dispatcher")
 	}
-	return newRoutingAgentSelector(inner, d)
+	return newRoutingAgentSelector(inner, d, timeout...)
 }
 
 // NewRoutingStreamSelector wraps the interactive stream selector so every
 // interactive turn's StreamChat is placed.
-func NewRoutingStreamSelector(inner engine.InteractiveStreamSelector, d *StepDispatcher) engine.InteractiveStreamSelector {
+func NewRoutingStreamSelector(inner engine.InteractiveStreamSelector, d *StepDispatcher, timeout ...time.Duration) engine.InteractiveStreamSelector {
 	if d == nil {
 		panic("runner: NewRoutingStreamSelector requires a dispatcher")
 	}
-	return streamSelectorFor(inner, d, d.d.SessionPins)
+	return streamSelectorFor(inner, d, d.d.SessionPins, timeout...)
 }
 
 // NewRoutedProcessRunner places script/tool_call processes as slot-only jobs.
@@ -67,28 +68,37 @@ func NewRoutedProcessRunner(d *StepDispatcher) engine.ProcessRunner {
 	return newRoutedProcessRunner(d)
 }
 
-func newRoutingChatSelector(inner engine.ChatProviderSelector, d dispatcher, affinity func(provider.ResolvedBinding) Affinity) engine.ChatProviderSelector {
+func newRoutingChatSelector(inner engine.ChatProviderSelector, d dispatcher, affinity func(provider.ResolvedBinding) Affinity, timeout ...time.Duration) engine.ChatProviderSelector {
 	if inner == nil || d == nil {
 		panic("runner: routing chat selector requires inner selector and dispatcher")
 	}
 	if affinity == nil {
 		affinity = BuiltInAffinity
 	}
-	return &routingChatSelector{inner: inner, d: d, affinity: affinity}
+	return &routingChatSelector{inner: inner, d: d, affinity: affinity, timeout: firstTimeout(timeout)}
 }
 
-func newRoutingAgentSelector(inner engine.AgentProviderSelector, d dispatcher) engine.AgentProviderSelector {
+func firstTimeout(timeout []time.Duration) time.Duration {
+	for _, d := range timeout {
+		if d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func newRoutingAgentSelector(inner engine.AgentProviderSelector, d dispatcher, timeout ...time.Duration) engine.AgentProviderSelector {
 	if inner == nil || d == nil {
 		panic("runner: routing agent selector requires inner selector and dispatcher")
 	}
-	return &routingAgentSelector{inner: inner, d: d}
+	return &routingAgentSelector{inner: inner, d: d, timeout: firstTimeout(timeout)}
 }
 
-func newRoutingStreamSelector(inner engine.InteractiveStreamSelector, d dispatcher) engine.InteractiveStreamSelector {
+func newRoutingStreamSelector(inner engine.InteractiveStreamSelector, d dispatcher, timeout ...time.Duration) engine.InteractiveStreamSelector {
 	if inner == nil || d == nil {
 		panic("runner: routing stream selector requires inner selector and dispatcher")
 	}
-	return &routingStreamSelector{inner: inner, d: d}
+	return &routingStreamSelector{inner: inner, d: d, timeout: firstTimeout(timeout)}
 }
 
 func newRoutedProcessRunner(d dispatcher) engine.ProcessRunner {
@@ -102,37 +112,40 @@ type routingChatSelector struct {
 	inner    engine.ChatProviderSelector
 	d        dispatcher
 	affinity func(provider.ResolvedBinding) Affinity
+	timeout  time.Duration
 }
 
 func (s *routingChatSelector) ChatProviderFor(b provider.ResolvedBinding) (engine.ChatProvider, error) {
 	if _, err := s.inner.ChatProviderFor(b); err != nil {
 		return nil, err
 	}
-	return &routedChat{d: s.d, b: b, affinity: s.affinity(b)}, nil
+	return &routedChat{d: s.d, b: b, affinity: s.affinity(b), timeout: s.timeout}, nil
 }
 
 type routingStreamSelector struct {
-	inner engine.InteractiveStreamSelector
-	d     dispatcher
+	inner   engine.InteractiveStreamSelector
+	d       dispatcher
+	timeout time.Duration
 }
 
 func (s *routingStreamSelector) StreamProviderFor(b provider.ResolvedBinding) (engine.ChatProvider, error) {
 	if _, err := s.inner.StreamProviderFor(b); err != nil {
 		return nil, err
 	}
-	return &routedChat{d: s.d, b: b, affinity: AffinityBuiltIn}, nil
+	return &routedChat{d: s.d, b: b, affinity: AffinityBuiltIn, timeout: s.timeout}, nil
 }
 
 type routingAgentSelector struct {
-	inner engine.AgentProviderSelector
-	d     dispatcher
+	inner   engine.AgentProviderSelector
+	d       dispatcher
+	timeout time.Duration
 }
 
 func (s *routingAgentSelector) AgentProviderFor(b provider.ResolvedBinding) (engine.AgentProvider, error) {
 	if _, err := s.inner.AgentProviderFor(b); err != nil {
 		return nil, err
 	}
-	return &routedAgent{d: s.d, b: b}, nil
+	return &routedAgent{d: s.d, b: b, timeout: s.timeout}, nil
 }
 
 // routedChat is the chat/stream provider handed to executors. It never executes
@@ -141,6 +154,7 @@ type routedChat struct {
 	d        dispatcher
 	b        provider.ResolvedBinding
 	affinity Affinity
+	timeout  time.Duration
 }
 
 func (p *routedChat) Chat(ctx context.Context, req engine.ChatRequest) (*engine.ChatResponse, error) {
@@ -149,7 +163,7 @@ func (p *routedChat) Chat(ctx context.Context, req engine.ChatRequest) (*engine.
 		return nil, err
 	}
 	r := req
-	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("chat"), Binding: p.b, Chat: &r})
+	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("chat"), Binding: p.b, Chat: &r, RegistrationTimeout: p.timeout})
 	if err != nil {
 		return out.Chat, err
 	}
@@ -165,7 +179,7 @@ func (p *routedChat) StreamChat(ctx context.Context, req engine.ChatRequest) (<-
 		return nil, err
 	}
 	r := req
-	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r})
+	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("stream"), Binding: p.b, Chat: &r, RegistrationTimeout: p.timeout})
 	if err != nil {
 		return nil, err
 	}
@@ -190,8 +204,9 @@ func (d *StepDispatcher) agentPolicy() AgentToolPolicy { return d.agentToolPolic
 type policyHolder interface{ agentPolicy() AgentToolPolicy }
 
 type routedAgent struct {
-	d dispatcher
-	b provider.ResolvedBinding
+	d       dispatcher
+	b       provider.ResolvedBinding
+	timeout time.Duration
 }
 
 func (p *routedAgent) RunAgent(ctx context.Context, m engine.AgentMission) (*engine.AgentResult, error) {
@@ -211,7 +226,11 @@ func (p *routedAgent) RunAgent(ctx context.Context, m engine.AgentMission) (*eng
 	}
 	mm := m
 	mm.ToolScope = scope
-	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("agent"), Binding: p.b, Agent: &mm})
+	budget := p.timeout
+	if mm.Timeout > 0 {
+		budget = mm.Timeout
+	}
+	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("agent"), Binding: p.b, Agent: &mm, RegistrationTimeout: budget})
 	if err != nil {
 		return out.Agent, err
 	}
@@ -231,7 +250,7 @@ func (p *routedProcessRunner) RunProcess(ctx context.Context, spec engine.Proces
 		Affinity: ProcessAffinity(spec),
 		RunID:    runIDFrom(ctx),
 	}
-	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("process"), Process: &s})
+	out, err := p.d.Dispatch(ctx, er, StepJob{Op: OpType("process"), Process: &s, RegistrationTimeout: time.Duration(s.TimeoutSecs) * time.Second})
 	if out.Process != nil {
 		return *out.Process, err
 	}

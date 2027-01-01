@@ -22,6 +22,16 @@ import (
 // readiness entry with the backend a profile selects.
 const codexBackendName = "codex"
 
+// NotCheckedState is the verdict returned before transport readiness: the
+// backend was not probed, distinct from ready / not-installed / not-logged-in.
+const NotCheckedState = "not yet checked"
+
+// UncheckedBackends returns the complete backend-health entry set with every
+// entry in the unchecked state, without launching any probe.
+func UncheckedBackends() []config.RedactedBackend {
+	return []config.RedactedBackend{{Name: codexBackendName, State: NotCheckedState}}
+}
+
 // CodexEntry probes the codex backend and returns its health entry. A clean
 // not-ready host (not installed / not logged in) is reported as a STATE on the
 // entry, never an error; only a genuine probe fault returns an error so the

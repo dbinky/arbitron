@@ -142,7 +142,7 @@ func TestModelCatalogListReportsStoredPolicyRevisionAcrossEditAndFetchFailure(t 
 	var empty apidto.CatalogView
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(gomcp.TextContent).Text), &empty))
 	assert.Empty(t, empty.Entries, "an unrefreshed catalog invents no classifications")
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 
 	assertStoredList := func(tier string, revision int64) {

@@ -323,6 +323,7 @@ func TestModelPinsWiringInteractiveContinuationAfterRestart(t *testing.T) {
 	reopened, err := initDomain(context.Background(), configPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { reopened.Close(context.Background()) })
+	settleRunnerInventoryForTest(t, reopened)
 	require.False(t, reopened.pinLookup.Cached(pinned), "a restarted root starts with a cold pin cache")
 
 	require.NoError(t, reopened.conversationHandler.HandleMessage(ctx, pinned, "continue after restart"))

@@ -59,6 +59,7 @@ func TestRunnerWiring_CodexOutcomeFixturesReachSQLite(t *testing.T) {
 				ds, err := initDomainWithModelDependencies(context.Background(), cfg, ModelDependencies{FetchTransport: catalogHTTPLeaf(func(*http.Request) (*http.Response, error) { return nil, errOfflineCatalog })})
 				require.NoError(t, err)
 				t.Cleanup(func() { ds.Close(context.Background()) })
+				settleRunnerInventoryForTest(t, ds)
 				ctx := adminCtxForLocalUser(t, ds)
 				alias, workflowName, op := "rr-agent", "rr-codex-agent", "agent"
 				if stream {

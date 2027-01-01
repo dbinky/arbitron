@@ -33,7 +33,7 @@ func TestModelProfilesAnnouncementInstalledBeforeStartupRoot(t *testing.T) {
 	url := rawURL
 	_, err := ds.SystemSettings.Update(ctx, settingsdomain.Patch{TeamsWebhookURL: &url})
 	require.NoError(t, err)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	assert.EqualValues(t, 1, received.Load(), "first no-follower discovery reaches the final sender before serving")
 	var state string
@@ -47,7 +47,7 @@ func TestModelProfilesCloseJoinsManualAndTickerRoot(t *testing.T) {
 			leaf := &lifecycleHTTP{source: []string{rootOld}}
 			ds, ticks, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			entered := make(chan struct{})
 			leaf.mu.Lock()
@@ -125,7 +125,7 @@ func TestModelProfilesCloseJoinsAnnouncementSenderRoot(t *testing.T) {
 			t.Cleanup(allowExit) // release before the root fixture's Close cleanup
 			ctx := lifecycleConnection(t, ds)
 			if entry != "startup" {
-				require.NoError(t, ds.Start(ctx))
+				require.NoError(t, startLifecycleRoot(ctx, ds))
 				rootTicker(t, intervals)
 				leaf.mu.Lock()
 				leaf.source = append(leaf.source, rootNew)
@@ -139,7 +139,7 @@ func TestModelProfilesCloseJoinsAnnouncementSenderRoot(t *testing.T) {
 			case "startup":
 				go func() {
 					defer close(finished)
-					assert.ErrorIs(t, ds.Start(ctx), context.Canceled)
+					assert.ErrorIs(t, startLifecycleRoot(ctx, ds), context.Canceled)
 				}()
 			case "manual":
 				call := mcpToolCaller(t, ctx, ds)
@@ -217,7 +217,7 @@ func TestModelProfilesAnnouncementClientKeepsURLGuardRoot(t *testing.T) {
 	ctx := lifecycleConnection(t, ds)
 	_, err := ds.db.Exec(`UPDATE system_settings SET value=? WHERE key='model_announcements.teams_webhook_url'`, "https://127.0.0.1/incoming")
 	require.NoError(t, err)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	assert.Zero(t, received.Load(), "the guard refuses a loopback destination before the transport runs")
 	var state string

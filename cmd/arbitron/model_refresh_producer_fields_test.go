@@ -86,7 +86,7 @@ func TestRefreshProducerFieldsPersistOriginalObservationRoot(t *testing.T) {
 			})
 			_, err = ds.IdentityPolicy.Update(ctx, policy.Revision, policy.Rules)
 			require.NoError(t, err)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			profile := provider.Profile{Alias: "worker", Kind: provider.ProfileKindChat, ConnectionRef: "root", Model: rootOld, SelectionMode: provider.SelectionFollowing, FollowTarget: &provider.FollowTarget{Provider: "openrouter", Tier: "flash"}}
 			if mode == "policy_without_advances" {

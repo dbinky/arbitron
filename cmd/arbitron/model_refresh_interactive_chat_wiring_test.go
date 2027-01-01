@@ -122,6 +122,7 @@ func TestModelRefreshRootInteractiveChatRouteProvesCandidateFromStream(t *testin
 			reopened, err := initDomain(context.Background(), configPath)
 			require.NoError(t, err)
 			defer reopened.Close(context.Background())
+			settleRunnerInventoryForTest(t, reopened)
 			deps = reopened.refreshDeps
 			deps.Fetcher = &fixtureFetcher{body: refreshCatalogFixture}
 			next, err := newModelRefresh(deps)

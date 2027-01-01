@@ -183,6 +183,9 @@ func buildLifecycleRootWithDependencies(t *testing.T, profiles string, leaf *lif
 	ds, err := initDomainWithModelDependencies(context.Background(), path, deps)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
+	// Lifecycle fixtures represent a ready stack for explicit discovery
+	// operations; transport admission is independent of Start's local work.
+	ds.readiness.Signal()
 	return ds, ticks, intervals
 }
 
@@ -207,6 +210,11 @@ func lifecycleConnection(t *testing.T, ds *domainStack) context.Context {
 	t.Helper()
 	ctx := adminCtxForLocalUser(t, ds)
 	require.NoError(t, ds.connSvc.Create(ctx, provider.Connection{Name: "root", Provider: "openrouter", BaseURL: "https://provider.example.test"}, "lifecycle-key"))
+	// Assembly-only lifecycle fixture represents an already admitted stack:
+	// explicitly publish readiness and settle the inventory through the
+	// production coordinator (no periodic workers).
+	ds.readiness.Signal()
+	require.NoError(t, ds.runners.registration.syncOnce(ctx))
 	return ctx
 }
 func lifecycleExecute(t *testing.T, ds *domainStack, ctx context.Context, want string) {
@@ -230,7 +238,7 @@ func TestColdFollowingSeedFirstBootRoot(t *testing.T) {
 	assert.Zero(t, leaf.fetches)
 	leaf.mu.Unlock()
 	ctx := lifecycleConnection(t, ds)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	for _, alias := range []string{"worker", "other"} {
 		p, err := ds.profileSvc.Get(ctx, alias)
 		require.NoError(t, err)
@@ -259,7 +267,7 @@ func TestColdFollowingSeedFirstBootRoot(t *testing.T) {
 	leaf.mu.Lock()
 	assert.Contains(t, leaf.models, rootNew)
 	leaf.mu.Unlock()
-	require.NoError(t, ds.Start(ctx), "start is idempotent")
+	require.NoError(t, startLifecycleRoot(ctx, ds), "start is idempotent")
 	select {
 	case <-intervals:
 		t.Fatal("second loop started")
@@ -272,7 +280,7 @@ func TestModelProfilesBuildStartCancellationRoot(t *testing.T) {
 	ds, _, _ := buildLifecycleRoot(t, lifecycleFollowing, leaf)
 	ctx := lifecycleConnection(t, ds)
 	done := make(chan error, 1)
-	go func() { done <- ds.Start(ctx) }()
+	go func() { done <- startLifecycleRoot(ctx, ds) }()
 	select {
 	case <-leaf.entered:
 	case <-time.After(2 * time.Second):
@@ -302,7 +310,7 @@ func TestModelProfilesServingContextCancellationRefusesFollowingCreateRoot(t *te
 	admin := lifecycleConnection(t, ds)
 	ctx, cancel := context.WithCancel(admin)
 	defer cancel()
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	cancel()
 	select {
@@ -355,7 +363,7 @@ func TestPendingFollowingSeedRetriedByScheduledCycleRoot(t *testing.T) {
 			})
 			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, lifecycleFollowing, leaf, ModelDependencies{FetchTransport: fetch})
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, ds.Start(ctx))
+			require.NoError(t, startLifecycleRoot(ctx, ds))
 			rootTicker(t, intervals)
 			var profiles int
 			require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profiles`).Scan(&profiles))
@@ -508,7 +516,7 @@ func TestPendingFollowingSeedRetriesDespitePublicationFailureRoot(t *testing.T) 
 	leaf := &lifecycleHTTP{source: []string{rootOld}, down: true}
 	ds, ticks, intervals := buildLifecycleRoot(t, lifecycleFollowing, leaf)
 	ctx := lifecycleConnection(t, ds)
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	rootTicker(t, intervals)
 	var pending int
 	require.NoError(t, ds.db.QueryRow(`SELECT COUNT(*) FROM profile_seed_pending`).Scan(&pending))

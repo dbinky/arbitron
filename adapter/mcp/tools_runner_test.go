@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -16,16 +17,20 @@ import (
 )
 
 type stubRunnerService struct {
-	views    []runner.RunnerView
-	detail   runner.RunnerDetail
-	events   []runner.PoolEvent
-	gotLim   int
-	gotPat   runner.RunnerConfigPatch
-	gotSrc   runner.SourceID
-	gotID    runner.RunnerID
-	cordons  []bool
-	drain    runner.DrainProgress
-	gotDrain runner.RunnerID
+	views          []runner.RunnerView
+	detail         runner.RunnerDetail
+	registration   runner.RegistrationStatus
+	missingBuiltin bool
+	listErr        error
+	getErr         error
+	events         []runner.PoolEvent
+	gotLim         int
+	gotPat         runner.RunnerConfigPatch
+	gotSrc         runner.SourceID
+	gotID          runner.RunnerID
+	cordons        []bool
+	drain          runner.DrainProgress
+	gotDrain       runner.RunnerID
 }
 
 func stubAdmin(ctx context.Context) error {
@@ -39,10 +44,21 @@ func stubAdmin(ctx context.Context) error {
 	return nil
 }
 
-func (s *stubRunnerService) List(context.Context) ([]runner.RunnerView, error) { return s.views, nil }
+func (s *stubRunnerService) List(context.Context) (runner.RunnerList, error) {
+	if s.listErr != nil {
+		return runner.RunnerList{}, s.listErr
+	}
+	return runner.RunnerList{Runners: s.views, Registration: s.registration}, nil
+}
 func (s *stubRunnerService) Get(_ context.Context, id runner.RunnerID) (runner.RunnerDetail, error) {
+	if s.getErr != nil {
+		return runner.RunnerDetail{}, s.getErr
+	}
 	if id != runner.BuiltInRunnerID {
 		return runner.RunnerDetail{}, runner.ErrRunnerNotFound
+	}
+	if s.missingBuiltin {
+		return runner.RunnerDetail{}, &runner.RunnerRegistrationError{Status: s.registration}
 	}
 	return s.detail, nil
 }
@@ -97,13 +113,15 @@ func sampleRunnerStub() *stubRunnerService {
 		Families: []modelidentity.Family{"anthropic"}, Health: runner.SourceHealth{Auth: runner.AuthOK, Capacity: runner.CapacityAvailable}}
 	view := runner.RunnerView{Runner: runner.Runner{ID: runner.BuiltInRunnerID, Name: "server", BuiltIn: true, StepLimit: 8}, Sources: []runner.Source{src}, SlotsUsed: 2}
 	vis := uuid.New()
+	reg := runner.RegistrationStatus{State: runner.RegistrationReady, Since: time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)}
 	return &stubRunnerService{
 		views: []runner.RunnerView{view},
-		detail: runner.RunnerDetail{RunnerView: view, Assignments: []runner.AssignmentView{
+		detail: runner.RunnerDetail{RunnerView: view, Registration: &reg, Assignments: []runner.AssignmentView{
 			{JobID: uuid.New(), RunID: &vis, NodeID: "n1", State: runner.JobRunning, SourceID: src.ID},
 			{JobID: uuid.New(), State: runner.JobRunning, SourceID: src.ID, Hidden: true},
 		}},
-		events: []runner.PoolEvent{{ID: uuid.New(), Kind: runner.EventSourceLoggedOut, RunnerID: runner.BuiltInRunnerID}},
+		registration: reg,
+		events:       []runner.PoolEvent{{ID: uuid.New(), Kind: runner.EventSourceLoggedOut, RunnerID: runner.BuiltInRunnerID}},
 	}
 }
 

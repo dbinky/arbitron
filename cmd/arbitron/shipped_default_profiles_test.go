@@ -100,8 +100,9 @@ func bootShippedDefaults(t *testing.T, catalog *shippedCatalog) (*domainStack, s
 	ctx := context.Background()
 	ds, err := initDomainWithModelDependencies(ctx, configPath, catalog.deps())
 	require.NoError(t, err)
+	settleRunnerInventoryForTest(t, ds)
 	t.Cleanup(func() { ds.Close(ctx) })
-	require.NoError(t, ds.Start(ctx))
+	require.NoError(t, startLifecycleRoot(ctx, ds))
 	return ds, argvLog
 }
 
