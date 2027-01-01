@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/arbitron/arbitron/adapter/claudecli"
@@ -358,40 +359,45 @@ func TestLunaRouteAgent_SwitchedProviderPinRefusedBeforeRevealAndRunner(t *testi
 
 func TestLunaRouteAgent_StalledDiagnosisHonorsDeadline(t *testing.T) {
 	for _, parentBound := range []bool{false, true} {
+		// The transport blocks only on the request context, so the bubble clock
+		// runs the real limit.
 		t.Run(fmt.Sprintf("parentBound=%v", parentBound), func(t *testing.T) {
-			ctx := context.Background()
-			limit := 20 * time.Second
-			if parentBound {
-				var cancel context.CancelFunc
-				limit = 50 * time.Millisecond
-				ctx, cancel = context.WithTimeout(ctx, limit)
-				defer cancel()
-			}
-			calls := 0
-			transport := diagnosisTransport(func(r *http.Request) (*http.Response, error) {
-				calls++
-				require.Equal(t, "https://gw.lunaroute.com/v1/models", r.URL.String())
-				require.Equal(t, "Bearer lr_k", r.Header.Get("Authorization"))
-				deadline, ok := r.Context().Deadline()
-				require.True(t, ok)
-				require.LessOrEqual(t, time.Until(deadline), limit)
-				<-r.Context().Done()
-				return nil, r.Context().Err()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				limit := 20 * time.Second
+				if parentBound {
+					var cancel context.CancelFunc
+					limit = 50 * time.Millisecond
+					ctx, cancel = context.WithTimeout(ctx, limit)
+					defer cancel()
+				}
+				calls := 0
+				transport := diagnosisTransport(func(r *http.Request) (*http.Response, error) {
+					calls++
+					require.Equal(t, "https://gw.lunaroute.com/v1/models", r.URL.String())
+					require.Equal(t, "Bearer lr_k", r.Header.Get("Authorization"))
+					deadline, ok := r.Context().Deadline()
+					require.True(t, ok)
+					require.LessOrEqual(t, time.Until(deadline), limit)
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})
+				probes := probe.NewProbeFactory(probe.Deps{HTTPClient: &http.Client{Transport: transport}})
+				original := errors.New("opaque harness exit")
+				inner := &diagnosisInner{err: original, result: &engine.AgentResult{Summary: "partial"}}
+				start := time.Now()
+				got, err := diagnosisAgent(t, inner, probes).RunAgent(ctx, engine.AgentMission{})
+				require.ErrorIs(t, err, original)
+				var d *domprovider.LunaRouteDiagnosis
+				require.ErrorAs(t, err, &d)
+				assert.True(t, d.ObservationIs(context.DeadlineExceeded), "the stalled check is the observation")
+				assert.NotErrorIs(t, err, context.DeadlineExceeded, "and not part of the mission's causal chain")
+				assert.Same(t, inner.result, got)
+				assert.Less(t, time.Since(start), limit+2*time.Second)
+				assert.Equal(t, limit, time.Since(start), "the stalled check must last the whole limit")
+				assert.Equal(t, 1, calls)
+				assert.Equal(t, 1, inner.calls)
 			})
-			probes := probe.NewProbeFactory(probe.Deps{HTTPClient: &http.Client{Transport: transport}})
-			original := errors.New("opaque harness exit")
-			inner := &diagnosisInner{err: original, result: &engine.AgentResult{Summary: "partial"}}
-			start := time.Now()
-			got, err := diagnosisAgent(t, inner, probes).RunAgent(ctx, engine.AgentMission{})
-			require.ErrorIs(t, err, original)
-			var d *domprovider.LunaRouteDiagnosis
-			require.ErrorAs(t, err, &d)
-			assert.True(t, d.ObservationIs(context.DeadlineExceeded), "the stalled check is the observation")
-			assert.NotErrorIs(t, err, context.DeadlineExceeded, "and not part of the mission's causal chain")
-			assert.Same(t, inner.result, got)
-			assert.Less(t, time.Since(start), limit+2*time.Second)
-			assert.Equal(t, 1, calls)
-			assert.Equal(t, 1, inner.calls)
 		})
 	}
 }
