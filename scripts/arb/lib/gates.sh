@@ -273,12 +273,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/trust.sh"
 # PINNED TOOLS (REUSE above). A full check with the default runner runs a
 # private copy of the library, so the bytes hashed into the match are the bytes
-# that run, whatever is installed meanwhile. The copy knows itself by is_pin,
-# and never copies again. What a killed gate left goes after two days (no gate
-# node may run that long).
+# that run, whatever is installed meanwhile. A library with a .pin file in it is
+# never copied, so a copy never copies again. What a killed gate left goes after
+# two days (no gate node may run that long).
 TOOLS="gates.sh trust.sh risk.sh tamper-gate.sh gate-container.sh gate-seccomp.json gate-reaper.sh"
-# is_pin <dir>: a tool copy made below. Its gate deletes it, so a .pin file is
-# not enough: the name must be one given here, directly in the pins directory
+# is_pin <dir>: a tool copy made below, which its gate deletes, so a .pin file
+# is not enough: the name must be one given here, directly in the pins directory
 # (the same file, however it is spelled).
 is_pin() {
   [ -f "$1/.pin" ] && arb_trusted_root || return 1
@@ -289,13 +289,12 @@ PIN=""
 if is_pin "$HERE"; then PIN="$HERE"; fi
 _full=true
 for _a in "$@"; do case "$_a" in --only|--record-baseline|--record-judge|--repeat) _full=false ;; esac; done
-if [ -z "$PIN" ] && [ "$_full" = true ] && [ -z "${ARB_GATE_RUNNER:-}" ] && arb_trusted_root &&
+if [ ! -e "$HERE"/.pin ] && [ "$_full" = true ] && [ -z "${ARB_GATE_RUNNER:-}" ] && arb_trusted_root &&
    (umask 077; mkdir -p "$TR/pins") 2>/dev/null; then
   find "$TR/pins" -mindepth 1 -maxdepth 1 -type d -name 'pin.????????' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
   # shellcheck disable=SC2086 # one argument per file name
   if _p="$(mktemp -d "$TR/pins/pin.XXXXXXXX" 2>/dev/null)"; then
-    # Only what will know itself as a copy is run, so it cannot copy again.
-    if (cd "$HERE" && cp $TOOLS "$_p/" && : > "$_p/.pin") 2>/dev/null && is_pin "$_p"; then exec sh "$_p/gates.sh" "$@"; fi
+    if (cd "$HERE" && cp $TOOLS "$_p/" && : > "$_p/.pin") 2>/dev/null; then exec sh "$_p/gates.sh" "$@"; fi
     rm -rf "$_p"
   fi
 fi
@@ -312,10 +311,10 @@ cleanup() {
   for _cl_p in "$TMP"/run/*; do
     [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
   done
-  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" ${PIN:+"$PIN"} ${STAGED:+"$STAGED"}
+  chmod -R u+w "$TMP" 2>/dev/null || true # set -e holds here too
+  rm -rf "$TMP" ${PIN:+"$PIN"} ${STAGED:+"$STAGED"}
 }
 trap 'trap "" HUP INT TERM; cleanup' EXIT
-trap 'exit 1' HUP INT TERM
 
 ALL_GATES="build go-tests race dashboard embedded-dist scripts format layering sqlc secrets tamper wiring"
 START="$(date +%s)"
@@ -356,6 +355,8 @@ fi
 [ -n "$INIT_KEY" ] || die "--init-key not given"
 
 IN="$(cat)"
+# Not before: sh would hold the signal until stdin closes.
+trap 'exit 1' HUP INT TERM
 printf '%s' "$IN" | jq -e 'type == "object"' >/dev/null 2>&1 || die "stdin is not a JSON object"
 get() { printf '%s' "$IN" | jq -r --arg k "$1" '.[$k] // "" | tostring'; }
 # getlist <key>: a string or an array of strings, one per line.
@@ -765,7 +766,9 @@ go_list() {
   _lrc=0
   run_in "$1" "$1" go list -f '{{.ImportPath}}' ./... > "$2.raw" 2> "$LOGS/go-list.$3.log" || _lrc=$?
   if [ "$_lrc" -ne 0 ]; then SUITE_ERR="go list ./...: $(why "$_lrc" "$LOGS/go-list.$3.log")"; return 1; fi
-  grep -v '^[[:space:]]*$' "$2.raw" | sort -u > "$2" || true
+  # A cut list would check less and pass. grep: 1 is no line left, above is a failure.
+  grep -v '^[[:space:]]*$' "$2.raw" > "$2.all" || [ $? -eq 1 ] && sort -u "$2.all" > "$2" ||
+    { SUITE_ERR="cannot read the packages go list printed"; return 1; }
   [ -s "$2" ] || { SUITE_ERR="go list ./... found no package"; return 1; }
 }
 
@@ -1862,8 +1865,8 @@ if want race; then
     if [ "$RACE_ALL" = true ]; then
       if head_pkgs; then
         awk -v m="$MOD" '$0 == m { print "."; next } index($0, m "/") == 1 { print "./" substr($0, length(m) + 2) }' \
-          "$TMP/head.pkgs" | sort -u > "$TMP/race.dirs"
-        [ -s "$TMP/race.dirs" ] || RACE_ERR="no package of module $MOD to race"
+          "$TMP/head.pkgs" > "$TMP/race.all" && sort -u "$TMP/race.all" > "$TMP/race.dirs" || RACE_ERR="cannot list the packages to race"
+        [ -n "$RACE_ERR" ] || [ -s "$TMP/race.dirs" ] || RACE_ERR="no package of module $MOD to race"
       else
         RACE_ERR="$HEAD_PKGS_ERR"
       fi

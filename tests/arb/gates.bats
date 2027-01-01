@@ -4803,9 +4803,9 @@ S
 @test "a part run stores no pass" {
   container_engine
   touch_go
-  rg run-0001 --only build,format
+  rg run-0001 --only tamper,go-tests
   [ "$(j .verdict)" = partial ]
-  is miss "a full run after a part run"
+  [ ! -e "$T/trusted/reuse" ]
 }
 
 @test "reuse takes a pass whose change reaches every package, one it did not touch included" {
@@ -4825,6 +4825,38 @@ S
     RIN='.tier = "R2"' seed
     RIN='.tier = "R2"' is hit "$row"
   done
+}
+
+@test "a package list that fails part way fails the gate and stores nothing" {
+  container_engine
+  local f row
+  mkdir -p "$WORK/domain/other"
+  printf 'package other\n' > "$WORK/domain/other/a.go"
+  change; set_base
+  echo example.com/m/domain/other >> "$T/pkgs.txt"
+  for f in base head race race-base; do { ev domain/other TestO pass; ev domain/other - pass; } >> "$T/$f.json"; done
+  printf '\n// more\n' >> "$WORK/go.mod"; change
+  RIN='.tier = "R2"' seed
+  rm -rf "$T/trusted/reuse"
+  # $CUT: the one command that prints its first line, then fails.
+  for f in awk grep; do
+    cat > "$T/stubs/$f" <<S
+#!/bin/sh
+case "\$CUT:\$*" in awk:*'print "./" substr'*/head.pkgs|grep:-v*/head.pkgs.raw) "$T/bin/$f" "\$@" | head -n 1; exit 2 ;; esac
+exec "$T/bin/$f" "\$@"
+S
+    chmod +x "$T/stubs/$f"
+  done
+  export CUT
+  while IFS='|' read -r CUT row; do
+    RIN='.tier = "R2"' rg run-0002
+    [[ "$(gd race)" == *"$row"* ]] || { echo "$CUT: $(gd race)"; false; }
+    [ "$(gs race)" = fail ]
+    [ ! -e "$T/trusted/reuse" ]
+  done <<'ROWS'
+awk|cannot list the packages to race
+grep|cannot read the packages go list printed
+ROWS
 }
 
 @test "reuse accepts ticked task boxes and no other plan change" {
@@ -5181,21 +5213,30 @@ not json
 ROWS
 }
 
-@test "a stray .pin never makes a gate delete the library it ran from" {
+@test "a gate run from a library with a stray .pin makes no copy, reuses nothing and deletes nothing" {
   container_engine
   touch_go
   local src="$LIB"
+  mkdir -p "$T/trusted/pins"
   for LIB in "$T/lib" "$T/pin.abcdefgh" "$T/trusted/pins/lib"; do
-    mkdir -p "$T/trusted/pins"
     cp -R "$src" "$LIB"
     : > "$LIB/.pin"
-    rm -rf "$T/trusted/reuse"
     seed
+    [[ "$stderr" == *"no reuse: no private copy of the tools"* ]]
     [ -f "$LIB/gates.sh" ]
-    is hit "$LIB"
-    [ -f "$LIB/gates.sh" ]
-    [ -z "$(ls -A "$T/trusted/pins" | grep '^pin\.')" ]
+    [ ! -e "$T/trusted/reuse" ]
   done
+}
+
+@test "a tool copy that cannot tell it is one never copies again" {
+  container_engine
+  touch_go
+  printf '#!/bin/sh\ncase "$*" in *-samefile*) exit 1 ;; esac\nexec "%s/bin/find" "$@"\n' "$T" > "$T/stubs/find"
+  chmod +x "$T/stubs/find"
+  rsnap run-0001 > "$T/in"
+  run --separate-stderr timeout 120 sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/in"
+  [ "$(j .verdict)" = pass ]
+  [ "$(ls "$T/trusted/pins" | wc -l)" -eq 1 ]
 }
 
 @test "a stray .pin never makes a judge recording delete the library" {
@@ -5222,6 +5263,32 @@ S
   [ "$status" -eq 1 ]
   [ -s "$T/staged" ]
   [ ! -e "$(cat "$T/staged")" ]
+}
+
+@test "a gate stopped while it waits for its stdin ends at once" {
+  mkfifo "$T/stdin"
+  exec 7<>"$T/stdin"
+  sh "$LIB/gates.sh" --init-key init < "$T/stdin" > /dev/null 2>&1 3>&- 7>&- &
+  local pid=$! i
+  for i in $(seq 100); do ! ps -o comm= --ppid "$pid" | grep -qx cat || break; sleep 0.1; done
+  kill -TERM "$pid"
+  for i in $(seq 50); do ps -o stat= -p "$pid" | grep -qv Z || break; sleep 0.1; done
+  run ps -o stat= -p "$pid"
+  exec 7>&-
+  [[ "$output" != [SRD]* ]]
+}
+
+@test "a cleanup that cannot repair every permission still removes the working files and the tool copy" {
+  container_engine
+  touch_go
+  export TMPDIR="$T/tmpd"
+  mkdir "$TMPDIR"
+  printf '#!/bin/sh\n"%s/bin/chmod" "$@" || exit\n[ "$1" != -R ]\n' "$T" > "$T/stubs/chmod"
+  "$T/bin/chmod" +x "$T/stubs/chmod"
+  rg run-0001
+  [ "$(j .verdict)" = pass ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+  [ -z "$(ls -A "$T/trusted/pins")" ]
 }
 
 @test "a full gate refused for its arguments leaves no tool copy" {
