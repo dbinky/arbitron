@@ -73,11 +73,27 @@ body with the same assertions. The owner is asked about 18 by name; it stays in
 The parser's cases now run `plan-strict.pl` directly, and all of them also go through
 `epic-plans.sh` (next section). The plans are tables in `tests/arb/plan-cases.bash`, which
 both suites load, so a case added there is in both. All 109 plans that the 20
-tests below build are built there too, byte for byte once S01's own fields are
-replaced by S02's (compared by script). One, `contract: maybe`, was in both 76 and
-77 and is kept once.
+tests below build to try the parser are built there too, byte for byte (compared by script).
+One, `contract: maybe`, was in both 76 and 77 and is kept once.
 
-Each refusal checks the exact rule and part of the detail, so a case cannot pass
+**The parts of a plan agree as they did.** An earlier version gave every plan S02's front
+matter. That broke relations between the parts of a plan, which a script then listed over the
+109 plans, old against new:
+
+| Relation in the old plans | Plans that had lost it |
+|---|---|
+| the lines the case is about name the plan's own root test | 44 |
+| they name its entry point, which is also the name it produces | 44 |
+| the plan's id is its entry in the index (in the full runs) | 109 |
+| `scope_paths` holds the plan's own file (in the full runs) | 109 |
+
+So a parser that let a line off for naming the plan's root test passed every new test. Now
+body cases start from S01's plan and front matter cases from S02's, as before, and in the
+full runs each case is built with the id of the slice it is sent as. The script finds no
+relation lost. One is new: three front matter cases depend on S01 and are
+also sent as S01.
+
+Each refusal checks the exact rule, but only part of the detail, so a case cannot pass
 because something else refused its plan. Each accepted plan checks every field read.
 
 | New test in `plan-strict.bats` | Old tests | Cases refused | Accepted |
@@ -117,7 +133,7 @@ Four new tests in `epic-plans.bats` keep what the old ones proved about the scri
 
 | New test | Keeps |
 |---|---|
-| every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass | All 144 plans, refused and accepted, in nine rounds of one run, 16 slices a round. In each round: exit 0, `reject`, no slices, no evidence; the violations are exactly what `plan-strict.pl`, run directly on the same files, says of each; and the reader was called once for each plan, in order, each time with the bytes of its committed blob, recorded on the way in. Every round has the same ids, so a slice is refused for one thing after another. A tenth round corrects all 16 in place, and all are `ready` |
+| every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass | All 144 plans, refused and accepted, in nine rounds of one run, 16 slices a round. In each round: exit 0, `reject`, no slices, no evidence; the violations are, as JSON, what `plan-strict.pl`, run directly on the same files, says of each, so its details reach the report unchanged; and the reader was called once for each plan, in order, each time with the bytes of its committed blob, recorded on the way in. Every round has the same ids, so a slice is refused for one thing after another. A tenth round corrects all 16 in place, and all are `ready` |
 | one refused plan rejects the epic, by either rule, first or last in the index, after a round that passed | What a batch cannot show: one refusal alone, `format` or `contract`, as the first and as the last plan, compared in the same way |
 | plans in every form the strict reader allows pass slice-check, read the same | The passing plans of 48, 49, 51, 52, 53 and 54, as six slices of one epic. `slice-check.sh` has its own reader, so the parser's answer alone does not settle these |
 | a halt line of 455 characters halts, its text cut to 300 | The second half of 41, unchanged |
@@ -145,7 +161,8 @@ Every patch those three caught was tried again and is still caught.
   same id, and only the last one under each id by a good plan.
 - Anything remembered from one run to another: all rounds are one run.
 - Whether a case is judged rightly. The batch takes the reader's own word, so that the
-  two agree is all it shows; `plan-strict.bats` has the expected answers, with the exact
+  two agree is all it shows; `plan-strict.bats` has the expected answers: the exact rule, a
+  part of the detail (a change of wording outside that part passes), and the exact
   line number of an early fault in the front matter and in the body, and of three late ones.
 - What `slice-check.sh` makes of an accepted plan. The test of every allowed form does that.
 - That the bytes come from the commit and not the work tree. Test 35 does that.
@@ -162,14 +179,15 @@ pass.
 - *Only it does this:* in no other test does a passing round follow one that passed as a
   whole. The rounds before a pass in J, 72 and 83 are all rejects, and after the pass in
   "one refused plan" come only rejects. So **it stays**.
-- *What others also check:* merge J's last round corrects S02, adds S03 to the index,
-  leaves S01 unchanged after S01 already passed, and must pass. 72 does the same with
+- *What others also check:* merge J's last round corrects S02, leaves the index and S01
+  unchanged, and must pass. That test 7 adds a plan to the index between
+  its rounds is checked by 7 itself. 72 does the same with
   S02 unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
   That is why its seven patches are caught by other tests too.
 
 ## Faults
 
-88 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
+93 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -242,6 +260,8 @@ New tests are named in short; all are in `plan-strict.bats`.
 | `strict-empty-list-item-allowed` | no empty list item | 49 | hidden steps |
 | `strict-box-in-any-case` | a box is lower case | 53 | checkboxes |
 | `strict-link-need-not-close` | a link is complete | 53 | checkboxes; hidden steps |
+| `strict-line-naming-the-root-test-allowed` | a line is judged though it names the plan's root test | 45, 48, 49 | text length; hidden steps |
+| `strict-line-naming-the-entry-point-allowed` | the same for the entry point | 45, 48, 49 | text length; hidden steps |
 | `strict-link-text-may-hold-html` | no angle bracket in link text | 49 | hidden steps |
 
 ### The wiring, and merges A, B and J
@@ -278,6 +298,8 @@ All in `epic-plans.bats`.
 | `refusal-detail-shortened` | the same | 55 | all plans |
 | `refusal-detail-in-lower-case` | the same | 55 | all plans |
 | `refusals-keyed-by-slice` | the report's violations are an array | 55 | all plans; one refused |
+| `contract-refusals-printed-as-a-string` | that array is not a string holding JSON, for the rule `contract` | 76, 77, 78 | one refused |
+| `refusals-printed-as-a-string` | the same for either rule | 45, 48, 49, 52, 76, 77, 78 | all plans; one refused |
 | `refusal-remembered-per-slice` | nothing of a refusal is kept for the next round | 41, 48, 49, 52-55, 77 | all plans; one refused |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
@@ -287,6 +309,7 @@ All in `epic-plans.bats`.
 | `missing-index-not-refused` | there is an index | 36 | A |
 | `index-grammar-not-enforced` | the index text has the exact grammar | 19 | B |
 | `index-epic-not-compared` | the index names this epic | 18 | B |
+| `dependencies-remembered-by-index` | a round reads the dependencies again, though the index is unchanged | 59 | J |
 | `every-plan-is-a-dependency` | `slice-check.sh` sees only the dependencies' plans | 59, 60 | J |
 | `qualified-entry-point-not-checked` | a qualified entry point is looked up too | 60 | J |
 
@@ -332,7 +355,7 @@ checks directly. This batch does not use that suite as evidence, so they stay.
 |---|---|---|---|
 | A | 14, 15, 16, 36 | the plans directory must hold exactly the index and the plans it lists | 5: listed plan missing; unlisted plan; `notes.txt`; a subdirectory; no index |
 | B | 18, 19 | an index that is not exactly this epic and its distinct slice ids is a reject | 18: the 7 and 11 bodies as they were |
-| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `Registry` and `runner.Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, with a slice added, which passes in the same run |
+| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `Registry` and `runner.Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, with the index unchanged, which passes in the same run |
 
 Each case checks exit status 0 and verdict `reject`, A and B also that the rule is
 exactly `index`. That is the stricter set where the old tests differed. A table
