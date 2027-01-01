@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC1078,SC1079,SC2016 # plans are quoted text over many lines
 # The slice plans that plan-strict.pl is tested on, each with what the reader
 # must make of it. Two suites use them: plan-strict.bats gives each plan to the
 # reader alone, and epic-plans.bats sends them all through epic-plans.sh. So a case
