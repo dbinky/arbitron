@@ -92,6 +92,9 @@ func TestRetryAfterRestartRerunsFailedNodeRoot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	seedBuiltStack(t, ds)
+	// Assembly-only root: admit it and settle first registration, as serve's
+	// onReady does; without it every dispatch waits on registration.
+	settleRunnerInventoryForTest(t, ds)
 	id, _, err := ds.eng.Trigger(adminCtxForLocalUser(t, ds), "retry-after-restart", map[string]any{"counter": counter}, "normal")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
@@ -126,6 +129,9 @@ func TestRetryAfterRestartRerunsFailedNodeRoot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { reopenedStack.Close(context.Background()) })
 	seedBuiltStack(t, reopenedStack)
+	// Assembly-only root: admit it and settle first registration, as serve's
+	// onReady does; without it every dispatch waits on registration.
+	settleRunnerInventoryForTest(t, reopenedStack)
 	same, err := reopenedStack.instanceRepo.Get(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, instance.StateFailed, same.State, "the failed instance survives the restart")

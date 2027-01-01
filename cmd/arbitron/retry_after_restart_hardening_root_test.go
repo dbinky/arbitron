@@ -29,6 +29,9 @@ func TestRetryAfterRestartReopenFailureRoot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	seedBuiltStack(t, ds)
+	// Assembly-only root: admit it and settle first registration, as serve's
+	// onReady does; without it every dispatch waits on registration.
+	settleRunnerInventoryForTest(t, ds)
 	id, _, err := ds.eng.Trigger(adminCtxForLocalUser(t, ds), "retry-after-restart", map[string]any{"counter": counter}, "normal")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
@@ -51,6 +54,9 @@ func TestRetryAfterRestartReopenFailureRoot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { reopenedStack.Close(context.Background()) })
 	seedBuiltStack(t, reopenedStack)
+	// Assembly-only root: admit it and settle first registration, as serve's
+	// onReady does; without it every dispatch waits on registration.
+	settleRunnerInventoryForTest(t, reopenedStack)
 
 	_, err = reopenedStack.db.Exec(`CREATE TRIGGER refuse_retry_reopen BEFORE UPDATE ON node_retry_progress
 		BEGIN SELECT RAISE(ABORT,'injected reopen failure'); END`)
