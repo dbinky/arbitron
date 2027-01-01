@@ -2310,7 +2310,7 @@ no_receipt() {
   cyc
   [ "$(sj '.slices.S01 | [.status, .head] | join(" ")')" = "approved $HEADF" ]
   green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
-  printf '#!/bin/sh\n[ "$1" = PUT ] || exit 0\nif flock -n "%s/.lock" true; then echo free; else echo held; fi > "%s/lock-at-put"\n' \
+  printf '#!/bin/sh\n[ "$1" = PUT ] || exit 0\nexec 4<"%s/.lock"\nif flock -n 4; then echo free; else echo held; fi > "%s/lock-at-put"\n' \
     "$TR/reuse/$HEADF" "$T" > "$T/ghhook"; chmod +x "$T/ghhook"
   : > "$T/gh.log"
   cyc

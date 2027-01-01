@@ -4716,17 +4716,25 @@ is() {
 }
 
 @test "reuse names a pass by the tools that ran, not those installed when it ended" {
-  cp -R "$LIB" "$T/lib"; cp "$SHARED" "$T/shared.keep"
+  cp -R "$LIB" "$T/lib"; cp -R "$LIB" "$T/lib.keep"; cp "$SHARED" "$T/shared.keep"
   LIB="$T/lib"
   container_engine
   touch_go
-  # The library and the shared gate change at the producer's first container.
-  printf '#!/bin/sh\nrm "%s/runhook"\nprintf "\\n" >> "%s/lib/risk.sh"\nprintf "\\n" >> "%s"\n' "$T" "$T" "$SHARED" > "$T/runhook"
+  # Both tamper gates, which run last, change at the producer's first
+  # container; the changed ones leave a mark when they run.
+  cat > "$T/runhook" <<S
+#!/bin/sh
+rm "$T/runhook"
+sed -i '2i : > "$T/changed-lib-ran"' "$T/lib/tamper-gate.sh"
+sed -i '2i : > "$T/changed-shared-ran"' "$SHARED"
+S
   chmod +x "$T/runhook"
   seed
   [ ! -e "$T/runhook" ]
+  [ ! -e "$T/changed-lib-ran" ]
+  [ ! -e "$T/changed-shared-ran" ]
   is miss "the changed tools"
-  sed -i '$d' "$T/lib/risk.sh"; cp "$T/shared.keep" "$SHARED"
+  cp "$T/lib.keep/tamper-gate.sh" "$T/lib/tamper-gate.sh"; cp "$T/shared.keep" "$SHARED"
   is hit "the tools that ran"
   # No run leaves its copy of the tools behind.
   [ -z "$(ls -A "$T/trusted/pins")" ]
@@ -4924,6 +4932,10 @@ S
   [ -e "$store/generation" ]
   ENTRY=Absent rg run-0002 --only wiring
   [ "$(gs wiring)" = fail ]
+  [ ! -e "$store/generation" ]
+  # Another run begins meanwhile, and makes the commit's next token.
+  is miss "right after the revocation"
+  [ -s "$store/generation" ]
   : > "$T/release"
   wait "$pid"
   [ "$(jq -r .verdict "$T/out1")" = pass ]

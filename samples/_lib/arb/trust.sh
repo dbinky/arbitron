@@ -53,8 +53,7 @@ arb_names() {
 }
 
 # arb_evidence_lock [run]: an exclusive lock (fd 6) on the evidence of <run>
-# (default: this run),
-# held until the script exits. Gate runs, the judge recorder and finalize all
+# (default: this run), held until the script exits. Gate runs, the judge recorder and finalize all
 # take it, so finalize checks and pushes against one generation of the
 # evidence. Waits ARB_EVIDENCE_LOCK_WAIT seconds (default 3600). Branch code
 # never inherits fd 6 (run_in closes it).

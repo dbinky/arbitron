@@ -892,14 +892,14 @@ refused_for() {
 
 # --- Reused gate evidence (decision 0166, item 1) --------------------------
 
-# reused: HEAD passes the gates in run-prod, and run-0001 is given that pass.
+# reused: HEAD has a pass another run earned, and run-0001 is given it.
 reused() {
   local i scope='["pkg/", "a.txt"]'
   HEAD_SHA="$(git -C "$WORK" rev-parse HEAD)"
   i="$(snap | jq -c .init)"
   gate_run "$(jq -c '.run_id = "run-prod"' <<< "$i")" "$scope" > "$T/prod.json"
   gate_run "$i" "$scope" > "$T/given.json"
-  [ "$(jq -r '[.verdict, .run_id, .reused_from] | join(" ")' "$T/given.json")" = "pass run-0001 run-prod" ]
+  [ "$(jq -r '[.verdict, .run_id, (has("reused_from") | tostring)] | join(" ")' "$T/given.json")" = "pass run-0001 true" ]
 }
 
 @test "reused evidence must still be valid when finalizing" {
@@ -917,6 +917,13 @@ reused() {
   fin
   refused
   [[ "$stderr" == *"no longer valid"* ]]
+  # Nor once the commit has a new token, from a later run's fresh pass.
+  gate_run "$(snap | jq -c '.init | .run_id = "run-fresh"')" '["pkg/", "a.txt"]' > "$T/fresh.json"
+  [ "$(jq -r '.verdict + " " + (has("reused_from") | tostring)' "$T/fresh.json")" = "pass false" ]
+  [ -s "$store/generation" ]
+  fin
+  refused
+  [[ "$stderr" == *"no longer valid"* ]]
 
   # Provenance that does not vouch for this summary.
   reused
@@ -930,7 +937,7 @@ reused() {
 
   # Valid: pushed, with the commit's reuse lock held as the push lands.
   reused
-  printf '#!/bin/sh\nif flock -n "%s/.lock" true; then echo free; else echo held; fi > "%s/lock-at-push"\n' "$store" "$T" \
+  printf '#!/bin/sh\nexec 4<"%s/.lock"\nif flock -n 4; then echo free; else echo held; fi > "%s/lock-at-push"\n' "$store" "$T" \
     > "$T/origin.git/hooks/pre-receive"
   chmod +x "$T/origin.git/hooks/pre-receive"
   fin

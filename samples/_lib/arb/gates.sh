@@ -55,9 +55,9 @@
 #
 # stdout: {verdict, partial, tier, base_sha, head_sha, run_id, runner, gates,
 #   failed, new_failures, flaky, judge_required, baseline, semaphore, evidence_dir,
-#   duration_seconds}, and reused_from on a reused pass (REUSE). gates maps each gate (fixed order below) to
-#   {status: pass|fail|skipped, reason, detail}; reason is a code for a skip
-#   (not_selected, tier_r1, no_go_package, no_go_file, no_go_change,
+#   duration_seconds}, and reused_from on a reused pass (REUSE). gates maps
+#   each gate (fixed order below) to {status: pass|fail|skipped, reason,
+#   detail}; reason is a code for a skip (not_selected, tier_r1, no_go_package, no_go_file, no_go_change,
 #   no_dashboard_change, no_script_change, no_generated_change, not_a_slice).
 #   verdict is pass only when no gate failed and every gate was selected; with
 #   --only it is partial or fail. EVIDENCE: the same object is written to
@@ -1513,8 +1513,8 @@ reuse_match() {
 
 # bl_digest <baseline> <race-dirs>: the SHA-256 of what a pass depends on in a
 # baseline: its commit, its platform, the ordinary results, and the race
-# results of the packages this diff reaches (race.dirs). Coverage another run adds for other packages
-# changes nothing here.
+# results of the packages this diff reaches (race.dirs). Coverage another run
+# adds for other packages changes nothing here.
 bl_digest() {
   pkg_paths "$2" > "$TMP/digest.pkgs" || return 1
   jq -cS --rawfile d "$2" --rawfile p "$TMP/digest.pkgs" '
