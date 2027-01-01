@@ -604,6 +604,8 @@ func TestLifecycleRootNeverUsesHostClaude(t *testing.T) {
 	ds, _, _ := buildLifecycleRoot(t, "profiles: []\n", &lifecycleHTTP{source: []string{rootOld}})
 	ctx := lifecycleConnection(t, ds)
 	require.NoError(t, ds.Start(ctx))
+	// The health monitor starts at transport readiness, as serve's onReady does.
+	ds.startReadyWorkers(ds.lifecycleContext())
 	rnrAwaitProbePass(t, ds)
 	require.NoFileExists(t, marker, "the host's claude must not run in a lifecycle root")
 }
