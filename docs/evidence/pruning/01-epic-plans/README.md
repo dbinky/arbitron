@@ -74,7 +74,8 @@ The parser's cases now run `plan-strict.pl` directly, and all of them also go th
 `epic-plans.sh` (next section). The plans are tables in `tests/arb/plan-cases.bash`, which
 both suites load, so a case added there is in both. All 109 plans that the 20
 tests below build to try the parser are built there too, byte for byte (compared by script).
-One, `contract: maybe`, was in both 76 and 77 and is kept once.
+One, `contract: maybe`, was in both 76 and 77 and is kept once. Not in the tables is the
+good S02 that the suite's setup commits beside them; "one refused plan" still runs it.
 
 **The parts of a plan agree as they did.** An earlier version gave every plan S02's front
 matter. That broke relations between the parts of a plan, which a script then listed over the
@@ -89,8 +90,8 @@ matter. That broke relations between the parts of a plan, which a script then li
 
 So a parser that let a line off for naming the plan's root test passed every new test. Now
 body cases start from S01's plan and front matter cases from S02's, as before, and in the
-full runs each case is built with the id of the slice it is sent as. The script finds no
-relation lost. One is new: three front matter cases depend on S01 and are
+full runs each case is built with the id of the slice it is sent as. The script finds none
+of these relations lost. One is new: three of the front matter cases depend on S01 and are
 also sent as S01.
 
 Each refusal checks the exact rule, but only part of the detail, so a case cannot pass
@@ -180,9 +181,8 @@ pass.
   whole. The rounds before a pass in J, 72 and 83 are all rejects, and after the pass in
   "one refused plan" come only rejects. So **it stays**.
 - *What others also check:* merge J's last round corrects S02, leaves the index and S01
-  unchanged, and must pass. That test 7 adds a plan to the index between
-  its rounds is checked by 7 itself. 72 does the same with
-  S02 unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
+  unchanged, and must pass. In 72 a later round leaves S02 unchanged, its dependency
+  snapshot included. 83 runs seven rounds on one commit.
   That is why its seven patches are caught by other tests too.
 
 ## Faults
