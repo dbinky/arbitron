@@ -586,39 +586,78 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 # this check does with a refusal.
 @test "plans the strict reader refuses are each reported, and slice-check runs on none" {
   # Good plans before and between the refused ones; the last one is refused.
-  # S03 is over a megabyte and refused near its end, so the reader must see all
-  # of it. S05 to S09 are each refused only for the bytes named, so the reader
-  # must get them as committed.
-  plan S03 '[]' 'adapter/runner/' Three "$(printf 'xadapter/runner:TestRegistry_Rootx prose %s\n' $(seq 30000); printf -- '- [ ] %s' "$(printf 'z%.0s' $(seq 600))")"
+  # S03 is as large as a plan may be, 2 MiB, and refused only for its last line,
+  # so the reader must see all of it.
+  KICKOFF="$HEAD_SHA"
+  plan S03 '[]' 'adapter/runner/' Three "$(printf 'prose %s\n' $(seq 30000); printf -- '- [ ] ')"
+  truncate -s -1 "$D/S03.md"
+  head -c $((2097152 - 1 - $(wc -c < "$D/S03.md"))) /dev/zero | tr '\0' z >> "$D/S03.md"
+  printf '\n' >> "$D/S03.md"
   plan S04 '[]' 'adapter/runner/' Four
   fm S04 's/^slice: S04$/&\ncontract: maybe/'
   plan S05 '[]' 'adapter/runner/' Five
-  fm S05 's/^slice: S05$/&\r/'
-  plan S06 '[]' 'adapter/runner/' Six $'GAP: \xff undecided'
-  plan S07 '[]' 'adapter/runner/' Seven $'text \xef\xbf\xbf here'
-  plan S08 '[]' 'adapter/runner/' Eight
-  fm S08 's/^slice: S08$/&\ntitle: a form\ffeed/'
-  plan S09 '[]' 'adapter/runner/' Nine
-  fm S09 's/^slice: S09$/&\ntitle: a\ttab/'
-  plan S10 '[]' 'adapter/runner/' Ten
-  fm S10 's/^slice: S10$/&\nextra_key: x/'
-  index S01 S03 S04 S05 S02 S06 S07 S08 S09 S10
+  front_line S05 "title: $(printf 't%.0s' $(seq 301000))"
+  plan S06 '[]' 'adapter/runner/' Six
+  fm S06 's/^slice: S06$/&\nextra_key: x/'
+  index S01 S03 S04 S02 S05 S06
   commit refused
-  [ "$(wc -c < "$D/S03.md")" -gt 1000000 ]
+  [ "$(wc -c < "$D/S03.md")" -eq 2097152 ]
+  [ "$(tail -n 1 "$D/S03.md" | wc -c)" -gt 1700000 ]
   ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(j '.slices | length')" -eq 0 ]
-  [ "$(j '.violations | length')" -eq 8 ]
+  [ "$(j '.violations | length')" -eq 4 ]
   refusal() { j ".violations[$1] | \"\\(.slice) \\(.rule): \\(.detail)\""; }
   [ "$(refusal 0)" = 'S03 format: line 30016: a checkbox line over 500 characters' ]
   [ "$(refusal 1)" = 'S04 contract: contract must be bare true or false' ]
-  [ "$(refusal 2)" = 'S05 format: the plan holds a carriage return' ]
-  [ "$(refusal 3)" = 'S06 format: the plan is not valid UTF-8' ]
-  [[ "$(refusal 4)" == 'S07 format: the plan holds a Unicode noncharacter'* ]]
-  [ "$(refusal 5)" = 'S08 format: line 3: a control character in the front matter' ]
-  [ "$(refusal 6)" = 'S09 format: line 3: a control character in the front matter' ]
-  [ "$(refusal 7)" = 'S10 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  [ "$(refusal 2)" = 'S05 format: the front matter is over 16 KiB' ]
+  [ "$(refusal 3)" = 'S06 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  no_evidence
+  # Corrected in the same run, the plans pass.
+  restart
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+}
+
+# front_line <id> <text>: adds a line to the front matter, its bytes as given.
+front_line() {
+  printf '%s\n' "$2" > "$T/line"
+  sed -i "2r $T/line" "$D/$1.md"
+}
+
+@test "the strict reader gets the bytes of every plan as committed" {
+  # Each plan is refused only for the bytes its line shows. If they were lost or
+  # changed on the way to the reader, it would pass.
+  ids=""
+  n=10
+  for line in $'title: a\x01b' $'title: a\tb' $'title: a\vb' $'title: a\fb' $'title: a\rb' $'title: a\x1b b' \
+              $'title: a\xc2\x9b b' $'contract: true\xc2\xa0' 'contract: "true"'; do
+    n=$((n + 1)) ids="$ids F$n"
+    plan "F$n" '[]' 'adapter/runner/' "F$n"
+    front_line "F$n" "$line"
+  done
+  for body in $'GAP: \xff undecided' $'text \xef\xbf\xbf here' $'prose\n\n    - [ ] indented by four' '- [X\](guide.md)'; do
+    n=$((n + 1)) ids="$ids B$n"
+    plan "B$n" '[]' 'adapter/runner/' "B$n" "$body"
+  done
+  index S01 $ids S02
+  commit bytes
+  ep
+  j '.violations[] | "\(.slice) \(.rule): \(.detail)"'
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ]
+  [ "$(j '[.violations[].slice] | join(" ")')" = "${ids# }" ]
+}
+
+@test "a plan refused only for its contract rejects the epic by that rule alone" {
+  fm S01 's/^slice: S01$/&\ncontract: maybe/'
+  commit contract-only
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = reject ]
+  [ "$(viol)" = contract ]
   no_evidence
 }
 
