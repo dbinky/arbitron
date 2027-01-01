@@ -40,7 +40,7 @@ func TestFollowingSeedThenStartupRefreshEachCommitRoot(t *testing.T) {
 	ds = built
 	mu.Unlock()
 
-	require.NoError(t, startLifecycleRoot(ctx, built))
+	require.NoError(t, built.Start(ctx))
 
 	mu.Lock()
 	boot := append([]fetchState(nil), seen...)
@@ -77,7 +77,7 @@ func TestStartupRefreshCommitsWithoutSeedRoot(t *testing.T) {
 	ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
 
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 
 	leaf.mu.Lock()
 	fetches := leaf.fetches

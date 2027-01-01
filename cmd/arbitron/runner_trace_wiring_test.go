@@ -92,7 +92,6 @@ func TestRunnerTraceWiring_FailedFirstAttemptReachesPublicSinks(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
-	settleRunnerInventoryForTest(t, ds)
 	ctx := adminCtxForLocalUser(t, ds)
 	rwChatProfile(t, ctx, ds)
 	id, _, err := ds.eng.Trigger(ctx, "rr-block", map[string]any{}, "normal")

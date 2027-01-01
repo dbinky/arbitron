@@ -140,7 +140,6 @@ func TestModelPinsWiringInteractiveHTTPContinuationMidStreamEvidence(t *testing.
 					reopened, err := initDomain(context.Background(), configPath)
 					require.NoError(t, err)
 					t.Cleanup(func() { reopened.Close(context.Background()) })
-					settleRunnerInventoryForTest(t, reopened)
 					ds = reopened
 					require.False(t, ds.pinLookup.Cached(id), "reopen must start with a cold pin cache")
 				}

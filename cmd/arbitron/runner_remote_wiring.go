@@ -37,7 +37,6 @@ type remoteRunnerInputs struct {
 	RequiredModels runner.RequiredModelSource // optional; nil requests no models
 	Homes          runner.HomeStore
 	Leases         runner.ResourceLeaseStore
-	HubTickDone    func()
 }
 
 // remoteRunnerStack is everything the server needs to admit, supervise and
@@ -105,7 +104,6 @@ func wireRemoteRunners(in remoteRunnerInputs) (*remoteRunnerStack, error) {
 		Notifier: in.Notifier,
 		Clock:    clock,
 		Config:   runner.HubConfigFromRunners(in.Runners, in.ServerRoot, compat),
-		TickDone: in.HubTickDone,
 	})
 	in.Health.SetRemoteProber(runner.NewRemoteSourceProber(hub))
 	hub.SetRequiredModels(in.RequiredModels)

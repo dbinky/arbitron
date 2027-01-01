@@ -9,7 +9,6 @@ import (
 	"github.com/arbitron/arbitron/adapter/apidto"
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/provider"
-	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // ConnectionHandler serves /api/v1/connections. Every operation calls the
@@ -90,8 +89,6 @@ func discoveryErrorMessage(name string, err error) string {
 		return fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteEndpoint.Error())
 	case errors.Is(err, provider.ErrSelectionPortsMissing):
 		return "model discovery is not configured; contact the administrator"
-	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
-		return "runner inventory not ready"
 	default:
 		return "model listing failed"
 	}

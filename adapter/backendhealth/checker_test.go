@@ -2,9 +2,7 @@ package backendhealth
 
 import (
 	"context"
-	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/arbitron/arbitron/adapter/claudecli"
-	"github.com/arbitron/arbitron/domain/config"
 )
 
 // countingRunner wraps a scriptRunner and counts how many subprocess Run calls
@@ -131,96 +128,4 @@ func TestChecker_NilClockAndZeroTTLDefaults(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, "codex", out[0].Name)
 	assert.Greater(t, c.ttl, time.Duration(0), "a non-positive TTL must fall back to a positive default")
-}
-
-func TestChecker_WaitsForTransportReadiness(t *testing.T) {
-	var ready atomic.Bool
-	now := time.Unix(0, 0)
-	clk := func() time.Time { return now }
-	r := &countingRunner{reply: readyReplies()}
-	c := NewChecker(r, 30*time.Second, clk, ready.Load)
-
-	wantUnchecked := []config.RedactedBackend{{Name: "codex", State: "not yet checked"}}
-	assert.Equal(t, wantUnchecked, c.Backends(context.Background()))
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			assert.Equal(t, wantUnchecked, c.Backends(context.Background()))
-		}()
-	}
-	wg.Wait()
-	assert.Zero(t, r.count(), "closed readiness launches nothing")
-	now = now.Add(31 * time.Second)
-	assert.Equal(t, wantUnchecked, c.Backends(context.Background()), "unchecked is never cached")
-	assert.Zero(t, r.count())
-
-	ready.Store(true)
-	out := c.Backends(context.Background())
-	require.Len(t, out, 1)
-	assert.Equal(t, config.RedactedBackend{Name: "codex", State: "ready"}, out[0])
-	assert.Equal(t, 2, r.count(), "one version/login pair immediately after admission")
-	for i := 0; i < 5; i++ {
-		assert.Equal(t, out, c.Backends(context.Background()))
-	}
-	assert.Equal(t, 2, r.count(), "inside TTL no new launches")
-	now = now.Add(31 * time.Second)
-	assert.Equal(t, out, c.Backends(context.Background()))
-	assert.Equal(t, 4, r.count(), "after TTL a new pair runs")
-}
-
-func TestChecker_ReadyVerdictsAndFaultAfterAdmission(t *testing.T) {
-	now := time.Unix(0, 0)
-	clk := func() time.Time { return now }
-	ready := func() bool { return true }
-
-	t.Run("not logged in state", func(t *testing.T) {
-		i := 0
-		r := &countingRunner{reply: func() ([]string, error) {
-			i++
-			if i%2 == 1 {
-				return []string{"codex-cli 0.163.0"}, nil
-			}
-			return nil, errors.New("exit status 1")
-		}}
-		c := NewChecker(r, 30*time.Second, clk, ready)
-		out := c.Backends(context.Background())
-		require.Len(t, out, 1)
-		assert.Equal(t, config.RedactedBackend{Name: "codex", State: "not-logged-in"}, out[0])
-	})
-	t.Run("probe fault omits entry", func(t *testing.T) {
-		// A start fault on the login probe after version success is a genuine
-		// fault omitted from the backend list.
-		fault := &startFaultRunner{first: []string{"codex-cli 0.163.0"}}
-		c := NewChecker(fault, 30*time.Second, clk, ready)
-		assert.Empty(t, c.Backends(context.Background()))
-	})
-}
-
-type startFaultRunner struct {
-	first []string
-	calls int
-}
-
-func (r *startFaultRunner) Run(_ context.Context, _ claudecli.RunSpec) (<-chan string, func() error, error) {
-	r.calls++
-	if r.calls == 1 {
-		ch := make(chan string, len(r.first))
-		for _, l := range r.first {
-			ch <- l
-		}
-		close(ch)
-		return ch, func() error { return nil }, nil
-	}
-	return nil, nil, errors.New("login probe failed to start")
-}
-
-func TestChecker_ExplicitNilAdmissionKeepsAlwaysAdmitted(t *testing.T) {
-	r := &countingRunner{reply: readyReplies()}
-	c := NewChecker(r, 30*time.Second, func() time.Time { return time.Unix(0, 0) }, nil)
-	out := c.Backends(context.Background())
-	require.Len(t, out, 1)
-	assert.Equal(t, config.RedactedBackend{Name: "codex", State: "ready"}, out[0])
-	assert.Equal(t, 2, r.count(), "an explicit nil admission preserves the historical admitted behavior")
 }

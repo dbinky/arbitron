@@ -16,7 +16,7 @@ import (
 
 // RunnerService is the pool service surface (*runner.Service satisfies it).
 type RunnerService interface {
-	List(ctx context.Context) (runner.RunnerList, error)
+	List(ctx context.Context) ([]runner.RunnerView, error)
 	Get(ctx context.Context, id runner.RunnerID) (runner.RunnerDetail, error)
 	Events(ctx context.Context, limit int) ([]runner.PoolEvent, error)
 	Update(ctx context.Context, id runner.RunnerID, p runner.RunnerConfigPatch) (runner.Runner, error)
@@ -65,17 +65,9 @@ func RegisterRunnerTools(srv *Server) {
 }
 
 func runnerErrorResult(err error) *gomcp.CallToolResult {
-	var regErr *runner.RunnerRegistrationError
-	if errors.As(err, &regErr) {
-		return toolErrorCodeWithExtra("NOT_FOUND", "runner not found", map[string]any{
-			"registration": toRunnerRegistrationJSON(regErr.Status),
-		})
-	}
 	switch {
 	// Codes match REST's writeRunnerError; an unexpected failure is
 	// sanitized like every other 5xx tool error.
-	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
-		return ToolErrorCode("UNAVAILABLE", "runner inventory not ready")
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return ToolErrorCode("UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):
@@ -110,18 +102,15 @@ func runnerListHandler(srv *Server) server.ToolHandlerFunc {
 		if srv.deps.Runners == nil {
 			return errRunnerUnavailable, nil
 		}
-		list, err := srv.deps.Runners.List(ctx)
+		views, err := srv.deps.Runners.List(ctx)
 		if err != nil {
 			return runnerErrorResult(err), nil
 		}
-		out := make([]runnerViewJSON, 0, len(list.Runners))
-		for _, v := range list.Runners {
+		out := make([]runnerViewJSON, 0, len(views))
+		for _, v := range views {
 			out = append(out, toRunnerViewJSON(v))
 		}
-		return MarshalResult(map[string]any{
-			"runners":      out,
-			"registration": toRunnerRegistrationJSON(list.Registration),
-		})
+		return MarshalResult(map[string]any{"runners": out})
 	}
 }
 

@@ -53,18 +53,6 @@ func (s *Server) AddTool(tool gomcp.Tool, handler server.ToolHandlerFunc) {
 	s.mcpServer.AddTool(tool, handler)
 }
 
-// OnInitialized registers a handler for the client's notifications/initialized
-// notification. It performs no protocol response itself; the callback must be
-// idempotent and must not block on probe work.
-func (s *Server) OnInitialized(fn func()) {
-	if fn == nil {
-		return
-	}
-	s.mcpServer.AddNotificationHandler("notifications/initialized", func(context.Context, gomcp.JSONRPCNotification) {
-		fn()
-	})
-}
-
 // ListTools returns the set of tools registered with this server.
 func (s *Server) ListTools() []gomcp.Tool {
 	return s.tools

@@ -174,7 +174,6 @@ func TestModelRefreshAdvancementKeepsCodexInteractiveContinuationPinned(t *testi
 		reopened, err := initDomain(context.Background(), configPath)
 		require.NoError(t, err)
 		t.Cleanup(func() { reopened.Close(context.Background()) })
-		settleRunnerInventoryForTest(t, reopened)
 		stored, err := reopened.profileSvc.Get(ctx, "builder")
 		require.NoError(t, err)
 		require.Equal(t, refreshCodexTalkNew, stored.Model, "the advancement is durable across restart")

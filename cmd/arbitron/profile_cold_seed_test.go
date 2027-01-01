@@ -140,7 +140,6 @@ profiles:
 			defer func() { http.DefaultTransport = original }()
 			ds, err := initDomain(ctx, configPath)
 			require.NoError(t, err)
-			settleRunnerInventoryForTest(t, ds)
 			seedBuiltStack(t, ds)
 			var closeOnce sync.Once
 			closeStack := func() { closeOnce.Do(func() { ds.Close(ctx) }) }

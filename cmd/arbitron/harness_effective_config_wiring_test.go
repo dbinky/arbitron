@@ -94,7 +94,6 @@ case "$PWD" in *.model-probe) case "$*" in *'--sandbox read-only'*) ;; *) exit 4
 			ds, err = initDomain(context.Background(), configPath)
 			require.NoError(t, err)
 			t.Cleanup(func() { ds.Close(context.Background()) })
-			settleRunnerInventoryForTest(t, ds)
 			same, err := ds.pathInventory.Snapshot(ctx)
 			require.NoError(t, err)
 			require.Equal(t, before.Revision, same.Revision, "restart with unchanged files retains proof identity")
