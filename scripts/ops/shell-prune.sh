@@ -15,12 +15,14 @@
 #
 # check prints {removed, lost_lines, untraced}. lost_lines are the script lines,
 # as file:line, that the suite runs and that neither the suite without the batch
-# nor a --with suite does. A script outside the clone goes by the tracked file it
-# is a copy of (all of them, as a=b, if several are the same), else by
-# outside/<name>@<digest>. untraced are the tests of the batch that, run alone, run
+# nor a --with suite does. A script with other content than HEAD has at its path
+# goes by the tracked file it is a copy of (all of them, as a=b, if several are the
+# same), else by outside/<name>@<digest>. A script that changes once a test has run
+# it is exit 2, unless that run is over within a tick of the file system's clock or a
+# directory on the way to it was replaced and put back among other changes. untraced are the tests of the batch that, run alone, run
 # no traced line (lines of setup and teardown count).
 #
-# faults applies each <patch-dir>/*.patch alone and runs the batch, then the --with
+# faults puts each <patch-dir>/*.patch alone into the clone's HEAD and runs the batch, then the --with
 # suites, then, only if none of those caught it, the suite without the batch. The
 # tests that fail are run once more, on their own, and only those that fail both
 # times have caught the patch. That counts only if the same tests, on their own,
@@ -52,57 +54,64 @@
 set -euo pipefail
 
 verdict=2
-tmp=
-runner=  # the suite run not yet waited for
-session= # its session, until nothing of it is left
+tmp=      # the tool's own files
+runs=     # the files of the suite runs, in a directory with no path to tmp
+runner=   # the suite run not yet waited for
+session=  # its session, until nothing of it is left
+registry= # the pipe on which the jobs of faults report their sessions
 
-# end_session: kill what remains of the run's session, and nothing outside it. Its
-# record goes with it, as the system may then use the id again.
-end_session() {
-  local i
-  [ -n "$session" ] || return 0
-  for ((i = 0; i < 100; i++)); do
-    pkill -KILL -s "$session" 2>/dev/null || {
-      rm -f "$tmp"/session.*."$session"
-      break
-    }
-    sleep 0.1
-  done
-  session=
-}
-
-# start_time <pid>: when the process started, field 22 of its stat. The command
-# name, field 2, is in parentheses and may hold spaces and parentheses itself.
-start_time() {
+# stat_field <pid> <n>: field n, from 3 on, of the process's stat. The command name,
+# field 2, is in parentheses and may hold spaces and parentheses itself.
+stat_field() {
   local stat fields
   { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
   read -ra fields <<<"${stat##*) }"
-  printf '%s\n' "${fields[19]}"
+  printf '%s\n' "${fields[$2 - 3]}"
+}
+own_session=$(stat_field $$ 6)
+
+# end_session: kill what remains of the run's session, and nothing outside it.
+end_session() {
+  local i
+  # pkill takes session 0 for the caller's own.
+  if [[ $session =~ ^[1-9][0-9]*$ && $session != 1 && $session != "$own_session" ]]; then
+    for ((i = 0; i < 100; i++)); do
+      pkill -KILL -s "$session" 2>/dev/null || {
+        # The system may now use the id again.
+        [ -z "$registry" ] || printf 'ended %s %s\n' "$BASHPID" "$session" >&"$registry"
+        break
+      }
+      sleep 0.1
+    done
+  fi
+  session=
 }
 
-# end_orphans: end the sessions of jobs that died without doing it. Each record is
-# named session.<pid of the job>.<session> and holds the start time of the leader.
+# end_orphans: end the sessions of jobs that died without doing it. Jobs report over
+# a pipe the suites do not have, so that no file a test leaves can name a session.
+declare -A reported=() # start time of the leader, by "<pid of the job> <session>"
 end_orphans() {
-  local record owner started
-  for record in "$tmp"/session.*; do
-    [ -e "$record" ] || continue
-    session=${record##*.}
-    owner=${record%.*}
-    if [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"${owner##*.}"$'\n'* ]]; then
-      session=
-      continue
-    fi
-    if started=$(start_time "$session"); then
-      if [ "$started" != "$(<"$record")" ]; then
-        # Another process has the id, so nothing of the session is left.
-        rm -f "$record"
-        session=
-        continue
+  local what owner id started key
+  [ -n "$registry" ] || return 0
+  while read -r -t 0 -u "$registry" && read -r -u "$registry" what owner id started; do
+    if [ "$what" = began ]; then reported["$owner $id"]=$started; else unset "reported[$owner $id]"; fi
+  done
+  for key in "${!reported[@]}"; do
+    owner=${key% *}
+    id=${key#* }
+    [[ $'\n'$(jobs -pr)$'\n' != *$'\n'"$owner"$'\n'* ]] || continue
+    if started=$(stat_field "$id" 22); then
+      # If another process has the id, nothing of the session is left.
+      if [ "$started" = "${reported[$key]}" ]; then
+        # Also by pid, as in stop_run.
+        kill -KILL "$id" 2>/dev/null || true
+        session=$id
       fi
-      # Also by pid, as in stop_run.
-      kill -KILL "$session" 2>/dev/null || true
+    else
+      session=$id
     fi
     end_session
+    unset "reported[$key]"
   done
 }
 
@@ -132,9 +141,10 @@ cleanup() {
   mapfile -t workers < <(jobs -pr)
   [ "${#workers[@]}" -eq 0 ] || kill -TERM "${workers[@]}" 2>/dev/null
   wait 2>/dev/null
-  [ -z "$tmp" ] || end_orphans
+  end_orphans
   # A failure to tidy up must not become the exit status.
   [ -z "$tmp" ] || drop "$tmp"
+  [ -z "$runs" ] || drop "$runs"
   exit "$verdict"
 }
 trap cleanup EXIT
@@ -234,7 +244,11 @@ fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shell-prune.XXXXXX")
 tmp=$(realpath "$tmp")
-work=$tmp/run # the files of the suite run; each job of faults has its own
+runs=$(mktemp -d "${TMPDIR:-/tmp}/shell-prune-runs.XXXXXX")
+runs=$(realpath "$runs")
+# Each job of faults has its own of these two.
+work=$runs/run # the files of the suite run
+out=$tmp/main  # its TAP is in $out.tap, its stderr in $out.err
 clone=$work/clone
 head=$(git rev-parse HEAD)
 repo=$PWD
@@ -251,41 +265,59 @@ fresh_run() {
 }
 
 # The sh of a traced run. It names its paths in full, because a suite may clear
-# the environment. Each process writes its own file, led by the directory it
-# started in; the token keeps a traced argument from passing for a trace line.
+# the environment. Each process writes its own file, led by the time and the
+# directory it started in; the token keeps a traced argument from passing for a trace line.
 token="shellprune$$x$RANDOM$RANDOM"
 bash=$(command -v bash)
 {
   printf '#!%s\n' "$bash"
   # shellcheck disable=SC2016 # the wrapper expands these, not this script
-  printf 'exec {fd}>>%q/"$$.$RANDOM" || exit 125\n' "$tmp/run/trace"
+  printf 'exec {fd}>>%q/"$$.$RANDOM" || exit 125\n' "$runs/run/trace"
   # shellcheck disable=SC2016
-  printf 'printf "%%s\\n" "%scwd|$PWD" >&"$fd"\n' "$token"
+  printf 'printf "%%s\\n" "%scwd|${EPOCHREALTIME/,/.}|$PWD" >&"$fd"\n' "$token"
   # Each line says: run from -c text or not, $0, the directory, the file, the line.
   printf "PS4='+%s|\${BASH_EXECUTION_STRING+c}|\${0}|\${PWD-}|\${BASH_SOURCE-}|\${LINENO}|' BASH_XTRACEFD=\$fd exec %q --posix -x \"\$@\"\n" "$token" "$bash"
 } >"$tmp/bin/sh"
 chmod +x "$tmp/bin/sh"
 
+# plant <patch>: put the mutation in the clone as if HEAD had always held it, so that
+# a test which looks for changes sees none. Fails if the patch does not apply,
+# changes nothing or leaves the clone unclean.
+plant() {
+  local tree commit ref
+  git -C "$clone" apply --index "$1" 2>/dev/null || return 1
+  ! git -C "$clone" diff --cached --quiet HEAD || return 1
+  tree=$(git -C "$clone" write-tree) || die "cannot commit the patch in the clone"
+  commit=$(git -C "$clone" cat-file commit HEAD | LC_ALL=C sed "1s/.*/tree $tree/" |
+    git -C "$clone" hash-object -t commit -w --stdin) || die "cannot commit the patch in the clone"
+  while IFS= read -r ref; do
+    git -C "$clone" update-ref "$ref" "$commit" || die "cannot move $ref in the clone"
+  done < <(git -C "$clone" for-each-ref --points-at="$head" --format='%(refname)')
+  git -C "$clone" update-ref --no-deref HEAD "$commit" || die "cannot commit the patch in the clone"
+  [ -z "$(git -C "$clone" status --porcelain --ignored)" ] || return 1
+}
+
 # run_suite <suite> <traced|plain> <filter or ''> [patch]: one run in a fresh clone.
-# Sets run_status; the TAP is in $work/tap and a traced run's trace in $work/trace.
-# Fails, running nothing, if the patch does not apply or changes nothing.
+# Sets run_status; the TAP is in $out.tap and a traced run's trace in $work/trace.
+# Fails, running nothing, if the patch cannot be planted.
 run_suite() {
   local path=$PATH args=(--tap --no-tempdir-cleanup) owner=$BASHPID leader started
   fresh_run
-  if [ -n "${4:-}" ]; then
-    git -C "$clone" apply "$4" 2>/dev/null || return 1
-    [ -n "$(git -C "$clone" status --porcelain --ignored)" ] || return 1
-  fi
+  [ -z "${4:-}" ] || plant "$4" || return 1
   [ "$2" != traced ] || path=$tmp/bin:$PATH
   [ -z "$3" ] || args+=(--filter "$3")
   (
-    leader=$BASHPID # not in $(), which has a pid of its own
-    cd "$clone" && started=$(start_time "$leader") || exit 125
-    printf '%s\n' "$started" >"$tmp/session.$owner.$leader" || exit 125
+    cd "$clone" || exit 125
+    if [ -n "$registry" ]; then
+      leader=$BASHPID # not in $(), which has a pid of its own
+      started=$(stat_field "$leader" 22) || exit 125
+      printf 'began %s %s %s\n' "$owner" "$leader" "$started" >&"$registry"
+      exec {registry}>&-
+    fi
     # A background job ignores INT and QUIT; a suite may need them.
     PATH=$path TMPDIR=$work/t HOME=$work/home exec setsid env --default-signal=INT,QUIT "${go_env[@]}" \
       timeout -k 10 "$limit" bats "${args[@]}" "$1"
-  ) </dev/null >"$work/tap" 2>"$work/bats.err" &
+  ) </dev/null >"$out.tap" 2>"$out.err" &
   runner=$!
   session=$runner
   run_status=0
@@ -316,7 +348,7 @@ read_tap() {
       titles+=("$rest")
       states+=("$state")
     fi
-  done <"$work/tap"
+  done <"$out.tap"
   [ -n "$plan" ] && [ "$plan" -eq "${#titles[@]}" ] && [ "$run_status" -eq "$failed" ]
 }
 
@@ -342,7 +374,7 @@ unpatched() {
   case $run_status in
     124 | 137) die "$what ran past its time limit of ${limit}s" ;;
   esac
-  read_tap || die "$what did not finish: $(cat "$work/bats.err" "$work/tap" | grep -v '^BATS_RUN_TMPDIR: ' | grep -m1 . || true)"
+  read_tap || die "$what did not finish: $(cat "$out.err" "$out.tap" | grep -v '^BATS_RUN_TMPDIR: ' | grep -m1 . || true)"
   [ "$run_status" -eq 0 ] || die "$what did not pass: $(failures | joined)"
 }
 
@@ -433,44 +465,77 @@ used_once() {
   used[_$1]=1
 }
 
-# The tracked files by content. Those that are the same share one entry.
-declare -A tracked=() digests=()
+# The tracked files by content, those that are the same in one entry, and by path.
+declare -A tracked=() blob_at=() digests=()
 while IFS=$'\t' read -r blob path; do
   blob=${blob##* }
   tracked[$blob]+=${tracked[$blob]:+=}$path
+  blob_at[$path]=$blob
 done < <(git -c core.quotePath=false ls-tree -r "$head")
 
-# What differs between two runs in a script that a test wrote: the directory of
-# this tool, and the names bats and mktemp choose in it.
-root=$(printf '%s' "$tmp" | sed 's/[][\.^$*+?(){}|#]/\\&/g')
+# What differs between two runs in a script that a test wrote: the directories of
+# this tool, and the names bats and mktemp choose in them.
+root=$(printf '%s' "$runs" | sed 's/[][\.^$*+?(){}|#]/\\&/g')
+own=$(printf '%s' "$tmp" | sed 's/[][\.^$*+?(){}|#]/\\&/g')
 same_script=(-E -e "s#$root/run/t/bats-run-[A-Za-z0-9]+(/(test|file)/[0-9]+)?#@bats/\\2#g"
-  -e "s#$root/run/t/tmp\\.[A-Za-z0-9]{10}#@mktemp#g" -e "s#$root#@#g")
+  -e "s#$root/run/t/tmp\\.[A-Za-z0-9]{10}#@mktemp#g" -e "s#$root#@#g" -e "s#$own#@#g")
 
-# identities: stdin's files outside the clone, each followed by a tab and its name
-# in the report. The caller's shell keeps the digests.
+# identities: stdin's files, each followed by a tab and its name in the report. Only
+# the tracked content makes a file the tracked one, wherever it is.
 identities() {
-  local file blob
-  tee "$tmp/outside" | git hash-object --no-filters --stdin-paths >"$tmp/blobs" || die "cannot read a script a test ran"
+  local file blob path
+  tee "$tmp/files" | git hash-object --no-filters --stdin-paths >"$tmp/blobs" || die "cannot read a script a test ran"
   while IFS=$'\t' read -r file blob; do
-    if [ -n "${tracked[$blob]:-}" ]; then
+    path=${file#"$clone/"}
+    if [ "${blob_at[$path]:-}" = "$blob" ]; then
+      printf '%s\t%s\n' "$file" "$path"
+    elif [ -n "${tracked[$blob]:-}" ]; then
       printf '%s\t%s\n' "$file" "${tracked[$blob]}"
     else
       [ -n "${digests[$blob]:-}" ] || digests[$blob]=$(sed "${same_script[@]}" -- "$file" | git hash-object --stdin)
       printf '%s\toutside/%s@%s\n' "$file" "${file##*/}" "${digests[$blob]:0:12}"
     fi
-  done < <(paste "$tmp/outside" "$tmp/blobs")
+  done < <(paste "$tmp/files" "$tmp/blobs")
+}
+
+# changed_since: the first script in $tmp/pairs that changed after the time in
+# $tmp/begun, or a link or directory on the way to it did. A new entry in a directory
+# sets both its times, but moving the directory sets only that of its status.
+changed_since() {
+  # Each path that leads to a script, and the script.
+  awk -F '\t' '{
+    for (k = 1; k <= 2; k++) {
+      n = split($k, part, "/"); path = ""
+      for (i = 2; i <= n; i++) if (part[i] != "") { path = path "/" part[i]; print path "\t" $1 }
+    }
+  }' "$tmp/pairs" >"$tmp/ways"
+  # shellcheck disable=SC2016 # the inner bash expands it
+  cut -f1 "$tmp/ways" | LC_ALL=C sort -u |
+    xargs -r -d '\n' bash -c 'find "$@" -maxdepth 0 -printf "%C@\t%T@\t%y\t%p\n"' _ >"$tmp/times" || return 1
+  LC_ALL=C awk -F '\t' '
+    FILENAME == ARGV[1] { if ($3 != "d" || $1 != $2) changed[$4] = $1 + 0; next }
+    FILENAME == ARGV[2] { begun[$1] = $2 + 0; next }
+    changed[$1] > begun[$2] && !found { print $2; found = 1 }
+  ' "$tmp/times" "$tmp/begun" "$tmp/ways"
 }
 
 # lines <out>: the script lines the last traced run ran, as file:line, sorted.
 # A relative source is found from the directory it was sourced in ($0 from the
-# one its process started in). Anything that cannot be followed is exit 2.
+# one its process started in). Anything that cannot be followed is exit 2, such as a
+# script that changed after a process started that ran it: it may have run as both.
 lines() {
-  local files=("$work"/trace/*) src
+  local files=("$work"/trace/*) src changed
   : >"$tmp/raw"
   : >"$tmp/bad"
-  [ ! -e "${files[0]}" ] || awk -v token="$token" -v shell="$bash" -v bad="$tmp/bad" '
+  : >"$tmp/begun"
+  [ ! -e "${files[0]}" ] || LC_ALL=C awk -v token="$token" -v shell="$bash" -v bad="$tmp/bad" -v begun="$tmp/begun" '
     FNR == 1 { start = ""; split("", sourced); split("", twice) }
-    index($0, token "cwd|") == 1 { start = substr($0, length(token) + 5); next }
+    index($0, token "cwd|") == 1 {
+      start = substr($0, length(token) + 5)
+      time = substr(start, 1, index(start, "|") - 1)
+      start = substr(start, index(start, "|") + 1)
+      next
+    }
     {
       if (!sub("^[+]+" token "[|]", "")) next
       split($0, part, "|")
@@ -491,7 +556,10 @@ lines() {
         else if (src ~ /^\//) file = src
         else if (src == zero) file = start "/" src
         else print "cannot find the script a line ran from: " src > bad
-        if (file != "") print file "\t" line
+        if (file != "") {
+          print file "\t" line
+          if (!(file in first) || time < first[file]) first[file] = time
+        }
       }
       if (match(cmd, /^((command|builtin) )*([.]|source) /)) {
         word = substr(cmd, RLENGTH + 1)
@@ -503,6 +571,7 @@ lines() {
     }
     END {
       for (where in off) all = all (all == "" ? "" : ", ") where
+      for (file in first) print file "\t" first[file] > begun
       if (all != "") print "a script turns tracing off, so its lines cannot be followed: " all > bad
     }' "${files[@]}" | LC_ALL=C sort -u >"$tmp/raw"
   [ ! -s "$tmp/bad" ] || die "$(head -n1 "$tmp/bad")"
@@ -511,12 +580,13 @@ lines() {
     [ -f "$src" ] || die "cannot find the script a line ran from: $src"
   done <"$tmp/sources"
   xargs -r -d '\n' realpath -m -- <"$tmp/sources" >"$tmp/real"
-  awk -v root="$clone/" 'index($0, root) != 1' "$tmp/real" | LC_ALL=C sort -u >"$tmp/strangers"
-  identities <"$tmp/strangers" >"$tmp/names"
   paste "$tmp/sources" "$tmp/real" >"$tmp/pairs"
-  awk -F '\t' -v root="$clone/" '
+  changed=$(changed_since) || die "cannot tell whether a script changed"
+  [ -z "$changed" ] || die "changed after a test ran it, so its lines cannot be told apart: $changed"
+  LC_ALL=C sort -u "$tmp/real" | identities >"$tmp/names"
+  awk -F '\t' '
     FILENAME == ARGV[1] { name[$1] = $2; next }
-    FILENAME == ARGV[2] { as[$1] = index($2, root) == 1 ? substr($2, length(root) + 1) : name[$2]; next }
+    FILENAME == ARGV[2] { as[$1] = name[$2]; next }
     { print as[$1] ":" $2 }
   ' "$tmp/names" "$tmp/pairs" "$tmp/raw" | LC_ALL=C sort -u >"$1"
 }
@@ -631,9 +701,10 @@ settle() {
 job() {
   trap stop_run EXIT
   trap 'exit 2' INT TERM HUP
-  work=$tmp/job.$1
+  work=$runs/job.$1
   clone=$work/clone
-  judge "${patches[$1]}" >"$tmp/$1.json" 2>"$tmp/$1.err"
+  out=$tmp/$1
+  judge "${patches[$1]}" >"$tmp/$1.json" 2>"$tmp/$1.why"
   drop "$work"
 }
 
@@ -656,6 +727,7 @@ faults() {
   unpatched "the suite without the batch" "$suite" plain "$kept_filter"
   ran "${kept[@]}" || die "the run without the batch did not run exactly the kept tests"
 
+  exec {registry}<> <(:)
   # A job that dies leaves no verdict, which is what tells; the shell's note of its
   # death is dropped.
   {
@@ -666,7 +738,7 @@ faults() {
     settle 1
   } 2>/dev/null
   for i in "${!patches[@]}"; do
-    [ -s "$tmp/$i.json" ] || die "no verdict on ${patches[$i]##*/}: $(cat "$tmp/$i.err")"
+    [ -s "$tmp/$i.json" ] || die "no verdict on ${patches[$i]##*/}: $(cat "$tmp/$i.why")"
     judged+=("$tmp/$i.json")
   done
 
