@@ -64,7 +64,7 @@ fenced_commands() {
     line="${line//<local-file>/$BATS_TEST_TMPDIR/local-file}"
     line="${line//<provider>/openrouter}"
     line="${line//<url>/https://example.com/v1}"
-    line="${line//<manifest-file>/samples/ARB-fix/workflow.json}"
+    line="${line//<manifest.json>/samples/ARB-fix/workflow.json}"
     read -r -a words <<< "$line"
     run "$arb" "${words[@]:1}" <<< "placeholder"
     if [ "$status" -eq 2 ]; then
@@ -80,6 +80,8 @@ fenced_commands() {
 adopted_project() {
   scan="$(awk '/^git ls-files /, /xargs /' plugin/skills/adopt/SKILL.md)"
   [ -n "$scan" ]
+  select_denylist="$(awk '/^if \[ -n "\$\{ARB_REDACT_DENYLIST/, /^fi$/' plugin/skills/adopt/SKILL.md)"
+  [ -n "$select_denylist" ]
   project="$BATS_TEST_TMPDIR/project"
   mkdir -p "$project/scripts/ops" "$project/docs/state/orchestrator/journal" \
     "$project/docs/decision-requests" "$project/docs/decisions"
@@ -93,6 +95,9 @@ adopted_project() {
 
 @test "the adopt ledger scan passes a clean ledger and fails on a private address" {
   adopted_project
+  unset ARB_REDACT_DENYLIST
+  eval "$select_denylist"
+  export denylist
   git init -q
   echo "ordinary prose" > "docs/state/orchestrator/journal/a day.md"
   run bash -c "$scan"
@@ -110,6 +115,9 @@ adopted_project() {
 
 @test "the adopt ledger scan does not report clean when it has nothing to scan" {
   adopted_project
+  unset ARB_REDACT_DENYLIST
+  eval "$select_denylist"
+  export denylist
   # An empty ledger.
   git init -q
   run bash -c "$scan"
@@ -157,12 +165,15 @@ adopted_project() {
   git add -A
   git -c user.name=t -c user.email=t@example.com commit -qm base
   diff_scan="${diff_scan//<base>/HEAD}"
+  diff_scan="${diff_scan//<head>/HEAD}"
   diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
 
   # No denylist anywhere, including the machine-wide one.
   sed -i "s|/etc/arbitron/redaction-denylist|$BATS_TEST_TMPDIR/none|" scripts/ops/redaction-check.sh
   unset ARB_REDACT_DENYLIST
   export HOME="$BATS_TEST_TMPDIR/nohome"
+  eval "${select_denylist//\/etc\/arbitron\/redaction-denylist/$BATS_TEST_TMPDIR/none}"
+  export denylist
   for command in "$scan" "$diff_scan"; do
     run bash -c "$command"
     echo "$output"
@@ -178,18 +189,21 @@ adopted_project() {
   adopted_project
   git init -q
   git -c user.name=t -c user.email=t@example.com commit -qm base --allow-empty
+  # The environment override wins over the default location.
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/chosen"
+  eval "$select_denylist"
+  export denylist
+  [ "$denylist" = "$ARB_REDACT_DENYLIST" ]
   # Assembled at run time so this file never holds the listed name.
   name="zebra$(printf 'quartz')"
-  printf '%s\n' "$name" > "$HOME/.arbitron/redaction-denylist"
+  printf '%s\n' "$name" > "$denylist"
   printf 'about %s\n' "$name" > docs/decisions/0001.md
   git add -A
   git -c user.name=t -c user.email=t@example.com commit -qm change
   diff_scan="${diff_scan//<base>/HEAD~1}"
+  diff_scan="${diff_scan//<head>/HEAD}"
   diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
 
-  # A conflicting default must not take the place of the filled list.
-  : > "$BATS_TEST_TMPDIR/other"
-  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/other"
   for command in "$scan" "$diff_scan"; do
     run bash -c "$command"
     echo "$output"
@@ -201,9 +215,9 @@ adopted_project() {
 @test "the adopt manifest copy takes the new name and drops the original identity" {
   command="$(fenced_commands 'jq ')"
   [ -n "$command" ]
-  command="${command//<new-name>/ARB-demo-fix}"
-  command="${command//<name>/ARB-fix}"
-  command="${command//<manifest-file>/$BATS_TEST_TMPDIR/manifest.json}"
+  command="${command//<name>/ARB-demo-fix}"
+  command="${command//<sample>/ARB-fix}"
+  command="${command//<manifest.json>/$BATS_TEST_TMPDIR/manifest.json}"
   bash -euc "$command"
   [ "$(jq -r .name "$BATS_TEST_TMPDIR/manifest.json")" = "ARB-demo-fix" ]
   [ "$(jq 'has("id")' "$BATS_TEST_TMPDIR/manifest.json")" = "false" ]
@@ -215,8 +229,9 @@ section() {
 }
 
 @test "the adopt skill applies the customized manifest before it validates" {
-  update="$(grep -nxF 'arb workflow update <new-name> --file <manifest-file>' plugin/skills/adopt/SKILL.md | cut -d: -f1)"
-  validate="$(grep -nxF 'arb workflow validate <name>' plugin/skills/adopt/SKILL.md | cut -d: -f1)"
+  text="$(section "Starter workflows")"
+  update="$(grep -nxF 'arb workflow update <name> --file <manifest.json>' <<< "$text" | cut -d: -f1)"
+  validate="$(grep -nxF 'arb workflow validate <name>' <<< "$text" | cut -d: -f1)"
   [ -n "$update" ]
   [ -n "$validate" ]
   [ "$update" -lt "$validate" ]
@@ -224,7 +239,7 @@ section() {
 
 @test "the adopt project library stays out of the path the bundled install writes" {
   writes="$(section "Project lib" | grep '^arb workflow files write @lib ')"
-  [ "$writes" = "arb workflow files write @lib <project>/<path> --file <local-file>" ]
+  [ "$writes" = "arb workflow files write @lib <project>/<path> --scope private --file <local-file>" ]
   [[ "$(section "Starter workflows")" == *'@lib/<project>/'* ]]
 }
 
@@ -235,9 +250,9 @@ section() {
 }
 
 @test "the adopt skill installs the trusted tools on the execution host" {
-  text="$(section "Starter workflows")"
-  [[ "$text" == *'execution host'* ]]
-  [[ "$text" == *$'\nsh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port>\n'* ]]
+  text="$(section "Project lib")"
+  [[ "$text" == *'on this host'* ]]
+  [[ "$text" == *$'\nsh scripts/arb/install-lib.sh --base-url "$ARB_SERVER"\n'* ]]
   [[ "$text" == *$'\nls -l "${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin"\n'* ]]
 }
 
@@ -247,4 +262,74 @@ section() {
   [ "$before" != "$text" ]
   [[ "$before" != *'arb connection create'* ]]
   [[ "$before" != *'arb profile create'* ]]
+}
+
+# in_order <text> <literal>...: each literal is present, each first seen on a
+# later line than the one before.
+in_order() {
+  local text="$1" last=0 literal line
+  shift
+  for literal in "$@"; do
+    line="$(grep -nF -m1 -- "$literal" <<< "$text" | cut -d: -f1)"
+    if [ -z "$line" ] || [ "$line" -le "$last" ]; then
+      printf 'missing or out of order: %s\n' "$literal"
+      return 1
+    fi
+    last="$line"
+  done
+}
+
+# has <text> <literal>...: each literal is present.
+has() {
+  local text="$1" literal
+  shift
+  for literal in "$@"; do
+    if ! grep -qF -- "$literal" <<< "$text"; then
+      printf 'missing: %s\n' "$literal"
+      return 1
+    fi
+  done
+}
+
+@test "the adopt skill is single host and verifies the installed private lib" {
+  opening="$(awk '/^## / { exit } { print }' plugin/skills/adopt/SKILL.md)"
+  has "$opening" 'Arbitron server' '`arb` CLI' 'project checkout' 'agent doers' \
+    'same machine' 'pointed at that server' 'Remote or multi-host adoption is out of scope' \
+    'stop before making changes'
+  has "$(section "Check the server")" 'local auth mode' 'ARB_SERVER'
+  lib="$(section "Project lib")"
+  has "$lib" 'scripts/arb/install-lib.sh --base-url "$ARB_SERVER"' \
+    'arb workflow files read @lib <path> --scope private' 'same `ARB_SERVER`' \
+    "run owner's private" 'content' 'missing or different'
+}
+
+@test "the adopt skill keeps the ARB workflow prefix" {
+  has "$(section "Starter workflows")" 'ARB-<project>-<role>' 'ARB-myproj-fix'
+  run grep -nE -- '<project>-ARB-|[A-Za-z0-9_>]-ARB-' plugin/skills/adopt/SKILL.md
+  [ "$status" -eq 1 ]
+}
+
+@test "the adopt skill installs the bundled lib before the project lib" {
+  lib="$(section "Project lib")"
+  in_order "$lib" 'scripts/arb/install-lib.sh --base-url "$ARB_SERVER"' \
+    'arb workflow files write @lib <project>/<path> --scope private --file <local-file>'
+  has "$lib" '@lib/<project>/' 'Reserve `@lib/arb/` for the bundled files'
+  has "$(section "Starter workflows")" '@lib/<project>/' '@lib/arb/'
+}
+
+@test "the adopt skill applies and validates the customised copy" {
+  in_order "$(section "Starter workflows")" 'top-level `id`' \
+    'arb workflow create --file <manifest.json>' \
+    'arb workflow update <name> --file <manifest.json>' \
+    'arb workflow validate <name>'
+}
+
+@test "the adopt skill writes the default denylist and passes it to both scans" {
+  text="$(section "Redaction check")"
+  in_order "$text" 'denylist="$ARB_REDACT_DENYLIST"' \
+    'denylist=/etc/arbitron/redaction-denylist' \
+    'denylist="$HOME/.arbitron/redaction-denylist"' \
+    'outside the checkout' \
+    'redaction-check.sh --require-denylist --denylist "$denylist" --files'
+  has "$text" 'redaction-check.sh --require-denylist --denylist "$denylist" --diff <base> --head <head> -- <ledger-path>'
 }

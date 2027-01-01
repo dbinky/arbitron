@@ -9,6 +9,11 @@ Use this skill to set the method up in a repository. It leaves the project with
 a methodology doc, the ledger folders, a project `@lib`, starter workflows,
 working connections and profiles, and the redaction check.
 
+Adoption is single-host: the Arbitron server, the `arb` CLI, the
+project checkout and the agent doers are all on the same machine, with `arb`
+pointed at that server. Remote or multi-host adoption is out of scope: if that is the
+setup, say so and stop before making changes.
+
 ## When to use
 
 Use `adopt` when a repository is starting the method and has no methodology doc
@@ -32,14 +37,22 @@ Work through the seven steps in order.
 
 ## Check the server
 
+Confirm with the owner that the server runs in local auth mode. Export its root
+URL as `ARB_SERVER` for the whole adoption: numeric loopback HTTP with an
+explicit port and no API suffix, which is what the ARB scripts require.
+
 ```sh
+export ARB_SERVER=http://127.0.0.1:<port>
 arb version
 arb workflow list
 ```
 
-Confirm that the server version is reported and that the list is returned.
-Tell the owner which server this is and what it already holds. If either
-command fails, stop and report the error.
+Use this setting throughout, with no other server override, and run the
+installer and every `arb` command as the same identity: the run owner's.
+Everything is installed and checked on this host. Confirm that the server
+version is reported and that the list is returned, and tell the owner which
+server this is and what it already holds. If a command fails, stop and report
+the error.
 
 ## Methodology doc
 
@@ -70,97 +83,106 @@ Then give each new file a sentence saying what it holds, and commit them.
 
 ## Project lib
 
-Write the `@lib` scripts that the project's extensions need, such as its test
-gate, risk map and tamper wrapper. Keep their source in the repository with
-tests, and change them through pull requests. Keep them in a directory of the
-library named for the project, `<project>/`, never `arb/`: the bundled install
-under Starter workflows overwrites `@lib/arb/`. Look first, then write each file
-to your private library:
+First install the bundled library. From an up-to-date Arbitron source checkout
+(the trusted tools come from its `main` branch), preview the install, say what
+it will write, and after agreement run it:
 
 ```sh
-arb workflow files list @lib
-arb workflow files write @lib <project>/<path> --file <local-file>
+sh scripts/arb/install-lib.sh --base-url "$ARB_SERVER" --dry-run
+sh scripts/arb/install-lib.sh --base-url "$ARB_SERVER"
 ```
 
-## Starter workflows
-
-Ask which ARB workflows the project will run. Each project copy gets its own
-name, such as `ARB-<project>-fix`, because workflow names are unique across the
-server and Arbitron may already have seeded the bundled ones. Every new name
-must start with `ARB-`: the server applies the second model family rule and
-counts runs for admission by that prefix. See what exists:
-
-```sh
-arb workflow list
-```
-
-For a workflow the server already shares, copy it, with its files, under the
-new name:
-
-```sh
-arb workflow copy <name> --new-name <new-name>
-```
-
-For one the server does not have, take its manifest from the Arbitron
-repository's `samples/<name>/workflow.json`. Give the copy the new name and
-remove its `id`, so that the server allocates a new identity: a bundled `id`
-may already belong to another copy. Then create it:
-
-```sh
-jq 'del(.id) | .name = "<new-name>"' samples/<name>/workflow.json > <manifest-file>
-arb workflow create --file <manifest-file>
-```
-
-Go on only when the copy or create succeeded. If it failed, stop and report the
-error, and upload nothing: writing to a name that is already taken could
-overwrite another workflow's files.
-
-Then adapt the new workflow to the project's gate and paths, including any
-reference to another workflow that you renamed. For a copied workflow, first
-save the output of this command as `<manifest-file>`:
-
-```sh
-arb workflow get <new-name>
-```
-
-Where the workflow should run a project script, change its `@lib/arb/`
-reference to `@lib/<project>/`. The bundled scripts call one another from their
-own directory, so a project that changes one of them, such as the gate or the
-risk map, keeps a copy of all of `scripts/arb/lib/` under `<project>/` and
-points every `@lib/arb/` reference there.
-
-Editing the file changes nothing on the server, and uploading supporting files
-does not update the manifest. Apply the edited manifest, upload the supporting
-files under the new name, and confirm that the workflow is listed:
-
-```sh
-arb workflow update <new-name> --file <manifest-file>
-arb workflow files write <new-name> <path> --file <local-file>
-arb workflow list
-```
-
-The ARB workflows also use the library, and the trusted tools, that the
-Arbitron repository's `scripts/arb/install-lib.sh` installs. The trusted tools
-are written to the local disk, and gates and publication read them on the
-execution host, the machine where the server runs its scripts. So run the
-installer there, as the account the server runs as, from an up-to-date Arbitron
-checkout (the tools come from its `main` branch). Running it on another machine,
-or only previewing it, leaves the server without them. Preview it, say what it
-will write, and after agreement run it for real:
-
-```sh
-sh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port> --dry-run
-sh scripts/arb/install-lib.sh --base-url http://127.0.0.1:<port>
-```
-
-Then verify, still on the execution host: the first command must list
-`redaction-check.sh`, `tamper-gate.sh` and `docs-paths.sh`, and the second the
-`arb/` library files. Do not go on until both do:
+It sets up the trusted tools and the API address on this host and writes the
+bundled files to the run owner's private `@lib/arb/`. Then verify, with the
+same `ARB_SERVER`. The trusted tools must include `redaction-check.sh`,
+`tamper-gate.sh` and `docs-paths.sh`:
 
 ```sh
 ls -l "${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}/bin"
-arb workflow files list @lib
+arb workflow files read @lib <path> --scope private
 ```
+
+Read every bundled file that way, as `arb/<file>`, and compare the returned
+`content` with its source. This fails on a missing or different file:
+
+```sh
+for f in scripts/arb/lib/*; do
+  arb workflow files read @lib "arb/${f##*/}" --scope private |
+    jq -j .content | cmp - "$f" || { echo "missing or different: $f"; break; }
+done
+```
+
+If the install or the verification fails, stop: write nothing further.
+
+Only then write the project's own `@lib` scripts, the ones its extensions need,
+such as its test gate, risk map and tamper wrapper. Keep their source in the
+project repository with tests, and change them through pull requests. They go
+under `@lib/<project>/`, where `<project>` is not `arb`.
+Reserve `@lib/arb/` for the bundled files. Look first, then write each file:
+
+```sh
+arb workflow files list @lib
+arb workflow files write @lib <project>/<path> --scope private --file <local-file>
+```
+
+Verify each one the same way, reading `<project>/<path>` with `--scope private`
+and comparing its `content` with the local file. Use the run owner's private
+library for all of this: never write to the shared scope, and never verify with
+an effective read, which could find a shared file.
+
+## Starter workflows
+
+Ask which ARB workflows the project will run. Name every adopted copy
+`ARB-<project>-<role>`, for example `ARB-myproj-fix` (or `ARB-<project>-fix`).
+`ARB-` stays at the start, so that the server's second model family rule and
+run admission still apply; the project counts its own `ARB-<project>-` prefix,
+as in
+[shared-server.md](https://github.com/dbinky/arbitron/blob/main/docs/method/shared-server.md).
+Names are unique across the server, so see what exists:
+
+```sh
+arb workflow list
+```
+
+For each selected workflow, copy its manifest locally from the Arbitron
+repository's `samples/<sample>/workflow.json`, remove its original
+top-level `id` (leave the node ids intact) and set the adopted name. The server then
+assigns a new workflow id:
+
+```sh
+jq 'del(.id) | .name = "<name>"' samples/<sample>/workflow.json > <manifest.json>
+arb workflow create --file <manifest.json>
+```
+
+Go on only when the create succeeded. If it failed, stop and report the error,
+and upload nothing: writing to a name that is already taken could overwrite
+another workflow's files.
+
+Copy the workflow's supporting files:
+
+```sh
+arb workflow files write <name> <path> --file <local-file>
+```
+
+Then customise the copy for the project's gate and paths. Its own library files
+are referenced under `@lib/<project>/`, bundled files stay under `@lib/arb/`,
+and references between adopted workflows use their adopted names. The bundled
+scripts call one another from their own directory, so a project that changes
+one of them, such as the gate or the risk map, keeps a copy of all of
+`scripts/arb/lib/` under `<project>/` and points every `@lib/arb/` reference
+there.
+
+Editing the file changes nothing on the server. Apply the edited manifest, then
+validate that copy:
+
+```sh
+arb workflow update <name> --file <manifest.json>
+arb workflow validate <name>
+```
+
+Report the validation findings and resolve those that can be resolved now.
+Profiles that are not yet runnable are handled, and validated again, in the
+next step.
 
 ## Connections and profiles
 
@@ -204,29 +226,45 @@ profiles need to span at least two families.
 Copy [redaction-check.sh](redaction-check.sh), which ships beside this file, to
 `scripts/ops/redaction-check.sh` in the project and keep it executable.
 
-The check needs a denylist of private names, kept outside the repository. Create
-`~/.arbitron/redaction-denylist` if it does not exist, never overwriting one,
-and have the owner put the names in it, one per line:
+The check needs a denylist of private names, kept outside the repository. On
+this host, select the location the checker reads by default:
 
 ```sh
-mkdir -p ~/.arbitron && touch ~/.arbitron/redaction-denylist
+if [ -n "${ARB_REDACT_DENYLIST:-}" ]; then
+  denylist="$ARB_REDACT_DENYLIST"
+elif [ -r /etc/arbitron/redaction-denylist ]; then
+  denylist=/etc/arbitron/redaction-denylist
+else
+  denylist="$HOME/.arbitron/redaction-denylist"
+fi
 ```
 
-Every scan names that file with `--denylist`, because the check would otherwise
-prefer `ARB_REDACT_DENYLIST` or a machine-wide list, and passes
-`--require-denylist`, so it fails when the file is missing.
-Adoption is not complete until the scan passes with it. Run it once over the
-ledger:
+Before scanning, have the owner write the project's private names at that path,
+one per line, keeping any existing entries. The path must be
+outside the checkout. If it is inside the checkout or cannot be written, stop and report it;
+do not choose another location.
+
+```sh
+mkdir -p "$(dirname "$denylist")" && touch "$denylist"
+```
+
+Both scans name that list with `--denylist` and pass `--require-denylist`, so
+they fail when it is missing. Run them from the project checkout. First scan the
+current ledger files:
 
 ```sh
 git ls-files -z --cached --others --exclude-standard -- docs/state docs/decision-requests docs/decisions |
-  xargs -0 scripts/ops/redaction-check.sh --denylist "$HOME/.arbitron/redaction-denylist" --require-denylist --files
+  xargs -0 scripts/ops/redaction-check.sh --require-denylist --denylist "$denylist" --files
 ```
 
-Later checks of a change pass the project's own ledger paths after `--`:
+Then, once the ledger is committed, scan its outgoing commits from the
+publication base, with the project's own ledger paths after `--`:
 
 ```sh
-scripts/ops/redaction-check.sh --denylist "$HOME/.arbitron/redaction-denylist" --require-denylist --diff <base> -- <ledger-path>...
+scripts/ops/redaction-check.sh --require-denylist --denylist "$denylist" --diff <base> --head <head> -- <ledger-path>...
 ```
 
-Report the findings, and fix them before anything is published.
+Both must pass before anything is published, and adoption is not complete until
+they do. Scan a pull request's title and body before publishing them too, with
+`--stdin <label>` and the same `--require-denylist --denylist "$denylist"`.
+Report the findings and fix them.
