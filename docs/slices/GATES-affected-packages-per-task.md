@@ -3,8 +3,8 @@ slice: gates-affected-packages-per-task
 title: Run affected Go packages in the ARB-slice per-task gate
 root_test: tests/arb/gates.bats:part gate runs changed packages and their reverse dependencies
 entry_point: scripts/arb/lib/gates.sh
-scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/README.md, tests/arb/gates.bats, docs/slices/GATES-affected-packages-per-task.md]
-depends_on: [gates-race-limit-and-seccomp]
+scope_paths: [scripts/arb/lib/gates.sh, samples/_lib/arb/gates.sh, scripts/arb/README.md, scripts/arb/RESIDUAL-RISKS.md, tests/arb/gates.bats, docs/slices/GATES-affected-packages-per-task.md]
+depends_on: [gates-race-limit-and-seccomp, gates-reuse-identical-commit]
 produces: []
 consumes: []
 ---
@@ -19,15 +19,34 @@ race there. The full gate before review and publication still runs
 isolation reruns and the other applicable checks.
 
 Use the [workflow design](../designs/2026-11-30-arb-workflows-design.md)
-§§6–7 and 9 and decisions 0002, 0034, 0063, 0096, 0116 and 0120.
-Start from a base with [the race limit and seccomp slice](GATES-race-limit-and-seccomp.md)
-merged. Verify that the trusted library judging the slice has the
-approved seccomp profile and container flag needed to run the sandbox
-suites (0147). The outer gate comes from the trusted target library.
-The bats root executes the proposed script from the branch snapshot.
-The usual library sync follows merge. Apply the script suite rules on
-the base, including 0143's unchanged-file requirement wherever that
-comparison has landed. This slice makes no change to suite comparison.
+§§6–7 and 9 and decisions 0002, 0034, 0063, 0096, 0116, 0120, 0166 and 0212.
+The bats root runs the proposed script from the branch; the outer gate that
+judges the slice comes from the trusted library on the target. The usual
+library sync follows merge. This slice changes no script-suite comparison.
+
+`gates.sh` has a generated copy, `samples/_lib/arb/gates.sh`. Run
+`make arb-samples` after changing it and commit the copy with the change.
+
+## Checked against the base
+
+The plan was first written before test-defect mode (#425), the 120-minute race
+limit (#452) and the reuse slice (#461). Checked again on 2027-01-01, against
+`gates.sh` after #461:
+
+| Step | State |
+|---|---|
+| Race limit, seccomp profile, race shards | on the base |
+| Selection, race suppression, details (Tasks 1 and 2) | to build |
+| `-count=1` on every result run, and in the recorded command (Task 3) | done in #461: `go_test`, `write_baseline`; test `fresh gates disable Go test result caching on every result run` |
+| A part run neither stores nor takes a pass (Task 3) | done in #461: `REUSE` needs an empty `--only`; test `a part run stores no pass` |
+| Finalize refuses partial evidence (Task 3) | on the base; test `a failing, partial or malformed verdict refuses` in `finalize-pr.bats` |
+| A private, validated baseline view (Task 4) | done in #461: `BLV`, `bl_shape`, `bl_valid`, `race_view`; tests `fresh gates use only this run validated baseline for exemptions`, `a baseline that is not one well-formed value is refused`, `a gate judges by the baseline it checked, whatever replaces it meanwhile` |
+| README and header (Task 4) | to build for the part gate; the rest is there |
+
+What #461 added and this slice must follow: a command that selects what to
+check and fails is never read as "nothing to check" (`pick`, `pick_to`,
+`has_dir`); counts are read with `nlines`, `jlen` and `is_count`; and in dash a
+`: > file` that fails ends the script.
 
 ## Gate invocation and evidence
 
@@ -53,6 +72,10 @@ comparison has landed. This slice makes no change to suite comparison.
   failure, including on whole-suite fallback. Finalize and the
   dispatcher's review receipt already require `pass` and
   `partial: false`.
+- The narrowed set is used only when it is certain. Any doubt means the
+  ordinary whole suite; a failed or cut answer never means "nothing to run".
+  One helper, `is_part`, recognizes the signature, for later changes to the
+  same gate (decision 0214).
 - Run all selected tests fresh. The rejected gate-result reuse plan
   supplies no producer or prerequisite. There is no shared pass or
   package-selection cache, and no previous summary, prior failure
@@ -63,7 +86,7 @@ comparison has landed. This slice makes no change to suite comparison.
 
 ## Task 1. Select the affected head packages in the per-task gate
 
-- [ ] Add the failing root test tests/arb/gates.bats:part gate runs changed packages and their reverse dependencies
+- [x] Add the failing root test tests/arb/gates.bats:part gate runs changed packages and their reverse dependencies
   Use the suite's committed Git and trusted init/approval fixtures and
   stubbed Go. Give the fixture a changed leaf, a direct importer, a
   transitive importer, a consumer that imports the leaf only from an
@@ -80,7 +103,7 @@ comparison has landed. This slice makes no change to suite comparison.
   at column zero. Assert the exact nonempty head package arguments, all
   observed once, no base or head `-race`, Go gate success, and matching
   package list and reason in stdout and the trusted summary.
-- [ ] Add tests in `tests/arb/gates.bats` for a new package, a deleted Go
+- [x] Add tests in `tests/arb/gates.bats` for a new package, a deleted Go
   file in an existing package, and a moved or removed package that has
   a seed and reverse dependencies visible only in the base graph.
   Assert the exact surviving head targets for each. Add a case with a
@@ -89,23 +112,30 @@ comparison has landed. This slice makes no change to suite comparison.
   result failure and fresh isolation behavior as the ordinary Go gate,
   with no rerun for incomplete evidence. Run the root and focused cases
   before implementation and observe the selection assertions fail.
-- [ ] In the trusted check path after base/head validation, use the
+- [x] In the trusted check path after base/head validation, use the
   rename-disabled two-tree diff already used by the gates. Keep both
   sides of a move and include deletions and changes to test Go files.
-  Run `go list -deps -test -json ./...` through `run_in` on separate
+  Run `go list -deps -test -json=<fields> ./...` through `run_in` on separate
   clean base and head snapshots under the ordinary test build context.
   Map changed Go paths to canonical packages using source directories
-  relative to each snapshot. Use each revision's dependency graph
-  and union the reverse closures, including the seeds. Account for
+  relative to each snapshot. Seed from each revision's package graph
+  (the base's places deleted files) and compute the reverse closure from the
+  direct imports in the head's graph, including the seeds. Account for
   internal and external test dependencies by associating Go's test
   variants and test binaries with the packages they test. Intersect
   with the canonical main-module head packages from `./...` and pass
   a sorted, deduplicated literal argument per package. A synthetic
   test variant, standard library package, external module, or
-  dependency-only package is never a test target. Check listing exit
+  dependency-only package is never a test target. Add each package with a
+  test file that names a changed file, or a package whose code the change
+  reaches, by its import path, its directory or `./` and its last element:
+  such a test builds, lists or reads Go code it does not import
+  (`domain/layout` parses a file of `domain/instance`; `cmd/arbitron` builds
+  `cmd/arb`). Comments and imports count too; leaving them out saves little
+  and risks a miss. Check listing exit
   status, graph completeness and agreement with the ordinary package
   inventories before using a narrowed set.
-- [ ] Use the selected set for both expected terminal package results
+- [x] Use the selected set for both expected terminal package results
   and allowed isolation reruns. Require results to be confined to that
   set on the narrowed path and keep the existing exit-status,
   completeness and baseline comparison checks. Test the pinned head on
@@ -117,7 +147,7 @@ comparison has landed. This slice makes no change to suite comparison.
 
 ## Task 2. Run the whole head suite when selection is uncertain
 
-- [ ] Add failing part-gate cases in `tests/arb/gates.bats` for whole-suite
+- [x] Add failing part-gate cases in `tests/arb/gates.bats` for whole-suite
   fallback on `go.mod`, `go.sum`, a nested `testdata/` change (including
   a Go fixture), and non-Go input beside Go files. Cover a deleted input
   whose directory has Go files only at base, and changes under
@@ -133,7 +163,7 @@ comparison has landed. This slice makes no change to suite comparison.
   even if the reported package results pass.
   Make an unrelated package fail in a positive fallback case and
   require that failure in the verdict.
-- [ ] Add cases for docs-only and top-level Markdown-only diffs, and
+- [x] Add cases for docs-only diffs, and
   for the same docs edits alongside a narrow Go change. Include a
   plan checkbox edit and a change under `docs/` matching a fallback
   pattern elsewhere. Require no test invocation or new baseline for the
@@ -142,8 +172,14 @@ comparison has landed. This slice makes no change to suite comparison.
   closure and prove its failing result still fails the gate.
   Run the focused cases and watch them fail on the missing fallback
   evidence, empty-set handling and required coverage.
-- [ ] Classify paths by tracked paths and file types in both trusted
-  trees. Ignore everything under `docs/` and top-level `*.md` first.
+- [x] Classify paths by tracked paths and file types in both trusted
+  trees. Ignore everything under `docs/` first, unless a package embeds it; a
+  Go file, `go.mod`, `go.sum` or `go.work` there is judged as anywhere else. A
+  top-level `*.md` is not exempt: tests may read it.
+  A symlink or submodule anywhere in either tree, an empty diff, a package of
+  the base that is gone at the head, and a count of selected packages that
+  cannot be confirmed all mean the whole suite. An empty selection is believed
+  only when every changed path is exempt by its name.
   A changed `go.mod` or `go.sum`, a path with a `testdata` directory
   component, a non-Go file in a directory holding Go files at either
   revision, or a change under `scripts/`, `samples/`, `deploy/` or to
@@ -157,7 +193,7 @@ comparison has landed. This slice makes no change to suite comparison.
   for the expected set and run `go test ./...`. If the ordinary
   listing also fails, still attempt the full suite and fail the Go
   gate because completeness could not be established.
-- [ ] Handle a verified empty selection explicitly using the existing
+- [x] Handle a verified empty selection explicitly using the existing
   `no_go_change` skip with a detail explaining that no package ran.
   Avoid a bare `go test` or unnecessary baseline recording. An
   explicit `named_tests` input still requires actual passing results
@@ -166,69 +202,28 @@ comparison has landed. This slice makes no change to suite comparison.
   including the empty set. Run the focused tests, including a
   persistent ordinary listing failure, and the root.
 
-## Task 3. Preserve fresh full-gate evidence and disable test result caching
+## Task 3. Keep the full gate and the evidence rules unchanged
 
-- [ ] Add a failing test in `tests/arb/gates.bats` that runs part, full
-  and then part at the same committed head with the existing manifest
-  arguments and one trusted evidence directory. Observe the actual Go
-  invocations and evidence each time. Require the full invocation to
-  run `./...`, the applicable `-race` suites and an eligible
-  isolation rerun with unchanged rules. Require each part run to
-  stay partial even on fallback. Try finalizing the fixture's part
-  summary with the same run, base and head through the existing
-  `finalize-pr.sh` fixture pattern and require a refusal before
-  publication. Repeat with a downstream gate
-  forced to fail on that head using harmless stubs or a rejected
-  fixture approval. A subsequent invocation must actually rerun its
-  checks. Include a full-mode control for the docs-only diff and
-  the ARB-fix red arguments as a non-part control. Assert
-  `-count=1` on every result-producing Go invocation observed. Cover
-  automatic cold baseline recording, `--record-baseline` and
-  `--repeat` as well. Run the focused test before implementation and
-  observe the missing freshness flag on a suite call.
-- [ ] Set `-count=1` at the existing result-bearing suite invocation
-  and keep it on repeat and isolation. Update the recorded baseline
-  command to describe the actual command. Preserve both timeout
-  choices, semaphore behavior, and the runner's existing read-only
-  dependency caches. Check that the summary is assembled from this
-  invocation's completed gates and published under the existing
-  run lock. A part run must not write a full-pass record or preserve
-  an old full-pass summary as the authority for its outcome. Keep
-  full publication and review consumers on their existing checks.
-  Run the focused tests and the root.
+Most of this task is on the base (see the table). What is left:
 
-## Task 4. Use only the current run's validated baseline for exemptions
+- [x] Add a test in `tests/arb/gates.bats` that only the exact part
+  arguments narrow the Go tests: a full gate, another `--only` list,
+  ARB-fix's red arguments and the part's list without a slice key all run
+  `./...`, and that the part arguments are the whole `args` of the export's
+  `gates-part` node. Every suite call in it is matched with its `-count=1`.
+- [x] Keep the commands, selection and evidence of every other call as they
+  are. Run the existing suite unchanged as the proof.
 
-- [ ] Add a failing baseline regression test in `tests/arb/gates.bats`.
-  Use a harmless scanner stub to report a credential finding for a
-  synthetic test-name log event. Give an invalid baseline the same
-  name and assert the secrets gate still fails, even if an earlier
-  summary passed at this head. Cover a wrong commit or OS and a
-  malformed test map. Use a valid baseline as a positive control.
-  In a second case replace the shared baseline under its lock after
-  this run captures its validated view and before the secrets scan.
-  Verify both failure comparison and the exemption use the pinned
-  view, and that the next run validates the replacement. In the
-  runner fixture, try planting a lookalike baseline or summary
-  inside the mounted snapshot and verify that a later gate cannot
-  use it. Run the focused cases and observe the existing live
-  baseline read grant an exemption it should refuse.
-- [ ] Capture an invocation-private baseline copy under the existing
-  baseline lock. Check the captured commit, version, OS and the
-  package and test result maps before using them for comparisons,
-  reruns or secrets exemptions. Keep each copy and lock outside
-  every runner mount and close the baseline lock before running
-  branch code. For a race coverage update, revalidate the current
-  record under the lock, merge and publish atomically, then validate
-  and use a private view with the required coverage. Keep ordinary
-  and race provenance aligned with the comparisons that read them.
-  Unavailable or invalid data supplies no exemption. Preserve the
-  trusted target-tree and merge-line exemptions and the existing
-  script suite policy. Run the focused tests and existing baseline,
-  secrets and race cases.
-- [ ] Document the part signature, selection, full fallback, evidence
-  and baseline behavior in the script header and
-  `scripts/arb/README.md`. Run the root alone, `bats tests/arb/gates.bats`
-  and `make test-arb`. A baseline failure is recorded with `NOTE:`.
-  Keep the changed suite green under decision 0143 without deleting,
-  skipping or extending the timeout of any test.
+## Task 4. Document it and ship the copy
+
+- [x] Document the part signature, selection, fallback and evidence in the
+  script header and `scripts/arb/README.md`, and what the selection cannot
+  see in `scripts/arb/RESIDUAL-RISKS.md`.
+- [x] Run `make arb-samples`, then
+  `cmp scripts/arb/lib/gates.sh samples/_lib/arb/gates.sh`, then
+  `go test ./samples/ -run TestARBSamples_Root`. Expected: an identical pair
+  and a pass. Commit the copy.
+- [x] Run the root alone, `bats tests/arb/gates.bats` and `make test-arb`. A
+  baseline failure is recorded with `NOTE:`. Keep the changed suite green
+  under decision 0143 without deleting, skipping or extending the timeout of
+  any test.
