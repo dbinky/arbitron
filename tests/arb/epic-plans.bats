@@ -253,19 +253,6 @@ no_case_failed() {
   [ "$(viol)" = index ]
 }
 
-@test "a malformed index is a reject" {
-  for body in 'not json' '{"epic":"other","slices":["S01","S02"]}' '{"epic":"ep","slices":"S01"}' \
-              '{"epic":"ep","slices":["S01","S01","S02"]}' '{"epic":"ep","slices":["../S01","S02"]}' \
-              '{"epic":"ep","slices":["S01","S02"]}{"epic":"ep","slices":[]}' '{"epic":"ep","slices":[]}'; do
-    printf '%s\n' "$body" > "$D/index.json"
-    commit "index $body"
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [ "$(viol)" = index ]
-  done
-}
-
 @test "an index that is not exactly this epic and its distinct slice ids is a reject" {
   for body in 'not json' '{"epic":"other","slices":["S01","S02"]}' '{"epic":"ep","slices":"S01"}' \
               '{"epic":"ep","slices":["S01","S01","S02"]}' '{"epic":"ep","slices":["../S01","S02"]}' \
