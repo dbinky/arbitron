@@ -9,7 +9,8 @@ They ran the cases that `TestParityFixtures` also runs, through the same functio
 (`runShapeCase`). Every registered case stays. Also gone, because nothing else used them:
 `runShapeGroup` and the families' tool lists.
 
-Measured at commit `5cdf16fd`, each side alone, with `-coverpkg=./...`, on a busy machine:
+Measured at commit `5cdf16fd`, each side alone, with `-coverpkg=./...`, on a busy machine
+(the profiles are not stored):
 `TestParityFixtures` took 605 s and the five took 704 s.
 
 ## a. Case names
@@ -36,21 +37,25 @@ the same group must overlap in the `interactive_abandon_session` success case, w
 Run alone 12 times, `TestParityFixtures` reached all four once.
 
 One fault in the default keyring is caught by none of the tests tried: returning a *valid* key.
-The removed tests could not catch it either, because their cases pass with a key too (see c).
+The removed tests could not catch it either, because their cases pass with a key too.
 
 ## c. Running without a master key
 
 `TestParityFixtures` always sets `ARBITRON_MASTER_KEY`. The Workflows, Instances and Admin tests
-set none. In `initDomainWithModelDependencies` the key reaches two things:
+set none, nor did Interactive, except in its check of a sent message. In `initDomainWithModelDependencies` the key reaches two things:
 
 - the cipher given to the connection store, which uses it only to seal a key on create or update
   and to open one on reveal;
 - `RequireMasterKeyIfConnections`, which refuses to boot when connections are stored and there is
   no key.
 
-No case in those three families stores or reads a connection, and their profiles name none, so no
-case behaves differently. What was lost is only that a stack boots without a key. The tests in the
-second row of the table boot without one and check the result.
+**Today nothing behaves differently.** None of the cases that ran without a key stores or reads a
+connection, and their profiles name none.
+
+**A later change could.** If a handler of these tools starts to need the key, for example if
+minting a token over MCP does, these cases no longer catch it: they now always have a key. The
+tests in the second row of the table check only that a stack boots without one. This is the loss the
+owner accepted.
 
 ## The browser
 
