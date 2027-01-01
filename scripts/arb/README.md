@@ -115,6 +115,30 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
   A damaged record there is never used and never replaced, so the same check
   runs in full every time until the directory is deleted.
 
+## The per-task gate
+
+ARB-slice gates each task with every gate but wiring (`gates-part`). That call,
+known by its exact arguments (a slice key and that `--only` list), tests only
+what the task can have changed (decision 0166, item 2). Every other call, the
+full gate included, runs as before.
+
+- **Go tests:** the packages of the changed Go files, every package that depends
+  on one of them at the base or at the head (tests count), and every package with
+  a test file that names one of them or a changed file. Judging, re-runs and the
+  baseline are those of the full gate.
+- **No race suite.** The `race` gate is skipped with the reason `part_gate`.
+- **The whole suite runs on any doubt:** a changed path that is not a Go file of
+  a listed package (`go.mod`, `go.sum`, a file tests may read), anything in
+  `testdata`, `scripts/`, `samples/` or `deploy/`, an embedded file, a symlink or
+  submodule in the tree, a named test, or a package list that failed or does not
+  add up.
+- **Documents:** files under `docs/` (but Go files) and top-level `*.md` select
+  nothing. A change of those alone skips `go-tests` with `no_go_change`.
+- **How to tell:** the `go-tests` detail lists what was selected and why; when
+  results are incomplete, also which packages reported.
+- **Never a pass:** the verdict is `partial` or `fail`, also when the whole suite
+  ran. Only the full gate's evidence can be published.
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`

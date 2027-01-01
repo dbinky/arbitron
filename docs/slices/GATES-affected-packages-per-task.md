@@ -86,7 +86,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
 
 ## Task 1. Select the affected head packages in the per-task gate
 
-- [ ] Add the failing root test tests/arb/gates.bats:part gate runs changed packages and their reverse dependencies
+- [x] Add the failing root test tests/arb/gates.bats:part gate runs changed packages and their reverse dependencies
   Use the suite's committed Git and trusted init/approval fixtures and
   stubbed Go. Give the fixture a changed leaf, a direct importer, a
   transitive importer, a consumer that imports the leaf only from an
@@ -103,7 +103,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   at column zero. Assert the exact nonempty head package arguments, all
   observed once, no base or head `-race`, Go gate success, and matching
   package list and reason in stdout and the trusted summary.
-- [ ] Add tests in `tests/arb/gates.bats` for a new package, a deleted Go
+- [x] Add tests in `tests/arb/gates.bats` for a new package, a deleted Go
   file in an existing package, and a moved or removed package that has
   a seed and reverse dependencies visible only in the base graph.
   Assert the exact surviving head targets for each. Add a case with a
@@ -112,7 +112,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   result failure and fresh isolation behavior as the ordinary Go gate,
   with no rerun for incomplete evidence. Run the root and focused cases
   before implementation and observe the selection assertions fail.
-- [ ] In the trusted check path after base/head validation, use the
+- [x] In the trusted check path after base/head validation, use the
   rename-disabled two-tree diff already used by the gates. Keep both
   sides of a move and include deletions and changes to test Go files.
   Run `go list -deps -test -json=<fields> ./...` through `run_in` on separate
@@ -129,10 +129,11 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   test file that names a selected package's directory or import path, or a
   changed file by its directory and name: such a test builds, lists or reads
   Go code it does not import (`domain/layout` parses a file of
-  `domain/instance`; `cmd/arbitron` builds `cmd/arb`). Check listing exit
+  `domain/instance`; `cmd/arbitron` builds `cmd/arb`). A line that is only a
+  comment or an import names nothing: the graph has the imports. Check listing exit
   status, graph completeness and agreement with the ordinary package
   inventories before using a narrowed set.
-- [ ] Use the selected set for both expected terminal package results
+- [x] Use the selected set for both expected terminal package results
   and allowed isolation reruns. Require results to be confined to that
   set on the narrowed path and keep the existing exit-status,
   completeness and baseline comparison checks. Test the pinned head on
@@ -144,7 +145,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
 
 ## Task 2. Run the whole head suite when selection is uncertain
 
-- [ ] Add failing part-gate cases in `tests/arb/gates.bats` for whole-suite
+- [x] Add failing part-gate cases in `tests/arb/gates.bats` for whole-suite
   fallback on `go.mod`, `go.sum`, a nested `testdata/` change (including
   a Go fixture), and non-Go input beside Go files. Cover a deleted input
   whose directory has Go files only at base, and changes under
@@ -160,7 +161,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   even if the reported package results pass.
   Make an unrelated package fail in a positive fallback case and
   require that failure in the verdict.
-- [ ] Add cases for docs-only and top-level Markdown-only diffs, and
+- [x] Add cases for docs-only and top-level Markdown-only diffs, and
   for the same docs edits alongside a narrow Go change. Include a
   plan checkbox edit and a change under `docs/` matching a fallback
   pattern elsewhere. Require no test invocation or new baseline for the
@@ -169,7 +170,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   closure and prove its failing result still fails the gate.
   Run the focused cases and watch them fail on the missing fallback
   evidence, empty-set handling and required coverage.
-- [ ] Classify paths by tracked paths and file types in both trusted
+- [x] Classify paths by tracked paths and file types in both trusted
   trees. Ignore everything under `docs/` and top-level `*.md` first, unless
   a package embeds it; a Go file under `docs/` is judged as any Go file.
   A symlink or submodule anywhere in either tree, an empty diff, and a Go
@@ -187,7 +188,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   for the expected set and run `go test ./...`. If the ordinary
   listing also fails, still attempt the full suite and fail the Go
   gate because completeness could not be established.
-- [ ] Handle a verified empty selection explicitly using the existing
+- [x] Handle a verified empty selection explicitly using the existing
   `no_go_change` skip with a detail explaining that no package ran.
   Avoid a bare `go test` or unnecessary baseline recording. An
   explicit `named_tests` input still requires actual passing results
@@ -200,25 +201,25 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
 
 Most of this task is on the base (see the table). What is left:
 
-- [ ] Add a test in `tests/arb/gates.bats` that only the exact part
+- [x] Add a test in `tests/arb/gates.bats` that only the exact part
   arguments narrow the Go tests: a full gate, another `--only` list,
   ARB-fix's red arguments and the part's list without a slice key all run
   `./...`, and a part run after a full one at the same head selects and
   runs its own packages and stays partial. Every suite call in it is
   matched with its `-count=1`.
-- [ ] Keep the commands, selection and evidence of every other call as they
+- [x] Keep the commands, selection and evidence of every other call as they
   are. Run the existing suite unchanged as the proof.
 
 ## Task 4. Document it and ship the copy
 
-- [ ] Document the part signature, selection, fallback and evidence in the
+- [x] Document the part signature, selection, fallback and evidence in the
   script header and `scripts/arb/README.md`, and what the selection cannot
   see in `scripts/arb/RESIDUAL-RISKS.md`.
-- [ ] Run `make arb-samples`, then
+- [x] Run `make arb-samples`, then
   `cmp scripts/arb/lib/gates.sh samples/_lib/arb/gates.sh`, then
   `go test ./samples/ -run TestARBSamples_Root`. Expected: an identical pair
   and a pass. Commit the copy.
-- [ ] Run the root alone, `bats tests/arb/gates.bats` and `make test-arb`. A
+- [x] Run the root alone, `bats tests/arb/gates.bats` and `make test-arb`. A
   baseline failure is recorded with `NOTE:`. Keep the changed suite green
   under decision 0143 without deleting, skipping or extending the timeout of
   any test.
