@@ -141,7 +141,7 @@ test above. This is all that only a removed test still reaches:
 | Only in a removed test | Why no full run keeps it |
 |---|---|
 | Refused plans with 40 tasks, 602 checkboxes or 40 halt lines (40), 36,000 non-ASCII bytes (50), an em space (43) | Only the reader counts these, and `plan-strict.bats` has the same plans. `epic-plans.sh` passes the file on and reads only the answer. 42 stays and sends 14 plans with 32 halt lines and 37,760 non-ASCII bytes each through the reader |
-| Refused plans of 270 bytes, with 14 lines or a 3-byte last line (49) | Nothing has a lower limit. Accepted plans in staying runs are as small |
+| Refused plans of 270 bytes, with 14 lines or a 3-byte last line (49) | Nothing has a lower limit. Accepted plans in staying runs are almost as small: 280 bytes, 15 lines, a 3-byte last line |
 | Headings, fences, tables, HTML, quotes, `+` bullets and other markup in a refused plan (48, 49, 52) | Same as the first row. The staying run of every allowed form sends fences, links, quotes and lists in accepted plans |
 | 22 of the reader's details (40, 41, 43, 45, 48-50, 52, 54, 76) | `epic-plans.sh` copies the detail without reading it. Staying runs send others, the longest one, with its quotes and brackets, among them |
 | The last plan alone refused, for its contract (54) | 38 stays and has the last plan alone, for `format`; the contract test has the first alone. The rule and the position are read by the same two `jq` lines, which treat every plan alike |
