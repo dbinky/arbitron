@@ -91,12 +91,13 @@
 # retarget or edit after that read is not prevented, and a merge GitHub then
 # shows on another base is recorded foreign_merge, never merged.
 
+_OUTING=""
 # --- output and failure helpers -----------------------------------------------------
 # out <action> <reason>: prints the result from the working state and exits 0.
 # Every result but unreachable (and the no-write maintenance and busy ones)
 # resets the read-error count first.
 out() {
-  if [ -z "${_OUTING:-}" ] && [ -f "$TMP/st0.json" ]; then
+  if [ -z "$_OUTING" ] && [ -f "$TMP/st0.json" ]; then
     case "$2" in
       unreachable|maintenance|epic_busy) ;;
       *) _OUTING=1; st '.unreachable = 0'; save ;;
@@ -142,6 +143,7 @@ STAGE=""
 trap 'trap "" HUP INT TERM; rm -rf "$TMP"; [ -z "$STAGE" ] || rm -f "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 echo '{}' > "$TMP/start.json"
+: > "$TMP/hints"
 
 [ -d "$ER" ] && [ ! -L "$ER" ] || { printf '{"slices":{}}' > "$TMP/st.json"; out stuck no_approval; }
 command exec 7>>"$ER/state.lock" || fail "cannot open the state lock"
@@ -175,10 +177,16 @@ NOWS="$(date -u +%s)" || fail "cannot read the clock"
 
 # save: replaces state.json atomically and durably with the working state
 # (a no-op when unchanged), after a maintenance check.
+# An owner_merge hint is published only while its slice's gate evidence may be
+# acted on, judged here, as it goes out: other slices' work came in between.
 # save [record]: with `record`, the save records the answer to an action
 # already taken (GitHub's confirmed merge) and goes ahead under maintenance:
 # the flag stops actions, not the record of one that already happened.
 save() {
+  while read -r _hs _hr _hh; do
+    jq -e --arg s "$_hs" '.slices[$s].blocker == "owner_merge"' "$TMP/st.json" >/dev/null || continue
+    if reuse_hold "$_hr" "$_hh"; then reuse_release; else set_slice "$_hs" blocked no_receipt; fi
+  done < "$TMP/hints"
   cmp -s "$TMP/st.json" "$TMP/st0.json" && return 0
   _rec="${1:-}"
   [ -n "$_rec" ] || [ ! -e "$MAINT" ] || out wait maintenance
@@ -627,23 +635,42 @@ docs_only() {
   esac
 }
 
+# evidence_ok <run> <head>: the gate summary of <run> under the trusted root
+# passes for <head>, and a required judge ruled pass with a family other than
+# the doer's. Needs the run's evidence lock.
+evidence_ok() {
+  _ev="$TR/evidence/$1/$2"
+  [ -f "$_ev/summary.json" ] && [ ! -L "$_ev/summary.json" ] && arb_strict_json "$_ev/summary.json" || return 1
+  jq -e --arg h "$2" --arg r "$1" '.verdict == "pass" and .partial == false and .head_sha == $h and .run_id == $r
+        and (.judge_required | type) == "boolean"' "$_ev/summary.json" >/dev/null 2>&1 || return 1
+  if [ "$(jq -r .judge_required "$_ev/summary.json")" = true ]; then
+    [ -f "$_ev/judge.json" ] && [ ! -L "$_ev/judge.json" ] && arb_strict_json "$_ev/judge.json" || return 1
+    [ -f "$_ev/tamper/findings.json" ] && [ ! -L "$_ev/tamper/findings.json" ] || return 1
+    _fs="$(sha256sum < "$_ev/tamper/findings.json" | cut -d' ' -f1)" || return 1
+    jq -e --arg h "$2" --arg fs "$_fs" '
+      def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
+      .sha == $h and .verdict == "pass" and .findings_sha256 == $fs
+      and (.doer_family | fam) != "" and (.judge_family | fam) != "" and (.doer_family | fam) != (.judge_family | fam)' \
+      "$_ev/judge.json" >/dev/null 2>&1 || return 1
+  fi
+}
+
 # reuse_hold <run> <head>: 0 when the gate evidence of <run> may be acted on
-# now (trust.sh arb_reuse_authorize), with the run's evidence lock and, for a
-# reused pass, the commit's reuse lock held until reuse_release: nothing can
-# revoke the pass before the act is done. The waits are short: this runs
+# now: judged whole (evidence_ok) under the run's evidence lock, and, for
+# another run's pass, still live (trust.sh arb_reuse_authorize). Both locks
+# are held until reuse_release: nothing can replace the evidence or revoke the
+# pass before the act is done. The waits are short: this runs
 # under the epic's state lock, and a finished review's evidence is idle.
 reuse_hold() {
   : "${ARB_EVIDENCE_LOCK_WAIT:=60}" "${ARB_REUSE_LOCK_WAIT:=60}"
-  arb_evidence_lock "$1" && arb_reuse_authorize "$1" "$2" || { reuse_release; return 1; }
+  arb_evidence_lock "$1" && evidence_ok "$1" "$2" && arb_reuse_authorize "$1" "$2" || { reuse_release; return 1; }
 }
 reuse_release() { arb_reuse_unlock; exec 6>&-; }
 
 # receipt <slice>: 0 when the slice's child is still the completed, approved
 # ARB-slice of its attempt with this review, the final ARB-review recorded one
-# SHA for finalize, the last gates and plan-keep, its gate summary under the
-# trusted root passes for that SHA, and a required judge ruled pass with a
-# family other than the doer's. Evidence that is another run's pass must still
-# count (reuse_hold). Sets RHEAD, RPR and RRUN (the review's run id).
+# SHA for finalize, the last gates and plan-keep, and its gate evidence for
+# that SHA may be acted on (reuse_hold). Sets RHEAD, RPR and RRUN (the review's run id).
 receipt() {
   _c="$(sf "$1" .child)"; _r="$(sf "$1" .review)"
   isv "$_c" "$UUID_ERE" && isv "$_r" "$UUID_ERE" || return 1
@@ -665,20 +692,6 @@ receipt() {
   isv "$RPR" '[1-9][0-9]{0,8}' || return 1
   _run="$(jq -r '.init.run_id // "" | tostring' "$TMP/rvar.json")"
   isv "$_run" '[A-Za-z0-9_-]{8,128}' || return 1
-  _ev="$TR/evidence/$_run/$RHEAD"
-  [ -f "$_ev/summary.json" ] && [ ! -L "$_ev/summary.json" ] && arb_strict_json "$_ev/summary.json" || return 1
-  jq -e --arg h "$RHEAD" --arg r "$_run" '.verdict == "pass" and .partial == false and .head_sha == $h and .run_id == $r
-        and (.judge_required | type) == "boolean"' "$_ev/summary.json" >/dev/null 2>&1 || return 1
-  if [ "$(jq -r .judge_required "$_ev/summary.json")" = true ]; then
-    [ -f "$_ev/judge.json" ] && [ ! -L "$_ev/judge.json" ] && arb_strict_json "$_ev/judge.json" || return 1
-    [ -f "$_ev/tamper/findings.json" ] && [ ! -L "$_ev/tamper/findings.json" ] || return 1
-    _fs="$(sha256sum < "$_ev/tamper/findings.json" | cut -d' ' -f1)" || return 1
-    jq -e --arg h "$RHEAD" --arg fs "$_fs" '
-      def fam: (. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "");
-      .sha == $h and .verdict == "pass" and .findings_sha256 == $fs
-      and (.doer_family | fam) != "" and (.judge_family | fam) != "" and (.doer_family | fam) != (.judge_family | fam)' \
-      "$_ev/judge.json" >/dev/null 2>&1 || return 1
-  fi
   RRUN="$_run"
   reuse_hold "$RRUN" "$RHEAD" || return 1
   reuse_release
@@ -727,7 +740,7 @@ owner_ready() {
 
 merge_pr() {
   merge_pre "$@" || return 1
-  # The slice's receipt once more, after the last read of the PR, and held
+  # The slice's evidence once more, whole, after the last read of the PR, and held
   # until GitHub has answered: before any intent, so a pass revoked meanwhile
   # leaves nothing sent.
   if [ "$1" = slice ]; then
@@ -982,8 +995,7 @@ for _s in $IDS; do
     '.slices[$s].checks = $c | .slices[$s].checks_for = {pr: $n, head: $h}'
   if [ "$MERGES" != auto ]; then
     owner_ready slice "$_s" "$_pr" "$_h" "$_hb" || continue
-    reuse_hold "$RRUN" "$_h" || { set_slice "$_s" blocked no_receipt; continue; }
-    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; reuse_release; continue
+    st --arg s "$_s" '.slices[$s].blocker = "owner_merge"'; printf '%s %s %s\n' "$_s" "$RRUN" "$_h" >> "$TMP/hints"; continue
   fi
   if merge_pr slice "$_s" "$_pr" "$_h" "$_hb"; then
     set_slice "$_s" merged "" "| .merge_commit = \"$MERGED\" | .merging = null | .owner_merge = false"

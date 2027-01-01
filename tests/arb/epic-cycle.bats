@@ -2350,3 +2350,50 @@ S
     no_receipt
   done
 }
+
+@test "a slice's gate evidence is judged again, whole, as its merge is sent" {
+  local reads row
+  approval; approved; green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
+  local sum="$TR/evidence/run-review-0001/$HEADF/summary.json"
+  cp "$sum" "$T/sum"
+  cyc
+  [ "$(sj .slices.S01.status)" = merged ]
+  reads="$(sed '/^PUT/,$d' "$T/gh.log" | grep -c '^GET repos/o/r/pulls/81$')"
+  # Another gate of the same run and head replaces it after the last read.
+  for row in '.verdict = "fail"' '.partial = true' '.judge_required = true'; do
+    rm -f "$T/ghhook"
+    approval; approved; green 81 "$HEADF" arb/ep-s01-a1; merge_ok 81 "$SMERGE"
+    : > "$T/gh.log"; jq "$row" "$T/sum" > "$T/new"
+    printf '#!/bin/sh\n[ "$2" = repos_o_r_pulls_81 ] || exit 0\n[ "$(grep -c "^GET repos/o/r/pulls/81\$" "%s/gh.log")" -lt "%s" ] || cp "%s/new" "%s"\n' \
+      "$T" "$reads" "$T" "$sum" > "$T/ghhook"; chmod +x "$T/ghhook"
+    cyc
+    cmp "$sum" "$T/new"
+    no_receipt
+  done
+}
+
+@test "owner merges: a pass revoked after its hint was made is not published as ready" {
+  local other=8282828282828282828282828282828282828282
+  reused_review
+  review_again
+  cyc
+  [ "$(sj .slices.S01.head)" = "$HEADF" ]
+  # S02's PR is read after S01's hint is made, and its checks have failed.
+  jq --arg h "$other" '.slices.S02 |= (.status = "approved" | .attempt = 1 | .head = $h | .pr = 82 | .launch = {slug: "ep-s02-a1"}
+    | .authorised_at = "2026-12-04T10:00:00Z")' "$ER/state.json" > "$T/s"; cp "$T/s" "$ER/state.json"
+  pr 82 "$other" arb/ep-s02-a1 open
+  green 82 "$other" arb/ep-s02-a1 failure
+  green 81 "$HEADF" arb/ep-s01-a1
+  : > "$T/gh.log"
+  cat > "$T/ghhook" <<S
+#!/bin/sh
+[ "\$2" = repos_o_r_pulls_82 ] || exit 0
+[ "\$(grep -c '^GET repos/o/r/pulls/82\$' "$T/gh.log")" -lt 2 ] || rm -f "$GEN"
+S
+  chmod +x "$T/ghhook"
+  MERGES=owner cyc
+  [ ! -e "$GEN" ]
+  [ "$(sj .slices.S02.status)" = ci_failed ]
+  no_receipt
+  [ "$(j .slices.S01.blocker)" = no_receipt ]
+}
