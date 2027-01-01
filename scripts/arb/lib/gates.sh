@@ -273,12 +273,20 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/trust.sh"
 # PINNED TOOLS (REUSE above). A full check with the default runner runs a
 # private copy of the library, so the bytes hashed into the match are the bytes
-# that run, whatever is installed meanwhile. The copy knows itself by the .pin
-# file in it, and never copies again. What a killed gate left goes after two
-# days (no gate node may run that long).
+# that run, whatever is installed meanwhile. The copy knows itself by is_pin,
+# and never copies again. What a killed gate left goes after two days (no gate
+# node may run that long).
 TOOLS="gates.sh trust.sh risk.sh tamper-gate.sh gate-container.sh gate-seccomp.json gate-reaper.sh"
+# is_pin <dir>: a tool copy made below. Its gate deletes it, so a .pin file is
+# not enough: the name must be one given here, directly in the pins directory
+# (the same file, however it is spelled).
+is_pin() {
+  [ -f "$1/.pin" ] && arb_trusted_root || return 1
+  case "${1##*/}" in pin.????????) ;; *) return 1 ;; esac
+  [ -n "$(find -H "${1%/*}" -maxdepth 0 -samefile "$TR/pins" 2>/dev/null)" ]
+}
 PIN=""
-if [ -f "$HERE"/.pin ]; then PIN="$HERE"; fi
+if is_pin "$HERE"; then PIN="$HERE"; fi
 _full=true
 for _a in "$@"; do case "$_a" in --only|--record-baseline|--record-judge|--repeat) _full=false ;; esac; done
 if [ -z "$PIN" ] && [ "$_full" = true ] && [ -z "${ARB_GATE_RUNNER:-}" ] && arb_trusted_root &&
@@ -286,10 +294,29 @@ if [ -z "$PIN" ] && [ "$_full" = true ] && [ -z "${ARB_GATE_RUNNER:-}" ] && arb_
   find "$TR/pins" -mindepth 1 -maxdepth 1 -type d -name 'pin.????????' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
   # shellcheck disable=SC2086 # one argument per file name
   if _p="$(mktemp -d "$TR/pins/pin.XXXXXXXX" 2>/dev/null)"; then
-    if (cd "$HERE" && cp $TOOLS "$_p/" && : > "$_p/.pin") 2>/dev/null; then exec sh "$_p/gates.sh" "$@"; fi
+    # Only what will know itself as a copy is run, so it cannot copy again.
+    if (cd "$HERE" && cp $TOOLS "$_p/" && : > "$_p/.pin") 2>/dev/null && is_pin "$_p"; then exec sh "$_p/gates.sh" "$@"; fi
     rm -rf "$_p"
   fi
 fi
+TMP="$(mktemp -d)"
+STAGED="" # the pass being stored (reuse_store)
+mkdir -p "$TMP/run"
+# cleanup: on any exit, first stop every runner (and race shard run) still
+# running, each named by a file $TMP/run/<pid>: the container runner kills
+# its container when signalled. Then the working files go; the prepared
+# dashboard dependencies are read-only, so write permission comes back first.
+# Set before the arguments are read, so a refusal leaves no tool copy.
+cleanup() {
+  set +f
+  for _cl_p in "$TMP"/run/*; do
+    [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
+  done
+  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" ${PIN:+"$PIN"} ${STAGED:+"$STAGED"}
+}
+trap 'trap "" HUP INT TERM; cleanup' EXIT
+trap 'exit 1' HUP INT TERM
+
 ALL_GATES="build go-tests race dashboard embedded-dist scripts format layering sqlc secrets tamper wiring"
 START="$(date +%s)"
 
@@ -413,22 +440,6 @@ RACE_SHARD_MIN="${ARB_RACE_SHARD_MIN_TESTS-200}"
 case "$RACE_SHARDS" in [1-9]|[1-9][0-9]) ;; *) die "ARB_RACE_SHARDS must be an integer from 1 to 99: $RACE_SHARDS" ;; esac
 case "$RACE_SHARD_MIN" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]) ;;
   *) die "ARB_RACE_SHARD_MIN_TESTS must be an integer from 1 to 99999: $RACE_SHARD_MIN" ;; esac
-
-TMP="$(mktemp -d)"
-mkdir -p "$TMP/run"
-# cleanup: on any exit, first stop every runner (and race shard run) still
-# running, each named by a file $TMP/run/<pid>: the container runner kills
-# its container when signalled. Then the working files go; the prepared
-# dashboard dependencies are read-only, so write permission comes back first.
-cleanup() {
-  set +f
-  for _cl_p in "$TMP"/run/*; do
-    [ ! -e "$_cl_p" ] || kill -TERM "${_cl_p##*/}" 2>/dev/null || true
-  done
-  chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" ${PIN:+"$PIN"}
-}
-trap 'trap "" HUP INT TERM; cleanup' EXIT
-trap 'exit 1' HUP INT TERM
 
 # Gate containers left by a gate that died without cleaning up go first
 # (gate-reaper.sh; it spares every live gate's). Bounded, and advisory: what
@@ -1465,17 +1476,18 @@ plan_norm() {
 # when any of it cannot be established.
 reuse_match() {
   arb_shared_gate "${SHARED:-$TR/bin/tamper-gate.sh}" "$TR/evidence/$INIT_RUN" || return 1
-  : > "$TMP/tools"
+  # No ": >" here: in dash, one that cannot write ends the gate.
   for _rm_f in $TOOLS shared; do
     _rm_s="$HERE"/"$_rm_f"; [ "$_rm_f" != shared ] || _rm_s="$TR/evidence/$INIT_RUN/shared-gate.sh"
     _rm_h="$(arb_sha256 < "$_rm_s")" && [ "${#_rm_h}" -eq 64 ] || return 1
-    printf '%s %s\n' "$_rm_f" "$_rm_h" >> "$TMP/tools"
-  done
+    printf '%s %s\n' "$_rm_f" "$_rm_h" || return 1
+  done > "$TMP/tools" || return 1
   _rm_i="$(timeout -s KILL 30 "${ARB_GATE_ENGINE:-docker}" image inspect --format '{{.Id}}' "${ARB_GATE_IMAGE:-}" 2>/dev/null)" || return 1
   printf '%s\n' "$_rm_i" | grep -qxE '(sha256:)?[0-9a-f]{64}' || return 1
   plan_norm "$TMP/plan.md" > "$TMP/plan.norm" || return 1
   _rm_p="$(arb_sha256 < "$TMP/plan.norm")" && [ "${#_rm_p}" -eq 64 ] || return 1
-  getlist named_tests | jq -Rn '[inputs] | unique' > "$TMP/reuse.named" || return 1
+  getlist named_tests > "$TMP/named.raw" || return 1
+  jq -Rn '[inputs] | unique' "$TMP/named.raw" > "$TMP/reuse.named" || return 1
   _rm_r=false
   if [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then _rm_r=true; fi
   jq -n --arg h "$H" --arg b "$B" --rawfile tools "$TMP/tools" --arg image "$_rm_i" --arg gates "$ALL_GATES" \
@@ -1496,16 +1508,17 @@ reuse_match() {
 
 # bl_digest <baseline> <race-dirs>: the SHA-256 of what a pass depends on in a
 # baseline: its commit, its platform, the ordinary results, and the race
-# results of the packages this diff reaches (race.dirs). Coverage another run
-# adds for other packages changes nothing here.
+# results of the packages this diff reaches: race.dirs, or every one with
+# RACE_ALL (the race gate fills race.dirs in only later). Coverage another run
+# adds for other packages changes nothing here, but for RACE_ALL.
 bl_digest() {
   pkg_paths "$2" > "$TMP/digest.pkgs" || return 1
-  jq -cS --rawfile d "$2" --rawfile p "$TMP/digest.pkgs" '
+  jq -cS --rawfile d "$2" --rawfile p "$TMP/digest.pkgs" --argjson all "$RACE_ALL" '
     def lines: split("\n") | map(select(. != ""));
     ($d | lines) as $D | ($p | lines) as $P
-    | def raced: with_entries(select(.key as $k | $P | index([$k]) != null));
+    | def raced: with_entries(select(.key as $k | $all or ($P | index([$k]) != null)));
     {version, sha, os, arch, packages, tests,
-     race: {covered: ((.race.covered // []) | map(select(. as $c | $D | index([$c]) != null)) | unique),
+     race: {covered: ((.race.covered // []) | map(select(. as $c | $all or ($D | index([$c]) != null))) | unique),
             packages: ((.race.packages // {}) | raced), tests: ((.race.tests // {}) | raced)}}' "$1" > "$TMP/digest.json" || return 1
   _bd="$(arb_sha256 < "$TMP/digest.json")" && [ "${#_bd}" -eq 64 ] || return 1
   printf '%s' "$_bd"
@@ -1556,10 +1569,10 @@ reuse_store() {
   jq -n --slurpfile M "$TMP/match.json" --slurpfile S "$TMP/summary.json" --slurpfile F "$EV/tamper/findings.json" \
     --arg key "$_rk" --arg run "$INIT_RUN" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     {version: 1, key: $key, run_id: $run, recorded_at: $at, match: $M[0], summary: $S[0], findings: $F[0]}' > "$TMP/pass.body" &&
-    _rs="$(reuse_seal "$TMP/pass.body")" && _rs_t="$(mktemp "$TR/reuse/$H/.put.XXXXXXXX")" || return 1
-  if jq --arg d "$_rs" '.digest = $d' "$TMP/pass.body" > "$_rs_t"; then mv -nT "$_rs_t" "$RECORD" || true; fi
+    _rs="$(reuse_seal "$TMP/pass.body")" && STAGED="$(mktemp "$TR/reuse/$H/.put.XXXXXXXX")" || return 1
+  if jq --arg d "$_rs" '.digest = $d' "$TMP/pass.body" > "$STAGED"; then mv -nT "$STAGED" "$RECORD" || true; fi
   # Still there: not written whole, or a record has the name.
-  if [ -e "$_rs_t" ]; then rm -f "$_rs_t"; return 1; fi
+  if [ -e "$STAGED" ]; then rm -f "$STAGED"; return 1; fi
 }
 
 # bl_shape <file>: one strict JSON value, a version 1 baseline of B with the
@@ -2204,15 +2217,20 @@ if want tamper; then
       ${SHARED:+--shared-gate "$SHARED"} --findings-dir "$EV/tamper" "$B" "$H" > "$TMP/tamper.json" 2> "$LOGS/tamper.log"
     rc=$?
     set -e
+    # Clean is two answers of false, both read: a stored pass repeats it.
+    _tv="$(jq -r 'if [.force_void, .needs_judge] | all(type == "boolean") | not then "unreadable"
+      elif .force_void then "void" elif .needs_judge then "judge" else "clean" end' "$TMP/tamper.json" 2>/dev/null)" || _tv=unreadable
     if [ "$rc" -ne 0 ]; then
       set_gate tamper fail "tamper gate could not run: $(why "$rc" "$LOGS/tamper.log")"
-    elif [ "$(jq -r '.force_void' "$TMP/tamper.json")" = true ]; then
+    elif [ "$_tv" = void ]; then
       set_gate tamper fail "forced void: $(jq -r '.force_void_reasons // [] | join(", ")' "$TMP/tamper.json")"
-    elif [ "$(jq -r '.needs_judge' "$TMP/tamper.json")" = true ]; then
+    elif [ "$_tv" = judge ]; then
       JUDGE=true
       set_gate tamper pass "judgeable findings for the tamper judge: $(jq -r '[.findings[] | select(.judgeable) | .id + " " + .kind] | join(", ")' "$TMP/tamper.json")"
-    else
+    elif [ "$_tv" = clean ]; then
       set_gate tamper pass "clean"
+    else
+      set_gate tamper fail "the tamper gate's answer cannot be read"
     fi
   fi
 fi

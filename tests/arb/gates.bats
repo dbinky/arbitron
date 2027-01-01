@@ -4638,6 +4638,8 @@ rsnap() {
   [ "$(container_runs)" = "$runs" ]
   got="$T/trusted/evidence/run-0002/$head"
   [ "$output" = "$(cat "$got/summary.json")" ]
+  [ "$(j .verdict)" = pass ]
+  [ "$(j .partial)" = false ]
   [ "$(j .gates)" = "$gates_were" ]
   [ "$(j .run_id)" = run-0002 ]
   [ "$(j .evidence_dir)" = "$got" ]
@@ -4787,12 +4789,42 @@ S
   is miss "another base"
 }
 
-@test "reuse ignores a full pass for a part run, and a part run for a full one" {
+@test "a pass without the race gate is none for a tier that adds it" {
+  container_engine
+  SCOPE='["docs/"]'
+  mkdir -p "$WORK/docs"
+  printf 'package docs\n' > "$WORK/docs/x.go"; change
+  seed
+  [ "$(gs race)" = skipped ]
+  is hit "R1 again"
+  RIN='.tier = "R2"' is miss "R2"
+}
+
+@test "a part run stores no pass" {
   container_engine
   touch_go
   rg run-0001 --only build,format
   [ "$(j .verdict)" = partial ]
   is miss "a full run after a part run"
+}
+
+@test "reuse takes a pass whose change reaches every package, one it did not touch included" {
+  container_engine
+  local f row
+  mkdir -p "$WORK/domain/gone" "$WORK/domain/other"
+  printf 'package gone\n' > "$WORK/domain/gone/a.go"
+  printf 'package other\n' > "$WORK/domain/other/a.go"
+  change; set_base
+  echo example.com/m/domain/other >> "$T/pkgs.txt"
+  for f in base head race race-base; do { ev domain/other TestO pass; ev domain/other - pass; } >> "$T/$f.json"; done
+  for row in "a module change" "a removed package"; do
+    git -C "$WORK" checkout -q --detach "$BASE"
+    if [ "$row" = "a module change" ]; then printf '\n// more\n' >> "$WORK/go.mod"
+    else git -C "$WORK" rm -q -r domain/gone; fi
+    change "$row"
+    RIN='.tier = "R2"' seed
+    RIN='.tier = "R2"' is hit "$row"
+  done
 }
 
 @test "reuse accepts ticked task boxes and no other plan change" {
@@ -5094,4 +5126,115 @@ victim" "$WS/victim"
   rg run-0002; why_not "no stored pass matches"
   : > "$T/image.id"
   rg run-0002; why_not "the tools, image or plan cannot be pinned"
+}
+
+@test "a working file that cannot be written ends reuse, not the gate" {
+  reuse_setup
+  export TMPDIR="$T/tmpd"
+  mkdir "$TMPDIR"
+  # cp: as the shared gate is copied, which reuse does first, $BAD is in the way.
+  cat > "$T/stubs/cp" <<S
+#!/bin/sh
+case "\$2" in */shared-gate.sh) for d in "$TMPDIR"/tmp.*; do [ ! -d "\$d/run" ] || mkdir "\$d/\$BAD"; done ;; esac
+exec "$T/bin/cp" "\$@"
+S
+  chmod +x "$T/stubs/cp"
+  export BAD
+  for BAD in tools plan.norm named.raw reuse.named match.static.json digest.pkgs digest.json match.json pass.json seal; do
+    is miss "$BAD"
+  done
+  BAD=none is hit "nothing in the way"
+}
+
+@test "named tests that cannot be read match no stored pass" {
+  reuse_setup
+  cat > "$T/stubs/jq" <<S
+#!/bin/sh
+case "\$*" in *"--arg k named_tests"*) exit 5 ;; esac
+exec "$T/bin/jq" "\$@"
+S
+  chmod +x "$T/stubs/jq"
+  RIN='.named_tests = "TestAbsent"' is miss "an unread list"
+}
+
+@test "tamper is clean only when both of its answers are false" {
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  printf '#!/bin/sh\ncat "%s/tamper.out"\n' "$T" > "$T/lib/tamper-gate.sh"
+  touch_go
+  local row
+  echo '{"force_void": false, "needs_judge": false}' > "$T/tamper.out"
+  gates . --only tamper
+  [ "$(gs tamper)" = pass ]
+  while IFS= read -r row; do
+    printf '%s\n' "$row" > "$T/tamper.out"
+    gates . --only tamper
+    [ "$(gs tamper)" = fail ] || { echo "row: $row"; false; }
+  done <<'ROWS'
+{"force_void": null, "needs_judge": false}
+{"force_void": false}
+{"needs_judge": false}
+{"force_void": false, "needs_judge": "true"}
+{"force_void": false, "needs_judge": false} {"force_void": false, "needs_judge": false}
+
+not json
+ROWS
+}
+
+@test "a stray .pin never makes a gate delete the library it ran from" {
+  container_engine
+  touch_go
+  local src="$LIB"
+  for LIB in "$T/lib" "$T/pin.abcdefgh" "$T/trusted/pins/lib"; do
+    mkdir -p "$T/trusted/pins"
+    cp -R "$src" "$LIB"
+    : > "$LIB/.pin"
+    rm -rf "$T/trusted/reuse"
+    seed
+    [ -f "$LIB/gates.sh" ]
+    is hit "$LIB"
+    [ -f "$LIB/gates.sh" ]
+    [ -z "$(ls -A "$T/trusted/pins" | grep '^pin\.')" ]
+  done
+}
+
+@test "a stray .pin never makes a judge recording delete the library" {
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  touch_go
+  gates
+  : > "$LIB/.pin"
+  gates '.judge = {rulings: []}' --record-judge --judge-key judge $FAM
+  [ "$status" -eq 0 ]
+  [ -f "$LIB/gates.sh" ]
+}
+
+@test "a gate stopped while it stores a pass leaves no staging file" {
+  container_engine
+  touch_go
+  cat > "$T/stubs/mv" <<S
+#!/bin/sh
+case "\$1" in -nT) echo "\$2" > "$T/staged"; kill -TERM "\$PPID"; exit 0 ;; esac
+exec "$T/bin/mv" "\$@"
+S
+  chmod +x "$T/stubs/mv"
+  rg run-0001
+  [ "$status" -eq 1 ]
+  [ -s "$T/staged" ]
+  [ ! -e "$(cat "$T/staged")" ]
+}
+
+@test "a full gate refused for its arguments leaves no tool copy" {
+  container_engine
+  rg run-0001 --bogus
+  [ "$status" -eq 2 ]
+  [ -z "$(ls -A "$T/trusted/pins")" ]
+}
+
+@test "a missing python3 is not reported as an unapproved plan" {
+  touch_go
+  rm "$T/bin/python3"
+  gates . --only tamper
+  [ "$(gs tamper)" = fail ]
+  [[ "$(gd tamper)" == *"python3 is missing"* ]]
 }
