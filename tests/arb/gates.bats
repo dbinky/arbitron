@@ -5862,6 +5862,12 @@ ROWS
   GO_BUILD_HOOK="cp '$T/new.sh' '$LIB/shell-suites.sh'" part
   cmp "$T/new.sh" "$LIB/shell-suites.sh"
   [ "$(suites_run)" = tests/arb/a.bats ]
+  # Installed while the gate copies it: what it has is not the selector.
+  stub cp '"'"$T"'/bin/cp" "$@" || exit 1
+case "$2" in */tmp.*/shell-suites.sh) "'"$T"'/bin/cp" "'"$T"'/new.sh" "$2" ;; esac'
+  cp "$BATS_TEST_DIRNAME/../../scripts/arb/lib/shell-suites.sh" "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
 }
 
 @test "part gate reports a selection of any length" {
