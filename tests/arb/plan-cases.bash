@@ -4,7 +4,7 @@
 # reader alone, and epic-plans.bats sends them all through epic-plans.sh. So a case
 # added to a table here is in both, and each suite says how many cases it expects, so
 # none is lost unseen: raise both numbers. A new table also needs a test in
-# plan-strict.bats.
+# plan-strict.bats; name it cases_*, which is how epic-plans.bats finds it.
 #
 # Each cases_* function is a table: one line per case, led by the case's name. A
 # case leaves its plan in $T/plan.md and calls one of these, which the suite defines:

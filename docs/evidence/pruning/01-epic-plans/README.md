@@ -1,8 +1,7 @@
 # Pruning pilot 01: `tests/arb/epic-plans.bats`
 
-**Status: stage 1 done (9b). The new suite, the merges and the faults are written.
-Every test in the batch still exists. Still to come: the evidence runs
-(`shell-prune.sh check` and `faults`), then the commit that removes the batch.**
+**Status: done. 26 tests are removed from `epic-plans.bats` (commit `23fef390`). `check` and
+`faults` both exited 0 at `5807f6db`, the last commit with every test of the batch.**
 
 Rules: decisions [0211](../../../decisions/0211-tests-are-pruned-only-on-evidence.md) and
 [0212](../../../decisions/0212-one-test-per-distinct-behavior.md), and
@@ -15,26 +14,86 @@ added (commit `6ae9d994`).
 | Before | 91 | 245 |
 | Added: merges A, B and J, and four tests of full runs | 7 | 43 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| To remove in the end: the batch without 7 and 38 | 27 | 130 |
-| After the removal | 71 | 158 |
-| After the removal, if 18 stays too | 72 | 165 |
+| Removed: the batch without 7, 18 and 38 | 26 | 123 |
+| After the removal | 72 | 165 |
 
 `plan-strict.bats` is new: 11 tests, 144 cases, kept in `plan-cases.bash`. 29 protected
 tests are left out of the batch.
 
 **Test 7 stays.** It is in `remove.txt` for the evidence runs only; the removal commit
-leaves it out. It is the only test where a round follows a round that passed as a
+left it in the suite. It is the only test where a round follows a round that passed as a
 whole and passes too, so it checks something distinct.
 
 **Test 38 stays too.** It touches a protected category: one of its cases
 repeats `scope_paths` with `.github/` added, so it is about what a slice may write.
-Like 7, it is in `remove.txt` for the evidence runs only, and the removal commit leaves it out. The same
+Like 7, it is in `remove.txt` for the evidence runs only, and was not removed. The same
 case is in `plan-strict.bats` ("scope_paths twice").
 
-**Test 18 may be protected.** One of the bodies in "a malformed index is a reject" is a
-path escape (`"../S01"`), so it can be read as a security test. Merge B holds the same
-body with the same assertions. The owner is asked about 18 by name; it stays in
-`remove.txt` for the evidence runs.
+**Test 18 stays as well.** One of the bodies in "a malformed index is a reject" is a path
+escape (`"../S01"`), so it can be read as a security test, and the owner has not approved
+its removal. Merge B holds the same bodies with the same assertions, so 18 is a duplicate
+until the owner decides. It too is in `remove.txt` for the evidence runs only.
+
+## Evidence
+
+Both runs judged commit `5807f6db755f39dd75bea0c814c615e50bf42c9f`, in a clean clone:
+
+```
+scripts/ops/shell-prune.sh check --with tests/arb/plan-strict.bats \
+  tests/arb/epic-plans.bats docs/evidence/pruning/01-epic-plans/remove.txt
+scripts/ops/shell-prune.sh faults --with tests/arb/plan-strict.bats \
+  tests/arb/epic-plans.bats docs/evidence/pruning/01-epic-plans/remove.txt \
+  docs/evidence/pruning/01-epic-plans/faults
+```
+
+| Run | Exit | Time | Result |
+|---|---|---|---|
+| `check` | 0 | 1,610 s | `lost_lines` and `untraced` are empty |
+| `faults` | 0 | 9,924 s | 94 patches; `lost`, `not_caught_before`, `not_caught_by_batch`, `unproven` and `incomplete` are empty |
+
+The parser is Perl, which `check` does not trace, so for the moved cases the patches
+alone are the evidence.
+
+The runs judged all 29 tests of `remove.txt` as removed. Keeping three of them can only keep
+more behavior. A script compared the suite before and after the removal commit: exactly the
+26 titles are gone, and the other 72 tests, `setup` and the helpers are unchanged, byte for
+byte.
+
+## What the pilot showed
+
+| | Before | After | |
+|---|---|---|---|
+| Tests | 91 | 83: 72 in `epic-plans.bats`, 11 in `plan-strict.bats` | 8 fewer |
+| Full runs of `epic-plans.sh` | 245 | 165 | 80 fewer |
+| Lines of test code | 1,192 | 1,466: 1,048, 98, and 320 in `plan-cases.bash` | 274 more |
+| CPU time, mean of two runs (earlier version, see below) | 286.3 s | 230.0 s | 56.3 s less (20%) |
+| Wall time, mean of two runs (the same) | 271.8 s | 213.3 s | 58.5 s less (22%) |
+
+The gain is time, not size. There is more test code than before, and few tests fewer. What it
+bought besides is a stricter check: the parser's rules are compared exactly, its
+details reach the report unchanged, and every plan of its tables also goes through the full script.
+
+**The times were measured on an earlier version of the new suites,** before the last round of
+fixes, and on a loaded machine. They were not measured again. That round changed the plans,
+one merge and some comparisons, and added no test and no full run. The four runs were
+alternated in one sitting, each serial. "Old" is the suite at `13052701`, "new" both suites of
+that earlier version after the same removal; the scripts they test are the same. Every test
+passed and none was skipped.
+
+| Run | Suite | CPU time (user + system) | Wall time | Load before, after |
+|---|---|---|---|---|
+| 1 | old | 295.4 s (109.1 + 186.2) | 292.8 s | 36.25, 43.41 |
+| 2 | new | 235.4 s (90.3 + 145.0) | 224.2 s | 43.41, 21.62 |
+| 3 | old | 277.1 s (105.3 + 171.9) | 250.8 s | 21.62, 17.67 |
+| 4 | new | 224.6 s (87.3 + 137.3) | 202.5 s | 17.67, 14.61 |
+
+**What it cost.** Three complete rounds of evidence, since a round no longer counted once
+reviews changed the suites: 8,175 s and 9,039 s (together 4.8 hours), then 11,534 s (3.2
+hours) for the one above. That is 8 hours of machine time, not counting runs stopped halfway
+or the rounds of fixes and reviews. Review after review found a property of the old inputs
+that the new tests had lost, even after the whole set of plans went through the full script.
+That set takes about 24 s of CPU time in each run of the suite, which the saving above already
+pays for.
 
 ## What this says about the suite
 
@@ -191,7 +250,7 @@ pass.
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
-were written.) The full runs of `faults` will show the rest.
+were written.) The full run of `faults` confirmed each of them.
 
 The batch tests named for each patch come from those trial runs of single tests. They are
 not in the output of `faults`, which reports only the kept tests that caught a patch.
@@ -385,13 +444,3 @@ owner's approval by name, and none is proposed here:
   matching file exists.
 - 22 (duplicate index entry) is refused by the same ordering check as 28.
 - 31 (control character in a name) is a further case of 16, now in merge A.
-
-## Still to come
-
-1. `check` and `faults` at the commit that holds all of this, both with
-   `--with tests/arb/plan-strict.bats`. The parser is Perl, which `check` does not
-   trace, so its patches are the only evidence for the moved cases.
-2. This record gets the SHA and the results of those runs.
-3. A commit that only removes 27 tests: those in `remove.txt` without 7 and 38, and
-   without 18 if the owner says so.
-4. Suite times before and after, for the report to the owner.
