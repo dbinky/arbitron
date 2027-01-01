@@ -31,7 +31,7 @@ func TestPairedAdminScope_FailedRelocationNeverLeaksOldScopeFiles(t *testing.T) 
 		return layouttest.NewFakeRenderer(), layouttest.NewFakeReviewer(), nil, nil
 	}
 	e := newLayoutE2EEnv(t, layoutE2EOptions{})
-	ds, _ := e.boot(t)
+	ds, _ := e.bootFastPoll(t)
 	ctx := adminCtxForLocalUser(t, ds)
 	const name, rel = "moved-private", "prompt.md"
 	secret := []byte("moved private content")
@@ -46,6 +46,7 @@ func TestPairedAdminScope_FailedRelocationNeverLeaksOldScopeFiles(t *testing.T) 
 	require.NoError(t, err)
 	owner := uuid.New()
 	require.NoError(t, ds.workflowSvc.TransferOwnership(ctx, name, owner), "identity committed; relocation is left to recovery")
+	e.requireFailedPoll(t, "relocation outage")
 	require.FileExists(t, filepath.Join(filepath.Dir(oldPath), rel), "precondition: the failed relocation left the source tree")
 
 	exact, err := ds.workflowSvc.ReadFileExact(ctx, workflow.Private(localDefaultUser), name, rel)
@@ -55,6 +56,8 @@ func TestPairedAdminScope_FailedRelocationNeverLeaksOldScopeFiles(t *testing.T) 
 	require.Error(t, err, "effective read served %q from the vacated scope", effective)
 	require.NotEqual(t, secret, effective)
 
+	_, err = ds.workflowSvc.ReadFileExact(ctx, workflow.Private(localDefaultUser), name, rel)
+	require.ErrorIs(t, err, workflow.ErrMutationPending, "nothing may finish the relocation before the outage ends")
 	_, err = ds.db.Exec("DROP TRIGGER relocate_outage")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
@@ -81,7 +84,7 @@ func TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles(t *testing.T) 
 		return layouttest.NewFakeRenderer(), layouttest.NewFakeReviewer(), nil, nil
 	}
 	e := newLayoutE2EEnv(t, layoutE2EOptions{})
-	ds, _ := e.boot(t)
+	ds, _ := e.bootFastPoll(t)
 	ctx := adminCtxForLocalUser(t, ds)
 	const name, rel = "moved-listed", "secret-name.md"
 
@@ -97,6 +100,7 @@ func TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles(t *testing.T) 
 	require.NoError(t, err)
 	owner := uuid.New()
 	require.NoError(t, ds.workflowSvc.TransferOwnership(ctx, name, owner), "identity committed; relocation is left to recovery")
+	e.requireFailedPoll(t, "relocation outage")
 	require.FileExists(t, filepath.Join(filepath.Dir(oldPath), rel), "precondition: the failed relocation left the source tree")
 
 	listed, err := ds.workflowSvc.ListFiles(ctx, name)
@@ -105,6 +109,8 @@ func TestPairedAdminScope_FailedRelocationNeverListsOldScopeFiles(t *testing.T) 
 	exactListed, err := ds.workflowSvc.ListFilesExact(ctx, workflow.Private(localDefaultUser), name)
 	require.Error(t, err, "exact listing named %v from the vacated scope", exactListed)
 
+	_, err = ds.workflowSvc.ListFiles(ctx, name)
+	require.ErrorIs(t, err, workflow.ErrMutationPending, "nothing may finish the relocation before the outage ends")
 	_, err = ds.db.Exec("DROP TRIGGER relocate_outage")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {

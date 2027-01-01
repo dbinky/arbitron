@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,9 +21,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// bootFastPoll boots with a layout worker that polls often, for tests that wait
+// for the periodic sweep.
+func (e *layoutE2EEnv) bootFastPoll(t *testing.T) (*domainStack, func()) {
+	t.Helper()
+	deps := offlineModelDependencies()
+	deps.layoutPollInterval = 50 * time.Millisecond
+	return e.bootWith(t, deps)
+}
+
+// requireFailedPoll waits until a sweep has run into the planted outage. What
+// the caller then finds unrecovered outlived a poll, and every later recovery
+// needs another one.
+func (e *layoutE2EEnv) requireFailedPoll(t *testing.T, outage string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(e.logPath)
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "layout worker sweep") && strings.Contains(line, outage) {
+				return true
+			}
+		}
+		return false
+	}, 20*time.Second, 20*time.Millisecond, "no poll ran into the %s", outage)
+}
+
+// Tests that boot with bootFastPoll shorten the poll; production must not.
+func TestLayoutE2E_ProductionPollInterval(t *testing.T) {
+	e := newLayoutE2EEnv(t, layoutE2EOptions{})
+	ds, err := initDomain(context.Background(), e.configPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { ds.Close(context.Background()) })
+	require.Equal(t, 15*time.Second, ds.layout.worker.PollInterval())
+}
+
 func TestLayoutE2E_LiveEnqueueOutageRecoversByPoll(t *testing.T) {
 	e := newLayoutE2EEnv(t, layoutE2EOptions{maxAttempts: "7"})
-	ds, _ := e.boot(t)
+	ds, _ := e.bootFastPoll(t)
 	ctx := adminCtxForLocalUser(t, ds)
 	require.NoError(t, ds.workflowSvc.Create(ctx, "initial", layoutE2EWorkflow("initial", "Initial sweep finished")))
 	layoutE2EWaitTerminal(t, ds, layoutE2ESavedRevision(t, e.privatePath("initial")))
@@ -46,6 +84,11 @@ func TestLayoutE2E_LiveEnqueueOutageRecoversByPoll(t *testing.T) {
 	entries, err = ds.layout.journal.Entries(ctx)
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
+	e.requireFailedPoll(t, "live enqueue outage")
+	for _, r := range []string{rev, newRev} {
+		_, err = ds.layout.store.Get(ctx, r)
+		require.ErrorIs(t, err, layout.ErrRecordNotFound, "nothing may be enqueued before the outage ends")
+	}
 	_, err = ds.db.Exec("DROP TRIGGER enqueue_outage")
 	require.NoError(t, err)
 	// No Recover call, notification or restart: only the production periodic sweep can replay this receipt.
@@ -169,7 +212,7 @@ func TestLayoutE2E_PreSeedUndecidedSettlementStaysConfined(t *testing.T) {
 	db, err := adaptsqlite.Open(e.dbPath)
 	require.NoError(t, err)
 	require.NoError(t, adaptsqlite.RunMigrations(db))
-	ls, err := newLayoutStack(layoutE2EConfig(e.workspaceDir, 3), db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), layoutE2EDiscardLogger())
+	ls, err := newLayoutStack(layoutE2EConfig(e.workspaceDir, 3), db, repo, adaptsqlite.NewPublishedWorkflowRepo(db), adaptsqlite.NewWorkflowIdentityRepo(db), layoutE2EDiscardLogger(), 0)
 	require.NoError(t, err)
 	var req workflow.ArrangementRequest
 	require.NoError(t, repo.WithMutations(context.Background(), []workflow.MutationTarget{{Scope: workflow.Shared(), Name: "undecided"}}, func(ctx context.Context) error {

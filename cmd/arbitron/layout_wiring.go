@@ -174,7 +174,8 @@ func layoutNilPort(v any) bool {
 	return v == nil || (reflect.ValueOf(v).Kind() == reflect.Pointer && reflect.ValueOf(v).IsNil())
 }
 
-func newLayoutStack(cfg *config.Config, db *sql.DB, repo *filesystem.WorkflowRepo, publications workflow.RevisionPublicationStore, registry workflow.Registry, logger *slog.Logger) (_ *layoutStack, err error) {
+// newLayoutStack builds the stack; a zero pollInterval keeps the worker's default.
+func newLayoutStack(cfg *config.Config, db *sql.DB, repo *filesystem.WorkflowRepo, publications workflow.RevisionPublicationStore, registry workflow.Registry, logger *slog.Logger, pollInterval time.Duration) (_ *layoutStack, err error) {
 	if cfg == nil || db == nil || repo == nil {
 		return nil, errors.New("layout stack requires config, database and workflow repository")
 	}
@@ -214,7 +215,7 @@ func newLayoutStack(cfg *config.Config, db *sql.DB, repo *filesystem.WorkflowRep
 	if err != nil {
 		return nil, err
 	}
-	ls.worker, err = layout.NewWorker(layout.WorkerConfig{Store: ls.store, Coordinator: coordinator, Journal: ls.journal, Committed: ls.commits, Manifests: layout.NewRepositoryManifests(repo), Cache: ls.cache, Requester: ls.requester, Logger: logger})
+	ls.worker, err = layout.NewWorker(layout.WorkerConfig{Store: ls.store, Coordinator: coordinator, Journal: ls.journal, Committed: ls.commits, Manifests: layout.NewRepositoryManifests(repo), Cache: ls.cache, Requester: ls.requester, PollInterval: pollInterval, Logger: logger})
 	if err != nil {
 		return nil, err
 	}
