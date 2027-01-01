@@ -3,6 +3,7 @@
 bats_require_minimum_version 1.5.0
 
 load helpers
+load plan-cases
 
 # ARB-epic's plan check (docs/designs/2026-12-03-arb-epic.md, Stages 2): at
 # HEAD of the run's work tree, the index and the plans under
@@ -582,83 +583,91 @@ fm() { sed -i "$2" "$D/$1.md"; }
 # no_evidence: slice-check never ran in this run (its records live here).
 no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 
-# What the strict reader refuses is tested in plan-strict.bats; here, only what
-# this check does with a refusal.
-@test "plans the strict reader refuses are each reported, and slice-check runs on none" {
-  # Good plans before and between the refused ones; the last one is refused.
-  # S03 is as large as a plan may be, 2 MiB, and refused only for its last line,
-  # so the reader must see all of it.
-  KICKOFF="$HEAD_SHA"
-  plan S03 '[]' 'adapter/runner/' Three "$(printf 'prose %s\n' $(seq 30000); printf -- '- [ ] ')"
-  truncate -s -1 "$D/S03.md"
-  head -c $((2097152 - 1 - $(wc -c < "$D/S03.md"))) /dev/zero | tr '\0' z >> "$D/S03.md"
-  printf '\n' >> "$D/S03.md"
-  plan S04 '[]' 'adapter/runner/' Four
-  fm S04 's/^slice: S04$/&\ncontract: maybe/'
-  plan S05 '[]' 'adapter/runner/' Five
-  front_line S05 "title: $(printf 't%.0s' $(seq 301000))"
-  plan S06 '[]' 'adapter/runner/' Six
-  fm S06 's/^slice: S06$/&\nextra_key: x/'
-  index S01 S03 S04 S02 S05 S06
-  commit refused
-  [ "$(wc -c < "$D/S03.md")" -eq 2097152 ]
-  [ "$(tail -n 1 "$D/S03.md" | wc -c)" -gt 1700000 ]
-  ep
+# as_read <ids>: what the check must report of these plans, one violation a line:
+# for each plan plan-strict.pl refuses, in this order, just what it says of it.
+as_read() {
+  local id
+  for id; do
+    printf '{"slice": "%s", "fm": ' "$id"
+    perl "$LIB/plan-strict.pl" < "$D/$id.md" || return 1
+    printf '}\n'
+  done | jq -c 'select(.fm.ok == false) | {slice, rule: .fm.rule, detail: .fm.detail}'
+}
+
+# refuses <ids>: the check rejects HEAD, whose index lists these plans. It gives the
+# reader the bytes of each, reports what the reader refuses and nothing else, and
+# stops there. What the reader should refuse is tested in plan-strict.bats.
+refuses() {
+  local id
+  as_read "$@" > "$T/want"
+  for id; do cat "$D/$id.md"; done > "$T/committed"
+  : > "$T/read"
+  PATH="$T/stubs:$PATH" ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(j '.slices | length')" -eq 0 ]
-  [ "$(j '.violations | length')" -eq 4 ]
-  refusal() { j ".violations[$1] | \"\\(.slice) \\(.rule): \\(.detail)\""; }
-  [ "$(refusal 0)" = 'S03 format: line 30016: a checkbox line over 500 characters' ]
-  [ "$(refusal 1)" = 'S04 contract: contract must be bare true or false' ]
-  [ "$(refusal 2)" = 'S05 format: the front matter is over 16 KiB' ]
-  [ "$(refusal 3)" = 'S06 format: line 3: the key "extra_key" is not one a slice plan uses' ]
+  j '.violations[] | tojson' > "$T/got"
+  diff "$T/want" "$T/got"
+  cmp "$T/committed" "$T/read"
   no_evidence
-  # Corrected in the same run, the plans pass.
-  restart
+}
+
+# record_reader: in refuses, a copy of all that plan-strict.pl is given goes to $T/read.
+record_reader() {
+  mkdir -p "$T/stubs"
+  printf '#!/bin/sh\ncase "$1" in */plan-strict.pl) tee -a "%s/read" | "%s" "$@" ;; *) exec "%s" "$@" ;; esac\n' \
+    "$T" "$(command -v perl)" "$(command -v perl)" > "$T/stubs/perl"
+  chmod +x "$T/stubs/perl"
+}
+
+@test "every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass" {
+  local i n=0 per=16 round table ids=() names=()
+  record_reader
+  plan_cases_setup
+  # Each case's plan, numbered, whatever the reader makes of it.
+  mkdir "$T/cases"
+  is_read() { mv "$T/plan.md" "$T/cases/$n"; names[n]="$1"; n=$((n + 1)); }
+  is_refused() { is_read "$1"; }
+  for table in $(compgen -A function cases_); do "$table"; done
+  [ -z "${FAILED:-}" ]
+  # Rounds of one run, 16 plans in each (the cheapest split: a slice that passes
+  # costs more than a round). Every round has the same ids, so each slice is given
+  # one plan after another. The ids are in no order.
+  for ((i = 0; i < per; i++)); do ids+=("Plan$((i * 29 % 97))"); done
+  git -C "$WORK" rm -q "$D/S01.md" "$D/S02.md"
+  index "${ids[@]}"
+  for ((round = 0; round * per < n; round++)); do
+    for ((i = 0; i < per && round * per + i < n; i++)); do
+      echo "round $round, ${ids[i]}: ${names[round * per + i]}"
+      cp "$T/cases/$((round * per + i))" "$D/${ids[i]}.md"
+    done
+    commit "round $round"
+    refuses "${ids[@]}"
+  done
+  for i in "${ids[@]}"; do plan "$i" '[]' 'adapter/runner/' "$i"; done
+  commit corrected
   ep
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = pass ]
+  [ "$(j '[.slices[] | "\(.id)=\(.status)"] | join(" ")')" = "$(printf '%s=ready\n' "${ids[@]}" | paste -sd' ')" ]
 }
 
-# front_line <id> <text>: adds a line to the front matter, its bytes as given.
-front_line() {
-  printf '%s\n' "$2" > "$T/line"
-  sed -i "2r $T/line" "$D/$1.md"
-}
-
-@test "the strict reader gets the bytes of every plan as committed" {
-  # Each plan is refused only for the bytes its line shows. If they were lost or
-  # changed on the way to the reader, it would pass.
-  ids=""
-  n=10
-  for line in $'title: a\x01b' $'title: a\tb' $'title: a\vb' $'title: a\fb' $'title: a\rb' $'title: a\x1b b' \
-              $'title: a\xc2\x9b b' $'contract: true\xc2\xa0' 'contract: "true"'; do
-    n=$((n + 1)) ids="$ids F$n"
-    plan "F$n" '[]' 'adapter/runner/' "F$n"
-    front_line "F$n" "$line"
-  done
-  for body in $'GAP: \xff undecided' $'text \xef\xbf\xbf here' $'prose\n\n    - [ ] indented by four' '- [X\](guide.md)'; do
-    n=$((n + 1)) ids="$ids B$n"
-    plan "B$n" '[]' 'adapter/runner/' "B$n" "$body"
-  done
-  index S01 $ids S02
-  commit bytes
+@test "one refused plan rejects the epic, by either rule, first or last in the index, after a round that passed" {
+  local id line
+  record_reader
+  KICKOFF="$HEAD_SHA"
   ep
-  j '.violations[] | "\(.slice) \(.rule): \(.detail)"'
-  [ "$status" -eq 0 ]
-  [ "$(j .verdict)" = reject ]
-  [ "$(j '[.violations[].slice] | join(" ")')" = "${ids# }" ]
-}
-
-@test "a plan refused only for its contract rejects the epic by that rule alone" {
-  fm S01 's/^slice: S01$/&\ncontract: maybe/'
-  commit contract-only
-  ep
-  [ "$status" -eq 0 ]
-  [ "$(j .verdict)" = reject ]
-  [ "$(viol)" = contract ]
-  no_evidence
+  [ "$(j .verdict)" = pass ]
+  rm -rf "$ARB_TRUSTED_ROOT/evidence"
+  for line in 'extra_key: x' 'contract: maybe'; do
+    for id in S01 S02; do
+      restart
+      fm "$id" "s/^slice: .*/&\n$line/"
+      commit "$id $line"
+      refuses S01 S02
+      [ "$(wc -l < "$T/got")" -eq 1 ]
+    done
+  done
 }
 
 @test "plans in every form the strict reader allows pass slice-check, read the same" {
