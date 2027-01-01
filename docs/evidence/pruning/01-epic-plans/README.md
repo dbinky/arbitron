@@ -19,12 +19,12 @@ added (commit `6ae9d994`).
 | After the removal | 71 | 158 |
 | After the removal, if 18 stays too | 72 | 165 |
 
-`plan-strict.bats` is new: 11 tests, 143 cases, kept in `plan-cases.bash`. 29 protected
+`plan-strict.bats` is new: 11 tests, 144 cases, kept in `plan-cases.bash`. 29 protected
 tests are left out of the batch.
 
 **Test 7 stays.** It is in `remove.txt` for the evidence runs only; the removal commit
 leaves it out. It is the only test where a round follows a round that passed as a
-whole, so it checks something distinct.
+whole and passes too, so it checks something distinct.
 
 **Test 38 stays too.** It touches a protected category: one of its cases
 repeats `scope_paths` with `.github/` added, so it is about what a slice may write.
@@ -92,7 +92,7 @@ because something else refused its plan. Each accepted plan checks every field r
 | a task or step inside a fence is refused, and a fence closes only as Markdown closes it | 51, 52 | 8 | 2 |
 | a checkbox is exactly [ ], [x] or [n/a]; a bracket that is no link is refused | 53 | 9 | 1 |
 | a step that Markdown could hide or read otherwise is refused | 48, 49 | 39 | 2 |
-| a large plan is read to its last byte | 39, 40, 45, 58, made stricter | 4 | 0 |
+| a large plan is read to its last byte | 39, 40, 45, 58, made stricter | 5 | 0 |
 
 **A gap this closed.** The over-long values of 39 and 58 were meant to check the limit
 of each field, but they are so long that the 16 KiB limit on the front matter refuses them
@@ -117,7 +117,7 @@ Four new tests in `epic-plans.bats` keep what the old ones proved about the scri
 
 | New test | Keeps |
 |---|---|
-| every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass | All 143 plans, refused and accepted, in nine rounds of one run, 16 slices a round. In each round: exit 0, `reject`, no slices, no evidence; the violations are exactly what `plan-strict.pl`, run directly on the same files, says of each; and the bytes the reader was given, recorded on the way in, are the committed ones. Every round has the same ids, so a slice is refused for one thing after another. A tenth round corrects all 16 in place, and all are `ready` |
+| every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass | All 144 plans, refused and accepted, in nine rounds of one run, 16 slices a round. In each round: exit 0, `reject`, no slices, no evidence; the violations are exactly what `plan-strict.pl`, run directly on the same files, says of each; and the reader was called once for each plan, in order, each time with the bytes of its committed blob, recorded on the way in. Every round has the same ids, so a slice is refused for one thing after another. A tenth round corrects all 16 in place, and all are `ready` |
 | one refused plan rejects the epic, by either rule, first or last in the index, after a round that passed | What a batch cannot show: one refusal alone, `format` or `contract`, as the first and as the last plan, compared in the same way |
 | plans in every form the strict reader allows pass slice-check, read the same | The passing plans of 48, 49, 51, 52, 53 and 54, as six slices of one epic. `slice-check.sh` has its own reader, so the parser's answer alone does not settle these |
 | a halt line of 455 characters halts, its text cut to 300 | The second half of 41, unchanged |
@@ -132,7 +132,7 @@ itself), 75 and 79 (the contract flag in the result), and 57 and 73 (protected).
 
 | Dropped sample | Now |
 |---|---|
-| "plans the strict reader refuses are each reported...": four refused plans, one of 2 MiB, one with 300 KB of front matter | The tables have a fault beyond 1.5 MB, one after a line of 1.5 MB, one on the last of 30,000 lines, one in the last byte of 2 MiB, and the 300 KB of front matter. The correction had dropped the refused plans from the index; now they are corrected under their own ids |
+| "plans the strict reader refuses are each reported...": four refused plans, one of 2 MiB, one with 300 KB of front matter | The tables have a fault beyond 1.5 MB, one after a line of 1.5 MB, one on the last of 30,000 lines, one in the last byte of 2 MiB, a step line of over 1.9 MB in a plan of 2 MiB, and the 300 KB of front matter. The correction had dropped the refused plans from the index; now they are corrected under their own ids |
 | "the strict reader gets the bytes of every plan as committed": 13 plans, only their ids compared | All plans, with rule, detail and the bytes themselves |
 | "a plan refused only for its contract rejects the epic by that rule alone" | One of the four cases of one refused plan |
 
@@ -145,7 +145,8 @@ Every patch those three caught was tried again and is still caught.
   same id, and only the last one under each id by a good plan.
 - Anything remembered from one run to another: all rounds are one run.
 - Whether a case is judged rightly. The batch takes the reader's own word, so that the
-  two agree is all it shows; `plan-strict.bats` has the expected answers.
+  two agree is all it shows; `plan-strict.bats` has the expected answers, with the exact
+  line number of an early fault in the front matter and in the body, and of three late ones.
 - What `slice-check.sh` makes of an accepted plan. The test of every allowed form does that.
 - That the bytes come from the commit and not the work tree. Test 35 does that.
 
@@ -158,8 +159,9 @@ script came to start its reader otherwise, the test would fail, not pass unseen.
 checks a commit, adds a plan, and checks again in the same run; both rounds must
 pass.
 
-- *Only it does this:* no other test runs a round after one that passed as a whole; the
-  rounds before a pass in J, 72 and 83 are all rejects. So **it stays**.
+- *Only it does this:* in no other test does a passing round follow one that passed as a
+  whole. The rounds before a pass in J, 72 and 83 are all rejects, and after the pass in
+  "one refused plan" come only rejects. So **it stays**.
 - *What others also check:* merge J's last round corrects S02, adds S03 to the index,
   leaves S01 unchanged after S01 already passed, and must pass. 72 does the same with
   S02 unchanged, including its dependency snapshot. 83 runs seven rounds on one commit.
@@ -167,7 +169,7 @@ pass.
 
 ## Faults
 
-87 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
+88 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -275,6 +277,7 @@ All in `epic-plans.bats`.
 | `encoding-refusals-reported-as-one` | the parser's detail is reported as it is | 55 | all plans |
 | `refusal-detail-shortened` | the same | 55 | all plans |
 | `refusal-detail-in-lower-case` | the same | 55 | all plans |
+| `refusals-keyed-by-slice` | the report's violations are an array | 55 | all plans; one refused |
 | `refusal-remembered-per-slice` | nothing of a refusal is kept for the next round | 41, 48, 49, 52-55, 77 | all plans; one refused |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
@@ -290,13 +293,16 @@ All in `epic-plans.bats`.
 "All plans" is the test of every plan of the tables, "one refused" the one of a single
 refusal.
 
-Two more patches are in `faults-beyond-the-batch/`, since `faults` refuses a patch that
-no test of the batch catches, and the old tests never caught these. The test of all plans does:
+Four more patches are in `faults-beyond-the-batch/`, since `faults` refuses a patch that
+no test of the batch catches, and the old tests never caught these. The test of all plans,
+or `plan-strict.bats` where the table says so, does:
 
 | Patch | What must hold, and does not |
 |---|---|
 | `reader-sees-only-1-mib` | the reader gets a plan to its last byte |
 | `refusals-in-another-order` | refusals are reported in index order |
+| `strict-body-line-one-early` | the line number of a fault in the body (caught by `plan-strict.bats`) |
+| `strict-front-matter-line-one-early` | the same in the front matter (the same) |
 
 Not every refusal can have a patch that a batch test catches. A field's own limit is
 hidden from the old tests by the 16 KiB limit (above). A tab in the slice id is also

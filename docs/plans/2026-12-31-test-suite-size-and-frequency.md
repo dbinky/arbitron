@@ -436,7 +436,8 @@ that `plan-strict.pl` refuses a plan. So the pilot moves those cases down a leve
   same tables through the full script in a few batched runs, which prove that each plan
   reaches the reader as committed and is reported as read, and that a refusal stops
   `slice-check` from running. Protected
-  tests stay where they are. Merges A, B and J, and the removal of test 7, go ahead.
+  tests stay where they are. Merges A, B and J go ahead. Test 7 stays: in no other test
+  does a passing round follow a passing one.
 
 - [ ] For the pilot, send that report to the owner. **Do not start Task 10, 11 or 12
   until the owner says to continue.**
