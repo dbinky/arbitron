@@ -94,9 +94,11 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     those runs. Replacing a baseline is an operator action (`--replace`), and
     a record may only be made for the init base or the target tip.
     A reused pass (decision 0166) is likewise shared: a suite that passed by
-    luck once is not run again for the same check of the same commit. The
-    host's own tools (git, jq, perl), its git configuration and the contents of
-    the module and npm caches are not part of what must match.
+    luck once is not run again for the same check of the same commit. These
+    are not part of what must match: the host's own tools (git, jq, perl), its
+    kernel and the engine daemon, the host user's and group's ids, `TMPDIR`'s
+    path, the date, git settings passed in the environment (`GIT_CONFIG_COUNT`),
+    and the contents of the module and npm caches.
 14. **Non-slice runs cannot pass.** The tamper gate needs an approved plan,
     and wiring is never skippable at finalize. This fails closed. An ARB flow
     without slices would need its own contract.
@@ -152,30 +154,24 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     digest must still equal an expected value to pass. Scripts that need it
     also check the digest's shape. The fix is in `trust.sh` and touches every
     gate, so it ships as its own change.
-19. **`arb_load_plan` reads the approval record with `jq`, which accepts a
-    stream of documents.** A record file holding a rejection followed by a
-    matching pass would be read as a pass. Records are written only by
-    slice-check, under the trusted root, so forging one needs the access
-    entry 1 already covers. Requiring exactly one object is a `trust.sh`
-    change and ships with entry 18's.
-20. **A stored baseline is reused whatever time limit recorded it.** Baselines
+19. **A stored baseline is reused whatever time limit recorded it.** Baselines
     are keyed by commit alone, so one recorded under an older (shorter) race
     limit can still excuse a head failure after the limit changes; stored
     race baselines are cleared once when this change is installed, and
     recording each baseline's limit and environment ships separately.
-21. **A teardown failure and a test failure in one race run look like one
+20. **A teardown failure and a test failure in one race run look like one
     failure.** go test exits 1 for both, so when a test also failed, a
     TestMain teardown that fails without a panic, a fatal error or a signal
     is indistinguishable from that test's failure. A baseline that fails
     the same test can then excuse both. A re-run (isolate) runs TestMain
     again and earns nothing unless its package passes, so a consistent
     teardown failure still fails the gate; an intermittent one may not.
-22. **An unsharded package's tests are taken as go test reports them.** A
+21. **An unsharded package's tests are taken as go test reports them.** A
     TestMain that never calls `m.Run` passes the package with no tests, as
     in the ordinary go-tests gate. Sharded packages are checked against the
     names their source declares; unsharded ones (and the go-tests gate) are
     not, which would need the same source scan for every package.
-23. **The race shard scanner reads ASCII declarations only.** A sharded
+22. **The race shard scanner reads ASCII declarations only.** A sharded
     package's declared names come from a textual scan of the files `go list
     -race` names. A declaration it does not read falls back to an unsharded
     run when it starts a line or follows `func` on a line, but a non-ASCII

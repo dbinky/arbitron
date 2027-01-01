@@ -70,6 +70,8 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
 - **What is not carried over:** judge rulings and `--repeat` evidence. A run
   with `judge_required` needs its own ruling, as after a fresh gate.
 - **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/`.
+  A damaged record there is never used and never replaced, so the same check
+  runs in full every time until the directory is deleted.
 
 ## Go test time limits
 

@@ -4,7 +4,7 @@ title: Reuse passing gates for an identical commit
 depends_on: [gates-race-limit-and-seccomp]
 root_test: tests/arb/gates.bats:reuse returns the passing gate evidence across runs
 entry_point: scripts/arb/lib/gates.sh
-scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, samples/_lib/arb/gates.sh, samples/_lib/arb/trust.sh, scripts/arb/README.md, scripts/arb/RESIDUAL-RISKS.md, tests/arb/gates.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
+scope_paths: [scripts/arb/lib/gates.sh, scripts/arb/lib/trust.sh, scripts/arb/lib/tamper-gate.sh, samples/_lib/arb/gates.sh, samples/_lib/arb/trust.sh, samples/_lib/arb/tamper-gate.sh, scripts/arb/README.md, scripts/arb/RESIDUAL-RISKS.md, tests/arb/gates.bats, tests/arb/tamper-gate.bats, tests/arb/helpers.bash, docs/slices/GATES-reuse-identical-commit.md]
 produces: []
 consumes: []
 ---
@@ -50,14 +50,15 @@ input that can decide whether a gate passes, or what it runs, belongs here.
 | `named_tests` | the caller's names, sorted and unique |
 | `limits` | go test and race time limits, race shard count and minimum, baseline OS, semaphore limit and timeout, container memory and CPUs, engine, module and npm cache paths, locale |
 | `plan` | the approved record of the current run without `plan_sha256`, `plan_hash`, `plan_file`, `run_id` and `recorded_at`, so scope, roots, entry point, `test_defect`, `test_file` and `race` are all in it; and the digest of the approved plan with real task boxes normalized |
-| `baseline` | the digest of what the pass depends on in the validated baseline: sha, OS, architecture, the ordinary results, and the race coverage and results of the packages this diff races |
+| `baseline` | the digest of what the pass depends on in the validated baseline: sha, OS, architecture, the ordinary results, and the race coverage and results of the packages this diff races (the whole race section when it reaches every package) |
 
 Not matched, and why: the semaphore directory and `ARB_TEST_SEM_POLL` (they
 shape a queue), `ARB_EVIDENCE_LOCK_WAIT` (it ends a run, never decides a gate),
 the run's own paths, and the host: the versions of its tools (git, jq, perl),
-its own git configuration and the contents of the dependency caches, none of
-which this library has ever recorded. `trust.sh` clears the git variables that
-change a local result.
+its kernel, engine daemon, user and group ids and date, and the contents of the
+dependency caches, none of which this library has ever recorded. `trust.sh`
+clears the git variables that change a local result, and neither tamper gate
+reads the operator's git configuration.
 
 ## No revocation
 
