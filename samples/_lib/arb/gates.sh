@@ -219,15 +219,17 @@
 # runs no race gate, and its go-tests gate runs only the packages the change
 # reaches. Every other call is unchanged, and a part run is never a pass.
 #   Reached are the packages of the changed Go files, every package that depends
-# on one of them in the graph of the base or of the head (tests included), and
-# every package with a test file that names one of them or a changed file
+# on one of them, its tests included, and every package with a test file that
+# names a changed file, or a package whose code the change reaches
 # (select_pkgs). The set is used only when it is certain. The whole suite runs,
 # as in a full gate, when a changed path is neither a Go file of a listed
 # package nor exempt, is embedded in a package, or is in testdata, scripts/,
-# samples/ or deploy/; when a tree holds a symlink or submodule; when a named
-# test is given; and when any list is missing, incomplete or inconsistent.
-#   Exempt are the files under docs/ (but Go files) and top-level *.md. A change
-# of those alone runs no Go test: go-tests is skipped, no_go_change.
+# samples/ or deploy/; when a package is gone at the head; when a tree holds a
+# symlink or submodule; when a named test is given; and when any list is
+# missing, incomplete or inconsistent.
+#   Exempt are the files under docs/, but for Go files, go.mod, go.sum and
+# go.work. A change of exempt files alone runs no Go test: go-tests is skipped,
+# no_go_change.
 #   The go-tests detail says what was selected and why, package by package.
 #
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
@@ -1692,18 +1694,18 @@ is_part() { [ "$MODE" = check ] && [ -n "$SLICE_KEY" ] && [ "$ONLY" = "$PART_GAT
 # in a snapshot, and of all they and their tests depend on.
 go_graph() {
   run_in "$1" "$1" go list -deps -test \
-    -json=ImportPath,Dir,ForTest,Deps,DepOnly,Module,Incomplete,Error,DepsErrors,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,InvalidGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles \
+    -json=ImportPath,Dir,ForTest,Imports,ImportMap,DepOnly,Module,Incomplete,Error,DepsErrors,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,InvalidGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles \
     ./... > "$2" 2> "$LOGS/go-graph.$3.log"
 }
 
-# CLASS_JQ: {why, go_base, go_head}: the changed Go files at each commit (each
-# must then be found in a package, one under docs/ too), or why the changed
-# paths alone call for the whole suite.
+# CLASS_JQ: {why, exempt, go_base, go_head}: whether every changed path is
+# exempt, and the changed Go files at each commit; or why the changed paths
+# alone call for the whole suite.
 # shellcheck disable=SC2016 # jq's own $variables
 CLASS_JQ='
 def lines: split("\n") | map(select(. != ""));
 def go: endswith(".go");
-def exempt: startswith("docs/") or ((contains("/") | not) and endswith(".md"));
+def exempt: startswith("docs/") and (go or test("(^|/)go\\.(mod|sum|work)$") | not);
 def why:
   if exempt then empty
   elif test("^(scripts|samples|deploy)/") then "\(.) is in scripts/, samples/ or deploy/"
@@ -1715,12 +1717,16 @@ def why:
          elif ($B + $H | unique) != ($A | unique) then "the lists of changed paths disagree"
          elif $links != "" then "a tree holds a symlink or submodule"
          else ([$A[] | why] | first) end),
+   exempt: ($A != [] and all($A[]; exempt)),
    go_base: ($B | map(select(go))), go_head: ($H | map(select(go)))}'
 
 # SELECT_JQ: {why, pkgs, total, dirs, names}: the head packages (of total) the
 # changed Go files reach, or why that is not certain; each head package by its
-# directory; and the texts by which a test file names a reached package or a
-# changed file. Input: each commit's go_graph ($g0, $g1) and go_list ($l0, $l1).
+# directory; and the texts by which a test file names a changed file or a
+# package whose code is reached. Input: each commit's go_graph ($g0, $g1) and
+# go_list ($l0, $l1). The base places deleted files and embeds; what depends on
+# what is read from the head: where a chain of imports of the base is broken
+# there, the package at the break changed too.
 # shellcheck disable=SC2016 # jq's own $variables
 SELECT_JQ='
 def lines: split("\n") | map(select(. != ""));
@@ -1732,7 +1738,8 @@ def graph($R; $I; $at):
   | need(($R | length) > 0 and ($have | length) == ($R | length); "the package graph of the \($at) is empty or names a package twice")
   | need(all($R[]; .Error == null and .Incomplete != true and .DepsErrors == null and .InvalidGoFiles == null);
          "the package graph of the \($at) has errors")
-  | need(all($R[] | (.Deps // [])[]; $have[.] == true); "the package graph of the \($at) lacks a dependency")
+  | ($R | map({key: .ImportPath, value: ((.ImportMap // {}) as $m | (.Imports // []) | map($m[.] // . | select(. != "C")))}) | from_entries) as $imports
+  | need(all($imports[][]; $have[.] == true); "the package graph of the \($at) lacks an import")
   # The packages of this module, without the variants and binaries go test builds.
   | [$R[] | select(.Module.Main == true and (.ForTest // "") == "")
           | select(.ImportPath | $inv[.] == true or (endswith(".test") and $inv[rtrimstr(".test")] == true | not))] as $P
@@ -1741,8 +1748,7 @@ def graph($R; $I; $at):
   | need(($P | map([.Module.Dir, .Module.Path]) | unique | length) == 1 and
          all($P[]; .ImportPath == .Module.Path + (.Dir | ltrimstr($P[0].Module.Dir)));
          "a package of the \($at) is not where its import path says")
-  | ($R | map({key: .ImportPath, value: (.Deps // [])}) | from_entries) as $deps
-  | need(all($P[] | select($inv[.ImportPath] == true); .ImportPath as $p | ($deps[$p + ".test"] // []) as $t
+  | need(all($P[] | select($inv[.ImportPath] == true); .ImportPath as $p | ($imports[$p + ".test"] // []) as $t
              | ((.TestGoFiles // []) == [] or ($t | index("\($p) [\($p).test]")) != null)
                and ((.XTestGoFiles // []) == [] or ($t | index("\($p)_test [\($p).test]")) != null));
          "the package graph of the \($at) lacks the tests of a package")
@@ -1753,27 +1759,33 @@ def graph($R; $I; $at):
               | {key: ., value: $p}] | from_entries),
      embeds: ([$P[] | under((.EmbedFiles // []) + (.TestEmbedFiles // []) + (.XTestEmbedFiles // []))] | set),
      dirs: ([$P[] | select($inv[.ImportPath] == true) | {key: rel, value: .ImportPath}] | from_entries),
-     uses: ([$I[] | {key: ., value: ([.] + $deps[.] + ($deps[. + ".test"] // []) | map(strip) | unique)}] | from_entries)};
+     imports: $imports};
 def seeds($g; $fs; $at): $fs[] | . as $f | $g.files[$f] // error("\($f) is in no package of the \($at)");
+# grow($m): the set of records, with every record that imports one of them.
+def grow($m): . as $s
+  | [$m | to_entries[] | select($s[.key] != true and any(.value[]; $s[.] == true)) | .key] as $new
+  | if $new == [] then . else . + ($new | set) | grow($m) end;
 try (
   ($l0 | lines) as $I0 | ($l1 | lines) as $I1
   | graph($g0; $I0; "base") as $G0 | graph($g1; $I1; "head") as $G1
+  | need($I0 - $I1 == []; "a package of the base is gone at the head: \($I0 - $I1 | first)")
   | ([$all | lines[] | select($G0.embeds[.] or $G1.embeds[.])] | first) as $e
   | need($e == null; "\($e) is embedded in a package")
+  | need(all($I1[]; test("^[A-Za-z0-9][A-Za-z0-9._~/-]*$") and (contains("...") | not)); "a package path is not a plain import path")
   | ([seeds($G0; $c[0].go_base; "base"), seeds($G1; $c[0].go_head; "head")] | unique) as $S
   | ($S | set) as $seed
-  | [$I1[] | select(any(($G0.uses[.] // [])[], $G1.uses[.][]; $seed[.] == true))] as $pkgs
-  | need($S == [] or $pkgs != []; "no package of the head depends on the changed Go files")
-  | need(all($I1[]; test("^[A-Za-z0-9][A-Za-z0-9._~/-]*$") and (contains("...") | not)); "a package path is not a plain import path")
-  | ($G1.dirs | to_entries | map({key: .value, value: .key}) | from_entries) as $dir
-  | {why: null, pkgs: $pkgs, total: ($I1 | length), dirs: $G1.dirs,
-     names: ([($pkgs + $S)[] | ., ($dir[.] // empty | select(contains("/")))]
-             + [($c[0].go_base + $c[0].go_head)[] | split("/") | select(length > 1) | .[-2:] | join("/")] | unique)}
+  | ([$G1.imports | keys[] | select($seed[strip] == true)] | set | grow($G1.imports)) as $reached
+  | {why: null, pkgs: [$I1[] | select($reached[.] == true or $reached[. + ".test"] == true)], total: ($I1 | length), dirs: $G1.dirs,
+     # A package only its own tests reach is the same to everyone else.
+     names: ([$G1.dirs | to_entries[] | select($reached[.value] == true)
+              | .value, (.key | select(contains("/"))), (.key | select(. != "") | "./" + (split("/") | last))]
+             + [($c[0].go_base + $c[0].go_head)[] | split("/") | (.[-2:] | select(length > 1) | join("/")), "./" + last] | unique)}
 ) catch {why: (if type == "string" then . else "the package graph cannot be read" end)}'
 
 # select_pkgs: the packages the part gate tests: $TMP/sel.pkgs, one per line,
-# empty only when every changed path is exempt. Returns 1, SEL_WHY saying why,
-# when that is not certain: nothing it wrote may be used then.
+# SEL_N of SEL_ALL. None only when the changed paths are all exempt by their
+# names, whatever the graph says. Returns 1, SEL_WHY saying why, when the set is
+# not certain: nothing it wrote may be used then.
 select_pkgs() {
   SEL_WHY="the named tests cannot be read"
   getlist named_tests > "$TMP/sel.named" || return 1
@@ -1797,24 +1809,23 @@ select_pkgs() {
   [ -z "$_sw" ] || { SEL_WHY="$_sw"; return 1; }
 
   # A test can use a package without importing it: build it, list it, read its
-  # source. One that names a reached package or a changed file counts as such,
-  # but not by a comment or an import (a line of its own): the graph has those.
+  # source. Any line that names one counts, a comment or an import too: a run
+  # too many is only slow.
   SEL_WHY="the tests that name an affected package cannot be listed"
   : > "$TMP/sel.by"
   if ! jq -e '.names == []' "$TMP/sel.json" > /dev/null; then
     jq -r '.names[]' "$TMP/sel.json" > "$TMP/sel.names" && [ -s "$TMP/sel.names" ] || return 1
-    _sp=0; tg grep -z --text -w -F -f "$TMP/sel.names" "$H" -- '*_test.go' > "$TMP/sel.by" || _sp=$?
+    _sp=0; tg grep -l -w -F -f "$TMP/sel.names" "$H" -- '*_test.go' > "$TMP/sel.by" || _sp=$?
     [ "$_sp" -le 1 ] || return 1
   fi
+  SEL_WHY="the selected packages cannot be read"
   jq --rawfile by "$TMP/sel.by" --arg h "$H:" '
-    # Each line: <commit>:<path> NUL <text>.
-    . as $s | .pkgs += [$by | split("\n")[] | select(. != "") | split("\u0000")
-                        | if length < 2 then error("not a grep line") else . end
-                        | select(.[1] | test("^[ \t]*(//|(import[ \t]+)?([A-Za-z0-9_.]+[ \t]+)?\"[^\" ]*\"$)") | not) | .[0] | ltrimstr($h) | sub("/?[^/]*$"; "") | $s.dirs[.] // empty]
-    | .pkgs |= unique' \
+    . as $s | .pkgs += [$by | split("\n")[] | select(. != "") | ltrimstr($h) | sub("/?[^/]*$"; "") | $s.dirs[.] // empty] | .pkgs |= unique' \
     "$TMP/sel.json" > "$TMP/sel.final" && jq -r '.pkgs[]' "$TMP/sel.final" > "$TMP/sel.pkgs" || return 1
-  SEL_N="$(nlines "$TMP/sel.pkgs")" && SEL_ALL="$(jq .total "$TMP/sel.final")" &&
-    is_count "$SEL_ALL" || return 1
+  SEL_N="$(jq '.pkgs | length' "$TMP/sel.final")" && is_count "$SEL_N" &&
+    SEL_ALL="$(jq .total "$TMP/sel.final")" && is_count "$SEL_ALL" &&
+    _sn="$(nlines "$TMP/sel.pkgs")" && [ "$_sn" -eq "$SEL_N" ] || return 1
+  [ "$SEL_N" -gt 0 ] || jq -e '.exempt == true' "$TMP/sel.class" > /dev/null || return 1
 }
 
 # SEL: what go-tests runs: "" the whole suite as in every other gate, or in the
@@ -1833,10 +1844,12 @@ fi
 sel_note() {
   [ -n "$SEL" ] || return 0
   if [ "$SEL" = some ]; then
-    printf '; selected %s of %s packages, those the changed Go files reach: %s' "$SEL_N" "$SEL_ALL" "$(tr '\n' ' ' < "$TMP/sel.pkgs")"
+    _nt="$(tr '\n' ' ' < "$TMP/sel.pkgs")"
+    printf '; selected %s of %s packages, those the changed Go files reach: %s' "$SEL_N" "$SEL_ALL" "${_nt% }"
   else
-    printf '; selected the whole suite (./...), because %s: %s' "$SEL_WHY" \
-      "$(if [ "$HEAD_PKGS_DONE" = 0 ]; then tr '\n' ' ' < "$TMP/head.pkgs"; else printf 'its packages cannot be listed'; fi)"
+    _nt="its packages cannot be listed"
+    [ "$HEAD_PKGS_DONE" != 0 ] || _nt="$(tr '\n' ' ' < "$TMP/head.pkgs")"
+    printf '; selected the whole suite (./...), because %s: %s' "$SEL_WHY" "${_nt% }"
   fi
   [ "$HEAD_OK" = true ] ||
     printf '; results came from: %s' "$(jq -r '.packages | keys | if . == [] then "no package" else join(" ") end' "$TMP/go-test.res" 2>/dev/null || echo "no package")"
@@ -1846,7 +1859,7 @@ sel_note() {
 NEED_HEAD=false; NEED_BASE=false
 selected go-tests && [ "$SEL" != none ] && { NEED_HEAD=true; NEED_BASE=true; }
 if selected wiring && [ -n "$SLICE_KEY" ]; then NEED_HEAD=true; fi
-if selected race && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
+if selected race && ! is_part && [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then NEED_BASE=true; fi
 
 BL_PATH="$BL_DIR/$B.json"; BL_RECORDED=false; BL_ERR=""
 # BLV: this run's own copy of the validated baseline. Every comparison and
@@ -2042,7 +2055,7 @@ if want go-tests; then
   getlist named_tests > "$TMP/named"
   note="$(sel_note)"
   if [ "$SEL" = none ]; then
-    skip_gate go-tests no_go_change "no Go package ran: only docs/ or top-level *.md files changed"
+    skip_gate go-tests no_go_change "no Go package ran: only files under docs/ changed"
   elif [ "$HEAD_OK" != true ]; then
     set_gate go-tests fail "$HEAD_ERR$note"
   elif [ -n "$BL_ERR" ]; then
@@ -2093,7 +2106,7 @@ race_view() {
 if want race; then
   RACE_ERR=""
   if is_part; then
-    skip_gate race part_gate "the per-task gate runs no race suite; the full gate does"
+    skip_gate race part_gate "not run per task: left to the full gate"
   elif [ "$TIER" = R1 ]; then
     skip_gate race tier_r1 "tier R1"
   elif [ ! -s "$TMP/race.dirs" ] && [ "$RACE_ALL" != true ]; then

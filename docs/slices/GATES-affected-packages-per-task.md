@@ -118,19 +118,21 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   Run `go list -deps -test -json=<fields> ./...` through `run_in` on separate
   clean base and head snapshots under the ordinary test build context.
   Map changed Go paths to canonical packages using source directories
-  relative to each snapshot. Use each revision's dependency graph
-  and union the reverse closures, including the seeds. Account for
+  relative to each snapshot. Seed from each revision's package graph
+  (the base's places deleted files) and compute the reverse closure from the
+  direct imports in the head's graph, including the seeds. Account for
   internal and external test dependencies by associating Go's test
   variants and test binaries with the packages they test. Intersect
   with the canonical main-module head packages from `./...` and pass
   a sorted, deduplicated literal argument per package. A synthetic
   test variant, standard library package, external module, or
   dependency-only package is never a test target. Add each package with a
-  test file that names a selected package's directory or import path, or a
-  changed file by its directory and name: such a test builds, lists or reads
-  Go code it does not import (`domain/layout` parses a file of
-  `domain/instance`; `cmd/arbitron` builds `cmd/arb`). A line that is only a
-  comment or an import names nothing: the graph has the imports. Check listing exit
+  test file that names a changed file, or a package whose code the change
+  reaches, by its import path, its directory or `./` and its last element:
+  such a test builds, lists or reads Go code it does not import
+  (`domain/layout` parses a file of `domain/instance`; `cmd/arbitron` builds
+  `cmd/arb`). Comments and imports count too; leaving them out saves little
+  and risks a miss. Check listing exit
   status, graph completeness and agreement with the ordinary package
   inventories before using a narrowed set.
 - [x] Use the selected set for both expected terminal package results
@@ -161,7 +163,7 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   even if the reported package results pass.
   Make an unrelated package fail in a positive fallback case and
   require that failure in the verdict.
-- [x] Add cases for docs-only and top-level Markdown-only diffs, and
+- [x] Add cases for docs-only diffs, and
   for the same docs edits alongside a narrow Go change. Include a
   plan checkbox edit and a change under `docs/` matching a fallback
   pattern elsewhere. Require no test invocation or new baseline for the
@@ -171,10 +173,13 @@ check and fails is never read as "nothing to check" (`pick`, `pick_to`,
   Run the focused cases and watch them fail on the missing fallback
   evidence, empty-set handling and required coverage.
 - [x] Classify paths by tracked paths and file types in both trusted
-  trees. Ignore everything under `docs/` and top-level `*.md` first, unless
-  a package embeds it; a Go file under `docs/` is judged as any Go file.
-  A symlink or submodule anywhere in either tree, an empty diff, and a Go
-  change that reaches no head package all mean the whole suite.
+  trees. Ignore everything under `docs/` first, unless a package embeds it; a
+  Go file, `go.mod`, `go.sum` or `go.work` there is judged as anywhere else. A
+  top-level `*.md` is not exempt: tests may read it.
+  A symlink or submodule anywhere in either tree, an empty diff, a package of
+  the base that is gone at the head, and a count of selected packages that
+  cannot be confirmed all mean the whole suite. An empty selection is believed
+  only when every changed path is exempt by its name.
   A changed `go.mod` or `go.sum`, a path with a `testdata` directory
   component, a non-Go file in a directory holding Go files at either
   revision, or a change under `scripts/`, `samples/`, `deploy/` or to
@@ -204,9 +209,8 @@ Most of this task is on the base (see the table). What is left:
 - [x] Add a test in `tests/arb/gates.bats` that only the exact part
   arguments narrow the Go tests: a full gate, another `--only` list,
   ARB-fix's red arguments and the part's list without a slice key all run
-  `./...`, and a part run after a full one at the same head selects and
-  runs its own packages and stays partial. Every suite call in it is
-  matched with its `-count=1`.
+  `./...`, and that the part arguments are the whole `args` of the export's
+  `gates-part` node. Every suite call in it is matched with its `-count=1`.
 - [x] Keep the commands, selection and evidence of every other call as they
   are. Run the existing suite unchanged as the proof.
 

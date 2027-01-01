@@ -183,11 +183,13 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
 23. **The per-task gate can miss a break; the full gate does not.** It picks Go
     packages by imports, and by what test files name (decision 0166, item 2).
     It cannot see:
-    - a test that reads a file under `docs/` or a top-level `*.md`. The decision
-      exempts `docs/`, and some tests do read there (`adapter/apiparity`,
-      `test/lunaroute` and `samples`, for example);
-    - a test that reaches other Go code by a path it builds from pieces, by
-      walking directories, or through a helper outside its test files.
+    - a test that reads a file under `docs/`. The decision exempts `docs/`, and
+      some tests do read there (`adapter/apiparity`, `test/lunaroute` and
+      `samples`, for example);
+    - a test that reaches other Go code without naming it: by a path built from
+      pieces (`filepath.Join("..", "alone")`), by a bare directory name below its
+      own (`"alone"`), by walking directories, or through a helper outside its
+      test files.
 
     Such a break shows at the full gate before review, which costs a pass. A part
     run is never a pass, so it cannot reach a pull request.
