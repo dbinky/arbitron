@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..0be2cca2 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -188,7 +188,7 @@ emit() {
+   _tmp="$(mktemp "$_rd/.rec.XXXXXX")" || fail "cannot record the check"
+   cp "$TMP/rec.json" "$_tmp" && mv -f "$_tmp" "$_rd/$ARB_HEAD.json" || { rm -f "$_tmp"; fail "cannot record the check"; }
+   cat "$TMP/out.json"
+-  exit 0
++  exit 1
+ }
+ 
+ # reject_now <rule> <detail>: an early reject, with no per-slice results.

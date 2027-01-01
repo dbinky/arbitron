@@ -92,6 +92,14 @@ replace() {
 
 # --- Happy path
 
+@test "the operator's own git configuration does not reach the shared gate" {
+  printf '[diff]\n\torderFile = %s/none\n' "$T" > "$T/gitconfig"
+  replace pkg/a.go 'return 1' 'return 2'
+  GIT_CONFIG_GLOBAL="$T/gitconfig" gate
+  [ "$status" -eq 0 ]
+  [ "$(j .clean)" = true ]
+}
+
 @test "an in-scope source change is clean" {
   replace pkg/a.go 'return 1' 'return 2'
   gate
@@ -692,4 +700,51 @@ DEFECT_REC='. + {test_defect: true, test_file: "pkg/a_test.go"}'
   REC="$DEFECT_REC" gate
   [[ "$(kinds)" == *out_of_scope* ]]
   [[ "$output" == *'pkg/a_test.go/prod.go'* ]]
+}
+
+# bats_defect: a bats suite, its sibling and its entry script at the base, and
+# a bats test_defect record under a scope covering all three.
+bats_defect() {
+  mkdir -p "$WORK/tests/arb" "$WORK/scripts"
+  printf '%s "holds" {\n  run sh scripts/entry.sh\n  [ "$status" -eq 0 ]\n}\n' '@test' > "$WORK/tests/arb/fixture.bats"
+  printf '%s "other" {\n  true\n}\n' '@test' > "$WORK/tests/arb/sibling.bats"
+  printf 'echo ok\n' > "$WORK/scripts/entry.sh"
+  change base-suite
+  BASE="$(git -C "$WORK" rev-parse HEAD)"
+  SCOPE='["scripts/", "tests/arb/"]'
+  BATS_REC='. + {test_defect: true, test_file: "tests/arb/fixture.bats", race: false,
+    root_tests: [{dir: "tests/arb/fixture.bats", name: "holds", kind: "bats"}], entry_point: "scripts/entry.sh"}'
+}
+out_paths() { j '[.arb_findings[] | select(.kind == "out_of_scope") | .file] | unique | join(",")'; }
+
+@test "bats defect scope is exactly the bound file" {
+  local good other
+  bats_defect
+  replace tests/arb/fixture.bats 'run sh scripts/entry.sh' 'run sh scripts/entry.sh steady'
+  good="$(git -C "$WORK" rev-parse HEAD)"
+  REC="$BATS_REC" gate
+  [ "$status" -eq 0 ]
+  [[ "$(kinds)" != *out_of_scope* ]]
+  for other in tests/arb/sibling.bats scripts/entry.sh; do
+    git -C "$WORK" reset -q --hard "$good"
+    printf '# changed\n' >> "$WORK/$other"; change
+    REC="$BATS_REC" gate
+    [ "$(j .force_void)" = true ]
+    [ "$(out_paths)" = "$other" ]
+  done
+  git -C "$WORK" reset -q --hard "$good"
+  replace scripts/entry.sh 'echo ok' 'echo no'
+  replace scripts/entry.sh 'echo no' 'echo ok'
+  REC="$BATS_REC" gate
+  [ "$(j .force_void)" = true ]
+  [ "$(out_paths)" = scripts/entry.sh ]
+  # A path beneath the suite's name is not the suite.
+  git -C "$WORK" reset -q --hard "$good"
+  cp "$WORK/tests/arb/fixture.bats" "$T/fixture.keep"
+  git -C "$WORK" rm -q tests/arb/fixture.bats; mkdir -p "$WORK/tests/arb/fixture.bats"
+  printf 'echo\n' > "$WORK/tests/arb/fixture.bats/prod.sh"; change
+  git -C "$WORK" rm -q -r tests/arb/fixture.bats; cp "$T/fixture.keep" "$WORK/tests/arb/fixture.bats"; change
+  REC="$BATS_REC" gate
+  [ "$(j .force_void)" = true ]
+  [[ "$(out_paths)" == *tests/arb/fixture.bats/prod.sh* ]]
 }

@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..cb200ca7 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -295,7 +295,7 @@ for my $i (0 .. $#lines) {
+     bad("line $n: a checkbox line over 500 characters") if length($l) > 500;
+     $boxbytes += length(Encode::encode('UTF-8', $l)) + 1;
+     bad("more than 32 KiB of checkbox lines") if $boxbytes > 32768;
+-    next if $l =~ /\A {0,3}[-*] \[(?: |x|n\/a)\](?: |\z)/;
++    next if $l =~ /\A {0,3}[-*] \[(?: |x|n\/a)\](?: |\z)/i;
+     next if $content =~ /\A$LINK/;
+     bad("line $n: a list item starting \"[\" that is neither exactly \"- [ ]\", \"- [x]\" or \"- [n/a]\" nor a complete link");
+   }

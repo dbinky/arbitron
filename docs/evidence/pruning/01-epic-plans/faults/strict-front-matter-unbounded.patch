@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..00723ddf 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -128,7 +128,7 @@ for my $i (1 .. $#lines) { if ($lines[$i] eq '---') { $close = $i; last } }
+ bad("the front matter is not closed by a line \"---\"") unless defined $close;
+ my $fmbytes = 0;
+ $fmbytes += length(Encode::encode('UTF-8', $lines[$_])) + 1 for 0 .. $close;
+-bad("the front matter is over 16 KiB") if $fmbytes > 16384;
++bad("the front matter is over 16 KiB") if $fmbytes > 1638400;
+ 
+ my %KEYS = map { $_ => 1 } qw(slice title depends_on root_test entry_point scope_paths produces consumes contract);
+ my %raw;      # key => scalar string or array ref

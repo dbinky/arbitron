@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index e0f60118..0e6ba720 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -592,7 +592,7 @@ jq -n --slurpfile fm "$TMP/fm.json" --slurpfile v "$TMP/viol.ndjson" --slurpfile
+ PREC="$TR/evidence/$INIT_RUN/plan"
+ mkdir -p "$PREC" || fail "cannot create $PREC"
+ if [ -f "$PREC/$PLAN_SHA.md" ]; then
+-  [ "$(arb_sha256 < "$PREC/$PLAN_SHA.md")" = "$PLAN_SHA" ] || fail "the recorded copy of $PLAN_SHA is corrupt"
++  [ "$(arb_sha256 < "$PREC/$PLAN_SHA.md")" != "$PLAN_SHA" ] || fail "the recorded copy of $PLAN_SHA is corrupt"
+ else
+   cp "$TMP/plan.md" "$PREC/$PLAN_SHA.md.tmp.$$" && mv -f "$PREC/$PLAN_SHA.md.tmp.$$" "$PREC/$PLAN_SHA.md" ||
+     fail "cannot record the plan copy"

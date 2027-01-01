@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..e24fce98 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -136,7 +136,7 @@ my %bare;     # key => 1 when its scalar was unquoted
+ my $block;    # key whose block list is being read
+ for my $i (1 .. $close - 1) {
+   my $l = $lines[$i];
+-  my $n = $i + 1;
++  my $n = $i;
+   bad("line $n: a control character in the front matter") if $l =~ /[\p{Cc}\x{2028}\x{2029}]/;
+   if ($l =~ /\A *\z/ || $l =~ /\A#/) { next }
+   if ($l =~ /\A +- +(.*?) *\z/) {

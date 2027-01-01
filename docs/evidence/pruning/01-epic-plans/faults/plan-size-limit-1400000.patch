@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..97fe9b94 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -289,7 +289,7 @@ while read -r _mode _type _oid _name; do
+         "100644 blob"|"100755 blob")
+           _psz="$(tg cat-file -s "$_oid" 2>/dev/null)" || fail "cannot read the size of $_name at HEAD"
+           case "$_psz" in ''|*[!0-9]*) fail "cannot read the size of $_name at HEAD" ;; esac
+-          [ "${#_psz}" -le 7 ] && [ "$_psz" -le 2097152 ] || OVERSIZE="$OVERSIZE $_name"
++          [ "${#_psz}" -le 7 ] && [ "$_psz" -le 1400000 ] || OVERSIZE="$OVERSIZE $_name"
+           PLAN_FILES="$PLAN_FILES ${_name%.md}" ;;
+         *) reject_now index "$_name is not a regular file" ;;
+       esac ;;

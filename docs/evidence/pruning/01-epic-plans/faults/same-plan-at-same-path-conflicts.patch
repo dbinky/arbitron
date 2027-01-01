@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index e0f60118..c09f5292 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -222,7 +222,7 @@ _prev="$TR/evidence/$INIT_RUN/plan/$PLAN_SHA.json"
+ CONFLICT=""
+ # Only an approval reserves a path: a reject or halt at one path never
+ # blocks the same bytes at another.
+-if [ -f "$_prev" ] && jq -e --arg p "$PLAN" '.verdict == "pass" and .plan_file != $p' "$_prev" >/dev/null 2>&1; then
++if [ -f "$_prev" ] && jq -e --arg p "$PLAN" '.verdict == "pass"' "$_prev" >/dev/null 2>&1; then
+   CONFLICT=1
+   viol format "the same plan bytes are already recorded in this run for another plan_file; make each slice plan distinct"
+ fi

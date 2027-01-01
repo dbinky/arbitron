@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..62e1361d 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -301,7 +301,7 @@ for my $i (0 .. $#lines) {
+   }
+ }
+ bad("more than 32 task headings") if $tasks > 32;
+-bad("more than 500 checkbox lines") if $boxes > 500;
++bad("more than 500 checkbox lines") if $boxes > 5000;
+ bad("more than 32 GAP: or DECISION: lines") if $halts > 32;
+ 
+ print $J->encode({

@@ -3,6 +3,7 @@
 bats_require_minimum_version 1.5.0
 
 load helpers
+load plan-cases
 
 # ARB-epic's plan check (docs/designs/2026-12-03-arb-epic.md, Stages 2): at
 # HEAD of the run's work tree, the index and the plans under
@@ -58,6 +59,25 @@ snap() {
 ep() { run_lib epic-plans.sh "$(snap | jq -c "${SNAPF:-.}")" --init-key init --epic "$EPIC" --epic-scope "$SCOPE" --final-target main "$@"; }
 
 viol() { j '[.violations[].rule] | unique | join(",")'; }
+
+# restart: back to the kickoff commit's plans, for the next case of a table.
+restart() {
+  git -C "$WORK" reset -q --hard "$KICKOFF"
+  git -C "$WORK" clean -fdq
+}
+
+# rejected <case> <rules>: note the case in FAILED unless the last run was a
+# routed reject for exactly these rules. A table ends with no_case_failed.
+rejected() {
+  if [ "$status" -ne 0 ] || [ "$(j .verdict)" != reject ] || [ "$(viol)" != "$2" ]; then
+    FAILED+="$1: exit $status, printed ${output:0:400}"$'\n'
+  fi
+}
+
+no_case_failed() {
+  printf '%s' "${FAILED:-}"
+  [ -z "${FAILED:-}" ]
+}
 
 # --- success ---------------------------------------------------------------
 
@@ -194,33 +214,34 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
   [ "$(viol)" = dirty ]
 }
 
-@test "an index entry with no plan file is a reject" {
+@test "the plans directory must hold exactly the index and the plans it lists" {
+  KICKOFF="$HEAD_SHA"
   index S01 S02 S09
   commit missing
   ep
-  [ "$(j .verdict)" = reject ]
-  [ "$(viol)" = index ]
-}
-
-@test "a plan file the index does not list is a reject" {
+  rejected 'a listed plan is missing' index
+  restart
   plan S05 '[]' 'adapter/runner/' Five
   commit extra
   ep
-  [ "$(j .verdict)" = reject ]
-  [ "$(viol)" = index ]
-}
-
-@test "anything else in the plans directory is a reject" {
+  rejected 'a plan is not listed' index
+  restart
   printf 'x\n' > "$D/notes.txt"
   commit notes
   ep
-  [ "$(viol)" = index ]
-  git -C "$WORK" rm -q "$D/notes.txt"
+  rejected 'a file that is no plan' index
+  restart
   mkdir -p "$D/sub"
   printf 'x\n' > "$D/sub/S06.md"
   commit subdir
   ep
-  [ "$(viol)" = index ]
+  rejected 'a subdirectory' index
+  restart
+  git -C "$WORK" rm -q "$D/index.json"
+  commit noindex
+  ep
+  rejected 'no index at all' index
+  no_case_failed
 }
 
 @test "a symlinked plan is a reject" {
@@ -245,8 +266,11 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
   done
 }
 
-@test "an index id with a trailing newline, duplicate keys or extra fields is a reject" {
-  for body in '{"epic":"ep","slices":["S01","S02\n"]}' '{"epic":"ep","slices":["S01","S02"],"epic":"other"}' \
+@test "an index that is not exactly this epic and its distinct slice ids is a reject" {
+  for body in 'not json' '{"epic":"other","slices":["S01","S02"]}' '{"epic":"ep","slices":"S01"}' \
+              '{"epic":"ep","slices":["S01","S01","S02"]}' '{"epic":"ep","slices":["../S01","S02"]}' \
+              '{"epic":"ep","slices":["S01","S02"]}{"epic":"ep","slices":[]}' '{"epic":"ep","slices":[]}' \
+              '{"epic":"ep","slices":["S01","S02\n"]}' '{"epic":"ep","slices":["S01","S02"],"epic":"other"}' \
               '{"epic":"other","slices":["S01","S02"],"epic":"ep"}' '{"epic":"ep","slices":["S09"],"slices":["S01","S02"]}' \
               '{"epic":"ep","slices":["S01","S02"],"note":"x"}' \
               '{"epic":{"ignored":1},"epic":"ep","slices":["S01","S02"]}' \
@@ -257,10 +281,9 @@ viol() { j '[.violations[].rule] | unique | join(",")'; }
     printf '%s\n' "$body" > "$D/index.json"
     commit "index $body"
     ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [ "$(viol)" = index ]
+    rejected "$body" index
   done
+  no_case_failed
 }
 
 @test "an index spread over lines with JSON whitespace passes" {
@@ -477,13 +500,6 @@ move_epic() { git -C "$WORK" mv "docs/slices/$1" "docs/slices/$2"; }
   [ "$(j '.slices[0].plan_sha256')" = "$(git -C "$WORK" show "HEAD:docs/slices/ep/S01.md" | sha256sum | cut -d' ' -f1)" ]
 }
 
-@test "no index at all is a reject" {
-  git -C "$WORK" rm -q "$D/index.json"
-  commit noindex
-  ep
-  [ "$(viol)" = index ]
-}
-
 @test "a plan whose slice id differs from its index entry is a reject" {
   sed -i 's/^slice: S02$/slice: S02-other/' "$D/S02.md"
   commit rename
@@ -513,48 +529,134 @@ fm() { sed -i "$2" "$D/$1.md"; }
 # no_evidence: slice-check never ran in this run (its records live here).
 no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
 
-@test "every field slice-check reads is bounded before it runs" {
-  LONG="$(printf 'c%.0s' $(seq 200000))"
-  for e in "s/^consumes: \\[\\]\$/consumes: [$LONG]/" \
-           "s/^root_test: .*/root_test: adapter\\/runner:T$LONG/" \
-           "s/^slice: S02\$/&\\ntitle: $LONG/" \
-           's/^slice: S02$/&\nextra_key: x/'; do
-    plan S02 '[S01]' 'adapter/runner/' Dispatcher
-    printf '%s\n' "$e" > "$T/sed"
-    sed -i -f "$T/sed" "$D/S02.md"
-    commit "bounded"
-    rm -rf "$ARB_TRUSTED_ROOT/evidence"
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-    no_evidence
-  done
+# as_read <ids>: the violations the check must report of these plans, as JSON: for each plan plan-strict.pl refuses, in this order, just what it says of it.
+as_read() {
+  local id
+  for id; do
+    printf '{"slice": "%s", "fm": ' "$id"
+    perl "$LIB/plan-strict.pl" < "$D/$id.md" || return 1
+    printf '}\n'
+  done | jq -s '[.[] | select(.fm.ok == false) | {slice, rule: .fm.rule, detail: .fm.detail}]'
 }
 
-@test "many task headings, checkboxes or halt lines in a small plan are a bounded reject" {
-  for body in "$(for i in $(seq 40); do printf '## Task %s\n- [ ] s\n' "$i"; done)" \
-              "$(for i in $(seq 600); do printf -- '- [ ] s%s\n' "$i"; done)" \
-              "$(for i in $(seq 40); do printf 'GAP: g%s\n' "$i"; done)"; do
-    plan S01 '[]' 'adapter/runner/' Registry "$body"
-    commit many
-    rm -rf "$ARB_TRUSTED_ROOT/evidence"
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-    no_evidence
+# refuses <ids>: the check rejects HEAD, whose index lists these plans. It gives the
+# reader the bytes of each, reports what the reader refuses and nothing else, and
+# stops there. What the reader should refuse is tested in plan-strict.bats.
+refuses() {
+  local id n=0 blobs=() given=()
+  for id; do
+    blobs+=("HEAD:docs/slices/$EPIC/$id.md") given+=("$T/read/$n")
+    n=$((n + 1))
   done
-}
-
-@test "a halt line over 500 characters is a format reject; a long one under it is cut, and halts" {
-  plan S01 '[]' 'adapter/runner/' Registry "GAP: $(printf 'h%.0s' $(seq 100000))"
-  commit huge-halt
-  rm -rf "$ARB_TRUSTED_ROOT/evidence"
-  ep
+  as_read "$@" > "$T/want"
+  rm -rf "$T/read"
+  mkdir "$T/read"
+  PATH="$T/stubs:$PATH" ep
+  [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
-  [[ "$(viol)" == *format* ]]
+  [ "$(j '.slices == []')" = true ]
+  # Not by j, whose jq -r would print a string holding the array as the array.
+  diff <(jq -S . "$T/want") <(printf '%s' "$output" | jq -S .violations)
+  [ "$(find "$T/read" -type f | wc -l)" -eq $# ]
+  diff <(git -C "$WORK" rev-parse "${blobs[@]}") <(git hash-object --no-filters "${given[@]}")
   no_evidence
+}
+
+# record_reader: in refuses, what plan-strict.pl is given goes to $T/read/<n> too, one
+# file for each call.
+record_reader() {
+  mkdir -p "$T/stubs"
+  cat > "$T/stubs/perl" <<EOF
+#!/bin/sh
+case "\$1" in
+  */plan-strict.pl)
+    n=0
+    while [ -e "$T/read/\$n" ]; do n=\$((n + 1)); done
+    tee "$T/read/\$n" | "$(command -v perl)" "\$@" ;;
+  *) exec "$(command -v perl)" "\$@" ;;
+esac
+EOF
+  chmod +x "$T/stubs/perl"
+}
+
+@test "every plan of the strict reader's tables is read as committed and reported as read; corrected in place, all pass" {
+  local i n=0 per=16 round table ids=(S01) case_names=()
+  record_reader
+  # Rounds of one run, 16 plans in each (the cheapest split: a slice that passes
+  # costs more than a round). Every round has the same ids, so each slice is given
+  # one plan after another. The ids are in no order.
+  for ((i = 1; i < per; i++)); do ids+=("Plan$((i * 29 % 97))"); done
+  # Each case's plan, numbered, whatever the reader makes of it, and built with the
+  # id of the slice it is for.
+  mkdir "$T/cases"
+  plan_cases_setup "${ids[0]}"
+  is_read() {
+    mv "$T/plan.md" "$T/cases/$n"
+    case_names[n]="$1"
+    n=$((n + 1))
+    plan_cases_setup "${ids[n % per]}"
+  }
+  is_refused() { is_read "$1"; }
+  for table in $(compgen -A function cases_); do "$table"; done
+  [ -z "${FAILED:-}" ]
+  [ "$n" -eq 144 ] # all the cases there are, so none is lost unseen
+  git -C "$WORK" rm -q "$D/S01.md" "$D/S02.md"
+  index "${ids[@]}"
+  for ((round = 0; round * per < n; round++)); do
+    for ((i = 0; i < per && round * per + i < n; i++)); do
+      echo "round $round, ${ids[i]}: ${case_names[round * per + i]}"
+      cp "$T/cases/$((round * per + i))" "$D/${ids[i]}.md"
+    done
+    commit "round $round"
+    refuses "${ids[@]}"
+  done
+  for i in "${ids[@]}"; do plan "$i" '[]' 'adapter/runner/' "$i"; done
+  commit corrected
+  ep
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '[.slices[] | "\(.id)=\(.status)"] | join(" ")')" = "$(printf '%s=ready\n' "${ids[@]}" | paste -sd' ')" ]
+}
+
+@test "one refused plan rejects the epic, by either rule, first or last in the index, after a round that passed" {
+  local id line
+  record_reader
+  KICKOFF="$HEAD_SHA"
+  ep
+  [ "$(j .verdict)" = pass ]
+  rm -rf "$ARB_TRUSTED_ROOT/evidence"
+  for line in 'extra_key: x' 'contract: maybe'; do
+    for id in S01 S02; do
+      restart
+      fm "$id" "s/^slice: .*/&\n$line/"
+      commit "$id $line"
+      refuses S01 S02
+      [ "$(jq length "$T/want")" -eq 1 ]
+    done
+  done
+}
+
+@test "plans in every form the strict reader allows pass slice-check, read the same" {
+  # slice-check has its own, lenient reader, so its answer on these forms is
+  # not settled by plan-strict.bats.
+  hide $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [a](guide.md)\nRun ``go test`` here, then `x`.\n***\n> a quote\n1. a numbered item\n- > [note] quoted prose\n\xef\xbc\x91. [note] prose\n\n* * *\n- - -\n_ _ _\n1. [a](b.md)\n2. [c](d.md)\n\n3. [e](f.md)\nprose\n\n4. [g](h.md)\n```\nx\n```\n5. [i](j.md)\n- [empty]()'
+  fm S02 "s/^slice: S02\$/&\ntitle: Fix the user's workflow/"
+  fm S02 's/^depends_on: \[S01\]$/depends_on:\n  - S01/'
+  plan S03 '[]' 'adapter/runner/' Boxes $'- [n/a] skipped\n- [a link](https://example.com)\n- [guide](guide.md "Guide")\n- [g2](g.md \'T\')\n- [x] done\n1. [a](b.md)\n- [ ]'
+  plan S04 '[]' 'adapter/runner/' Nested '   - [ ] a sub-step where a<b'
+  fm S04 '/make it pass$/d'
+  plan S05 '[]' 'adapter/runner/' Fence $'```sh\n#a comment, not a heading\necho ok\n```'
+  plan S06 '[]' 'adapter/runner/' TabCloser $'```sh\necho ok\n```\t\n- [ ] a step after the fence'
+  index S01 S02 S03 S04 S05 S06
+  commit forms
+  ep
+  j '.violations[]'
+  [ "$(j .verdict)" = pass ]
+  [ "$(j '[.slices[] | "\(.id)=\(.status)"] | join(" ")')" = "S01=ready S02=ready S03=ready S04=ready S05=ready S06=ready" ]
+  [ "$(j '.slices[1].depends_on | join(",")')" = S01 ]
+}
+
+@test "a halt line of 455 characters halts, its text cut to 300" {
   plan S01 '[]' 'adapter/runner/' Registry "GAP: $(printf 'h%.0s' $(seq 450))"
   commit long-halt
   ep
@@ -586,14 +688,6 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
   [ "$(jq '.full_result.slices | length' "$R")" -eq 14 ]
 }
 
-@test "halt lines indented with Unicode spaces count toward the cap" {
-  plan S01 '[]' 'adapter/runner/' Registry "$(for i in $(seq 33); do printf '\xe2\x80\x83GAP: g%s\n' "$i"; done)"
-  commit em-space
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(viol)" == *format* ]]
-}
-
 @test "aggregate slice-check work over the epic is bounded before it runs" {
   # One slice consuming 64 names from 33 direct dependencies: 2112 lookups.
   ids=""
@@ -607,34 +701,6 @@ no_evidence() { [ ! -e "$ARB_TRUSTED_ROOT/evidence/run-0001/plan" ]; }
   [ "$status" -eq 0 ]
   [ "$(j .verdict)" = reject ]
   [ "$(viol)" = size ]
-  no_evidence
-}
-
-@test "a long step line, or too much step text, is a format reject before slice-check" {
-  long="- [ ] $(for i in $(seq 40000); do printf 'xadapter/runner:TestRegistry_Rootx '; done)"
-  many="$(for i in $(seq 400); do printf -- '- [ ] %s\n' "$(printf 'y%.0s' $(seq 100))"; done)"
-  one="- [ ] $(printf 'z%.0s' $(seq 600))"
-  for body in "$long" "$many" "$one"; do
-    plan S01 '[]' 'adapter/runner/' Registry "$body"
-    commit long-steps
-    rm -rf "$ARB_TRUSTED_ROOT/evidence"
-    ep
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-    no_evidence
-  done
-}
-
-@test "front matter over 16 KiB is a format reject before slice-check" {
-  plan S01 '[]' 'adapter/runner/' Registry
-  c="$(for i in $(seq 400); do printf '# %s\n' "$(printf 'c%.0s' $(seq 60))"; done)"
-  printf '%s\n' "$c" > "$T/c"
-  sed -i "1r $T/c" "$D/S01.md"
-  commit big-fm
-  rm -rf "$ARB_TRUSTED_ROOT/evidence"
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(viol)" == *format* ]]
   no_evidence
 }
 
@@ -656,166 +722,6 @@ hide() {
   printf '%s\n' "$1" >> "$D/S01.md"
 }
 
-@test "work hidden in a list-item fence, indented code or raw HTML is a format reject" {
-  for body in $'## Task 1: t\n- ```text\n  - [ ] adapter/runner:TestRegistry_Root driving Registry\n  ```' \
-              $'## Task 1: t\nprose\n\n    - [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n\t- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'<pre>\n## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n</pre>' \
-              $'## Task 1: t\n  <div>\n- [ ] adapter/runner:TestRegistry_Root driving Registry'; do
-    hide "$body"
-    commit hidden
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-  done
-  # Nested steps indented by up to three spaces, and a<b in prose, are fine.
-  hide $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n   - [ ] a sub-step where a<b'
-  commit nested
-  ep
-  [ "$(j .verdict)" = pass ]
-}
-
-@test "Markdown-ambiguous lines holding the only work are a format reject" {
-  for body in $'## Task 1: t\n```\ncode\n    ```\n## Task 2: u\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n```' \
-              $'## Task 1: t\n- <pre>\n  - [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\nNotes\n-----\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\nNotes\n=====\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n  ## Notes\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n- ## Notes\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n  ```\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n  ```' \
-              $'## Task 1: t\n```a`b\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n- [ ]adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [x](' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n+ [ ] plus bullet' \
-              $'## Task 1: t\n```\ncode\n  ```\nprose\n```\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n#\n- [ ] adapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n> + [ ] quoted' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n1. [X] ordered' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n  + [ ] nested plus' \
-              $'## Task 1: t\n- [ ]\tadapter/runner:TestRegistry_Root driving Registry' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [X](<missing)' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [g](a(b).md)' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [g](guide.md (Guide))' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [X\\](guide.md)' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [a`](x.md)`' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [g](a\x01b.md)' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n+\n  [X] another item' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n1.\n   [X] another item' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [<https://example.test/](guide.md)>' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [<span a="](guide.md)">' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\nsome prose\n2. [X] after a paragraph' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n1. a\n   more\n2. [X] after a continuation' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [X]( "two words")' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry | notes\n--- | ---' $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n|:-|-:|' \
-              $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry |\n:---:' $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry |\n  ---:'; do
-    hide "$body"
-    commit ambiguous
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-  done
-  hide $'## Task 1: t\n- [ ] adapter/runner:TestRegistry_Root driving Registry\n- [a](guide.md)\nRun ``go test`` here, then `x`.\n***\n> a quote\n1. a numbered item\n- > [note] quoted prose\n\xef\xbc\x91. [note] prose\n\n* * *\n- - -\n_ _ _\n1. [a](b.md)\n2. [c](d.md)\n\n3. [e](f.md)\nprose\n\n4. [g](h.md)\n```\nx\n```\n5. [i](j.md)\n- [empty]()'
-  commit plain
-  ep
-  [ "$(j .verdict)" = pass ]
-}
-
-@test "the checkbox total is counted in bytes, not characters" {
-  plan S01 '[]' 'adapter/runner/' Registry "$(for i in $(seq 30); do printf -- '- [ ] %s\n' "$(printf '\xe2\x82\xac%.0s' $(seq 400))"; done)"
-  commit multibyte
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(viol)" == *format* ]]
-}
-
-@test "a fence closed by a line with a trailing tab is closed" {
-  plan S01 '[]' 'adapter/runner/' Registry $'```sh\necho ok\n```\t\n- [ ] a step after the fence'
-  commit tab-closer
-  ep
-  [ "$(j .verdict)" = pass ]
-}
-
-@test "tasks or steps inside a fence are a format reject" {
-  for body in $'```\n## Task 2: fenced\n- [ ] adapter/runner:TestRegistry_Root\n```' \
-              $'~~~~\n```\n- [x] inner\n~~~~' $'````\n```\n- [x] inner\n````' \
-              $'```\n## Task 2: fenced heading\n```\n- [ ] a step slice-check gives the fenced task' \
-              $'```go\n- [ ] unterminated fence' \
-              $'- item\n    ```\n    - [ ] adapter/runner:TestRegistry_Root nested\n    ```' \
-              $'<!--\n## Task 2: hidden\n- [ ] hidden step\n-->' $'```sh\n# sample\n```\n- [ ] after'; do
-    plan S01 '[]' 'adapter/runner/' Registry "$body"
-    commit fenced
-    ep
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-  done
-  plan S01 '[]' 'adapter/runner/' Registry $'```sh\n#a comment, not a heading\necho ok\n```'
-  commit plain-fence
-  ep
-  [ "$(j .verdict)" = pass ]
-}
-
-@test "a checkbox marker that is not exactly [ ], [x] or [n/a] is a format reject" {
-  for box in '- [X] upper' '- [xx] long' '- [  ] wide' '- [N/A] caps' '-  [ ] spaced' '* [nope] five' '- [ unclosed' \
-             '- [X](' '- [X](no close'; do
-    plan S01 '[]' 'adapter/runner/' Registry "$box"
-    commit "box $box"
-    ep
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* ]]
-  done
-  plan S01 '[]' 'adapter/runner/' Registry $'- [n/a] skipped\n- [a link](https://example.com)\n- [guide](guide.md "Guide")\n- [g2](g.md \'T\')\n- [x] done\n1. [a](b.md)\n- [ ]'
-  commit good-boxes
-  ep
-  [ "$(j .verdict)" = pass ]
-}
-
-@test "front matter tokens are exact: empty slots refused, prose apostrophes kept" {
-  for e in 's/^depends_on: \[S01\]$/depends_on: [, S01, ,]/' 's/^produces: \[Dispatcher\]$/produces: [Dispatcher, ]/' \
-           's/^depends_on: \[S01\]$/depends_on:\n  - S01\n  - /' \
-           "s/^slice: S02\$/&\\ncontract: $(printf '\v')true/" "s/^slice: S02\$/&\\ncontract: true$(printf '\f')/" "s/^slice: S02\$/&\\ncontract: true$(printf '\xc2\xa0')/" \
-           "s/^slice: S02\$/&\\ntitle: a$(printf '\x1b')b/" "s/^slice: S02\$/&\\ntitle: a$(printf '\xc2\x9b')b/" \
-           's/^entry_point: Dispatcher$/entry_point: .Existing/' 's/^consumes: \[\]$/consumes: [.Existing]/' \
-           's/^consumes: \[\]$/consumes: [thing.]/' 's/^consumes: \[\]$/consumes: [a.b.c]/'; do
-    plan S02 '[S01]' 'adapter/runner/' Dispatcher
-    printf '%s\n' "$e" > "$T/sed"
-    sed -i -f "$T/sed" "$D/S02.md"
-    commit "tokens"
-    ep
-    [ "$(j .verdict)" = reject ]
-    [[ "$(viol)" == *format* || "$(viol)" == *contract* ]]
-  done
-  plan S02 '[S01]' 'adapter/runner/' Dispatcher
-  fm S02 "s/^slice: S02\$/&\ntitle: Fix the user's workflow/"
-  fm S02 's/^depends_on: \[S01\]$/depends_on:\n  - S01/'
-  commit prose
-  ep
-  [ "$(j .verdict)" = pass ]
-  [ "$(j '.slices[1].depends_on | join(",")')" = S01 ]
-}
-
-@test "a Unicode noncharacter is refused with its own diagnostic" {
-  plan S01 '[]' 'adapter/runner/' Registry "$(printf 'text \xef\xbf\xbf here')"
-  commit nonchar
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(j '.violations[0].detail')" == *noncharacter* ]]
-  plan S01 '[]' 'adapter/runner/' Registry "$(printf 'text \xff here')"
-  commit malformed
-  ep
-  [[ "$(j '.violations[0].detail')" == *"not valid UTF-8"* ]]
-}
-
-@test "a plan that is not valid UTF-8 is a format reject, so no halt hides" {
-  plan S01 '[]' 'adapter/runner/' Registry "$(printf 'GAP: \xff undecided')"
-  commit bad-utf8
-  ep
-  [ "$status" -eq 0 ]
-  [ "$(j .verdict)" = reject ]
-  [[ "$(viol)" == *format* ]]
-}
-
 @test "unsafe or glob-shaped scope entries are a routed reject, never a crash" {
   for sc in 'adapter/runner/, ../x/' 'adapter/runner/, /abs/' 'adapter/runner/, adapter/*' \
             "adapter/runner/, adapter/:(glob)x/" 'adapter/runner/, adapter/run ner/'; do
@@ -827,38 +733,28 @@ hide() {
   done
 }
 
-@test "an over-long id or dependency name is a routed reject" {
-  LONGDEP="$(printf 'd%.0s' $(seq 300000))"
-  plan S02 "[S01, $LONGDEP]" 'adapter/runner/' Dispatcher
-  commit long-dep
-  ep
-  [ "$status" -eq 0 ]
-  [ "$(j .verdict)" = reject ]
-}
-
-@test "an entry point produced only by an undeclared sibling is a reject" {
-  # S02 names Registry (S01's) as its entry point without depending on S01.
-  plan S02 '[]' 'adapter/runner/' Dispatcher
-  fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
-  fm S02 's/driving Dispatcher$/driving Registry/'
-  commit undeclared
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(j '[.violations[] | select(.slice == "S02") | .detail] | join(" ")')" == *"entry_point is not produced"* ]]
+@test "an entry point only an undeclared sibling produces is a reject; declared, it passes" {
+  for entry in runner.Registry Registry; do
+    plan S02 '[]' 'adapter/runner/' Dispatcher
+    fm S02 "s/^entry_point: Dispatcher\$/entry_point: $entry/"
+    [ "$entry" != Registry ] || fm S02 's/driving Dispatcher$/driving Registry/'
+    commit "undeclared $entry"
+    ep
+    if [ "$status" -ne 0 ] || [ "$(j .verdict)" != reject ] ||
+       [[ "$(j '[.violations[] | select(.slice == "S02") | .detail] | join(" ")')" != *"entry_point is not produced"* ]]; then
+      FAILED+="$entry: exit $status, printed ${output:0:400}"$'\n'
+    fi
+  done
+  no_case_failed
+  # The same run again, only S02 corrected: this also proves that a later round
+  # re-checks an unchanged plan (S01), looks the producer up again though the index
+  # and the entry point are the same (so Registry comes last above), and can pass.
   plan S02 '[S01]' 'adapter/runner/' Dispatcher
   fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
   commit declared
   ep
+  [ "$status" -eq 0 ]
   [ "$(j .verdict)" = pass ]
-}
-
-@test "a qualified entry point matched only by an undeclared sibling's name is a reject" {
-  plan S02 '[]' 'adapter/runner/' Dispatcher
-  fm S02 's/^entry_point: Dispatcher$/entry_point: runner.Registry/'
-  commit qualified
-  ep
-  [ "$(j .verdict)" = reject ]
-  [[ "$(j '[.violations[] | select(.slice == "S02") | .detail] | join(" ")')" == *"entry_point is not produced"* ]]
 }
 
 @test "an entry point defined on the base passes, even if an unrelated sibling also lists it" {
@@ -1007,46 +903,6 @@ hide() {
   ep
   [ "$(j .verdict)" = pass ]
   [ "$(j '[.slices[] | "\(.id)=\(.contract)"] | join(" ")')" = "S01=true S02=false" ]
-}
-
-@test "a contract flag that is not exactly true or false, or given twice, is a reject" {
-  for c in 'contract: maybe' 'contract:' 'contract: [true]' 'contract: "true"' \
-           "$(printf 'contract: false\ncontract: true')" "contract: $(printf 'x%.0s' $(seq 2000))"; do
-    plan S01 '[]' 'adapter/runner/' Registry
-    # The line goes through a file: a 200 000-character value is too long for
-    # an argument.
-    printf '%s\n' "$c" > "$T/cline"
-    awk 'NR == FNR { c = c (FNR > 1 ? "\n" : "") $0; next } FNR == 2 { print; print c; next } { print }' \
-      "$T/cline" "$D/S01.md" > "$T/p" && mv "$T/p" "$D/S01.md"
-    commit "contract"
-    ep
-    [ "$status" -eq 0 ]
-    [ "$(j .verdict)" = reject ]
-    [ "$(viol)" = contract ]
-  done
-}
-
-@test "an unknown key naming contract is a format violation, a bad contract value a contract one" {
-  plan S01 '[]' 'adapter/runner/' Registry
-  fm S01 's/^slice: S01$/&\nsubcontract: true/'
-  commit subcontract
-  ep
-  [ "$(viol)" = format ]
-  plan S01 '[]' 'adapter/runner/' Registry
-  fm S01 's/^slice: S01$/&\ncontract: maybe/'
-  commit badcontract
-  ep
-  [ "$(viol)" = contract ]
-}
-
-@test "a malformed contract list is a contract violation" {
-  for c in 'contract: [true,]' 'contract: [true' 'contract:[true]'; do
-    plan S01 '[]' 'adapter/runner/' Registry
-    fm S01 "s/^slice: S01\$/&\\n$c/"
-    commit "clist $c"
-    ep
-    [ "$(viol)" = contract ]
-  done
 }
 
 @test "contract mentioned only in the body is not a flag" {

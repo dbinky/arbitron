@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..eef311b7 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -284,7 +284,6 @@ for my $i (0 .. $#lines) {
+   my $item = $pre =~ /(?:[-*+]|[0-9]{1,9}[.)])[ \t]*\z/;
+   bad("line $n: an empty list item (its content would start on a later line)") if $item && $content =~ /\A[ \t]*\z/;
+   if ($pre ne '') {
+-    bad("line $n: a heading after indentation or a list or quote marker") if $content =~ /\A#{1,6}(?:[ \t]|\z)/;
+     bad("line $n: a fence after indentation or a list or quote marker") if $content =~ /\A(?:`{3,}|~{3,})/;
+     bad("line $n: a Setext heading underline") if $content =~ /\A(?:=+|-+)[ \t]*\z/;
+   }

@@ -1,0 +1,22 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..92a7abf6 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -357,7 +357,7 @@ if ! jq -se 'all(.fm.ok == true)' "$TMP/strict.jsonl" >/dev/null 2>&1; then
+   jq -s '[.[] | select(.fm.ok != true)
+           | {slice: .id, rule: .fm.rule, detail: .fm.detail}]' \
+     "$TMP/strict.jsonl" > "$TMP/fmviol.json" || fail "cannot report the front-matter violations"
+-  emit reject "$TMP/none.json" "$TMP/fmviol.json"
++  jq -c 'select(.fm.ok == true)' "$TMP/strict.jsonl" > "$TMP/ok.jsonl" && mv "$TMP/ok.jsonl" "$TMP/strict.jsonl"
+ fi
+ # Ids before any slice-check: a plan's bytes hold its id and its snapshot
+ # path is set by its index entry, so once every id matches, the same bytes
+@@ -409,6 +409,8 @@ while IFS= read -r _row; do
+ done < "$TMP/strict.jsonl"
+ jq -se 'all(.same_bytes)' "$TMP/plans.jsonl" >/dev/null 2>&1 || fail "slice-check read other bytes than the committed plans"
+ 
++[ ! -e "$TMP/fmviol.json" ] || emit reject "$TMP/none.json" "$TMP/fmviol.json"
++
+ # --- epic rules, in jq --------------------------------------------------------
+ jq -s --arg e "$EPIC" --argjson scopes "$SCOPES_JSON" --arg dir "$DIR/" --arg tgt "$INIT_TARGET" --arg fin "$FINAL" '
+   def norm: ascii_downcase | gsub("[^a-z0-9]+"; "-") | sub("^-+"; "") | sub("-+$"; "");

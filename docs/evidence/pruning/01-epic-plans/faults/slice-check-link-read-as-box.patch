@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index e0f60118..0f41aec0 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -195,7 +195,6 @@ awk -v off="$END_LINE" '
+   /^#{1,6}[ \t]/ { cur = ""; next }
+   /^[ \t]*[-*] \[[^]]{0,4}\]/ {
+     s = $0; sub(/^[ \t]*[-*] \[/, "", s); box = s; sub(/\].*$/, "", box); rest = substr(s, length(box) + 2)
+-    if (rest ~ /^\(/) next
+     if (box == " " || box == "x" || box == "X") { if (cur != "") { print "R\t" cur; print "S\t" $0 } }
+     else if (box == "n/a") { if (cur != "") print "N\t" cur }
+     else print "M\t" ln "\t" $0

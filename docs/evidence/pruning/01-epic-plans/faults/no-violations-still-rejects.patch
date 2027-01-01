@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..4e2207b8 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -473,7 +473,7 @@ jq -s --arg e "$EPIC" --argjson scopes "$SCOPES_JSON" --arg dir "$DIR/" --arg tg
+ 
+ jq '.slices' "$TMP/epic.json" > "$TMP/slices.json" && jq '.viol' "$TMP/epic.json" > "$TMP/viol.json" ||
+   fail "cannot read the epic rules' result"
+-if [ "$(jq 'length' "$TMP/viol.json")" -gt 0 ]; then
++if [ "$(jq 'length' "$TMP/viol.json")" -ge 0 ]; then
+   emit reject "$TMP/slices.json" "$TMP/viol.json"
+ fi
+ emit pass "$TMP/slices.json" "$TMP/viol.json"

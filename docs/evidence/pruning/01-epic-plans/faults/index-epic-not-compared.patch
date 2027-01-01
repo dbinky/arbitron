@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..7aa83ddc 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -315,7 +315,6 @@ case "$_jrc" in 0) ;; 3) reject_now index "index.json is not {\"epic\": ..., \"s
+ _jrc=0
+ jq -se --arg e "$EPIC" '
+   length == 1 and (.[0] | type) == "object" and (.[0] | keys) == ["epic", "slices"]
+-  and .[0].epic == $e
+   and (.[0].slices | type) == "array" and (.[0].slices | length) > 0 and (.[0].slices | length) <= 64
+   and (.[0].slices | all(type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\z")))
+   and (.[0].slices | unique | length) == (.[0].slices | length)' "$TMP/index.json" >/dev/null 2>&1 || _jrc=$?

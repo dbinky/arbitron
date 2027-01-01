@@ -724,7 +724,8 @@ SH
   run flag_create "$F" p1 s1 x
   rm "$STUB/mktemp"; hash -r
   [ "$status" -ne 0 ]
-  [ -d "$F" ] && [ -z "$(ls -A "$F")" ]
+  [ -d "$F" ]
+  [ -z "$(ls -A "$F")" ]
   [ "$(journal_get .flag.created)" = false ]
 }
 

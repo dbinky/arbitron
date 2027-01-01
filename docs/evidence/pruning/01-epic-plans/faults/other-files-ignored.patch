@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..13f42595 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -293,7 +293,7 @@ while read -r _mode _type _oid _name; do
+           PLAN_FILES="$PLAN_FILES ${_name%.md}" ;;
+         *) reject_now index "$_name is not a regular file" ;;
+       esac ;;
+-    *) reject_now index "$DIR/ holds $_name, which is neither index.json nor a plan" ;;
++    *) ;;
+   esac
+ done < "$TMP/dir.txt"
+ [ -n "$INDEX_OID" ] || reject_now index "no $DIR/index.json at HEAD"

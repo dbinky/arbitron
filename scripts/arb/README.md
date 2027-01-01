@@ -6,7 +6,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 
 | Script | Role |
 |---|---|
-| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity; sets the clone's local git identity from `<trusted root>/git-identity.json` when that file is valid |
+| `init.sh` | creates or resumes the work branch; its output is the run's trusted identity; sets the clone's local git identity from `<trusted root>/git-identity.json` when that file is valid; a resumed branch (fresh clone or reused work tree) merges its target first (see "Resuming a work branch" below) |
 | `risk.sh` | classifies paths into tiers R1–R3 |
 | `slice-check.sh` | checks a slice plan and records the approved copy |
 | `tamper-gate.sh` | the shared tamper gate plus ARB's own rules |
@@ -23,6 +23,48 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `epic-publish.sh` | ARB-epic's Stage 4: `--plans` publishes the approved plans commit from the epic's trusted repo to `arb/<epic>-plans-g<n>` and opens or adopts the PR into the epic branch |
 | `arb-admission.sh` | the shared admission record for every `ARB-*` run: `--reserve` (capacity `min(ceiling, limit)`, where the ceiling is `arb_total` from the trusted root's `shares.json` when that is a regular file (not a symlink) holding one JSON object with an integer `arb_total` from 1 to 20 and a UTC `computed_at` within the preceding 12 hours (never in the future), and otherwise 8, including on any read error (decisions 0137, 0188, 0191); a lower ceiling only stops new admissions; a slice start also reserves its review), `--sweep` (the one automatic release rule, and the hourly watch's report), `--restore` and `--release` for the orchestrator |
 | `trust.sh` | the trust boundary, sourced by the others |
+
+## Resuming a work branch
+
+Before it reuses or replaces an existing work tree, `init.sh` refuses a detached
+HEAD, an existing merge in progress, and any staged, unstaged or untracked change
+(ignored paths apart), including inside an initialized submodule, whether or not
+a merge is needed (record 0204). Nothing is fetched, replaced or written. Index
+flags and stale stat data do not hide an edit; submodules are inspected through a
+clean view, and unsafe or failed submodule inspection fails closed.
+
+On both resume paths `init.sh` merges the fetched target into `arb/<slug>`
+before it reports success (decision 0201). A fresh clone uses its own
+`origin/<target>`. A reused work tree never fetches: the trusted repo fetches the
+target and hands the objects over as a local pack. If the branch already holds
+the target tip, nothing changes; otherwise there is one merge commit, with the
+old head and the target tip as its parents. `base_sha` is the merge-base with
+that target (its tip after a merge), `head_sha` the head after init, and
+`merged_target` is true only when this run made the merge commit.
+
+A reused work tree's config, attributes and index are under a doer's control, so
+none of them decides the merge:
+
+- **Decision.** `git merge-tree` runs in a private scratch repository that holds
+  only the two histories, with its own config and an empty attribute source.
+  Filters, merge drivers, attributes (tracked ones included) and rename settings
+  therefore do not apply. A conflict names the target and paths on stderr and
+  nothing is touched; nothing resolves it automatically.
+- **Identity.** A merge commit needs a configured work-tree `user.name` and
+  `user.email` (the trusted root's record is written there when valid). The
+  environment, global and system config and git's guesses do not count.
+- **Publication (record 0205).** `git checkout --no-overwrite-ignore --detach`
+  checks the verified merge out, so an ignored file is never overwritten. Then
+  `git update-ref` moves the branch with the old head as its expected value, and
+  `git symbolic-ref` reattaches HEAD with no second checkout.
+- **No rollback.** A failure or interruption leaves git's state as it is,
+  possibly detached or dirty, and the next run refuses it.
+
+Each of these failures exits 1 with no output and a reason on stderr, which halts
+the run for a decision. No hook, signer, fetch or transport runs. Init also
+exits 1 when a merge is already in progress, or when the git directory or its
+HEAD, refs, objects, index or reflog would lead a write outside the workspace
+(symbolic links included).
 
 ## Trust model
 
@@ -50,10 +92,33 @@ The header of `lib/trust.sh` has the full statement. In short:
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
 
+## Reusing a pass
+
+A full gate run that asks for exactly what an earlier full run passed gets that
+pass instead of running the suites again (decision 0166, item 1). This is the
+usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
+
+- **What must match:** both commits, the bytes of every gate script (the shared
+  tamper gate included), the container image's id, the effective tier, the named
+  tests, every limit, the approved plan apart from ticked task boxes, and the
+  parts of the baseline a pass depends on.
+- **Who writes it:** only `gates.sh`, from its own completed container run with
+  verdict `pass`, to `<trusted root>/reuse/<head>/`. A part (`--only`) run never
+  stores or takes one. Any doubt means a normal run, and stderr says why
+  (`gates: no reuse: ...`).
+- **How to tell:** the summary has `reused_from`, the run that did the work. The
+  suite logs are in that run's evidence. A run that gates the same commit again
+  and is given its own pass no longer has them.
+- **What is not carried over:** judge rulings and `--repeat` evidence. A run
+  with `judge_required` needs its own ruling, as after a fresh gate.
+- **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/`.
+  A damaged record there is never used and never replaced, so the same check
+  runs in full every time until the directory is deleted.
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`
-(default `300m`) for each run with `-race` (the race baseline at the base,
+(default `120m`) for each run with `-race` (the race baseline at the base,
 the head's race suite and its re-runs), `ARB_GO_TEST_TIMEOUT` (default `30m`)
 for every other run. Both must be `0` or a Go duration of at most `1000h`
 (no sign, a fraction of at most 9 digits); a set but empty value, or anything
@@ -61,14 +126,26 @@ else, exits 2 before any gate runs.
 
 ## Test-defect plans
 
-A plan with `test_defect: true` fixes a defect in its one Go root test, and
-changes only the test file that defines it. `gates.sh --repeat` proves it
-with two sets of 20 runs: at the base at least one run must fail, and at the
-fixed head all 20 must pass. For a failure that only the race detector shows,
-add `race: true` to the front matter (a bare boolean, only beside
+A plan with `test_defect: true` fixes a defect in its one root test: a Go test
+or `tests/arb/<file>.bats:<exact title>` (decisions 0066 and 0203). It changes
+only the test file that defines it. `gates.sh --repeat` proves the fix with two
+batches of 20 runs of that test alone, in the gate container under the test
+semaphore: at the base at least one run must fail, and at the fixed head all 20
+must pass.
+
+A Bats root follows the ordinary Bats rules: a plain title, a path
+`entry_point`, and both the entry point and the suite inside `scope_paths`. The
+suite must be a regular file that declares the exact title once at the base; at
+the fixed head its root must be one valid plain block. A sample suite cannot be
+a test-defect root. Epic plans still name Go root tests only, and ordinary
+reproductions keep their own root rules.
+
+`race` is for Go only. For a failure that only the race detector shows, add
+`race: true` to the front matter (a bare boolean, only beside
 `test_defect: true`). All 40 runs then use `-race` and
 `ARB_RACE_TEST_TIMEOUT` instead of `ARB_GO_TEST_TIMEOUT`, and `repeat.json`
-records `"race": true`. The mode comes only from the approved plan record.
+records `"race": true`. A Bats plan declares no `race` at all. The mode comes
+only from the approved plan record.
 
 ## Race shards
 
