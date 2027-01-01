@@ -150,8 +150,9 @@ full gate included, runs as before.
 - **Every shell suite runs on any doubt:** a changed path that no suite reaches
   or that is gone, `tests/arb/helpers.bash`, a file bats loads by itself
   (`setup_suite.bash`, `load.bash`), a script of the gate itself, a symlink, a
-  name that is not UTF-8, or a selector that fails or is not installed. A
-  changed file that only other test targets read (`tests/ops`, `tests/deploy`,
+  changed path that is not UTF-8, a suite whose name has other characters than
+  `A-Za-z0-9._/-`, or a selector that fails or is not installed. A changed file
+  that only other test targets read (`tests/ops`, `tests/deploy`,
   `tests/install`, `tests/release`, `tests/canary`, Go files in `samples/`) adds
   nothing.
 - **How to tell:** the `scripts` detail lists the suites selected, or why all

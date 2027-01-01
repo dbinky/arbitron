@@ -236,10 +236,11 @@
 # only the shell suites that the sibling shell-suites.sh selects: those that
 # reach a changed file under samples/, scripts/ or tests/. shellcheck is
 # unchanged. The gate copies the selector when it starts and runs that copy.
-# Every suite runs, as in a full gate, when there is no whole copy, when the
-# selector says all or gives anything but one whole and consistent answer, and
-# when any step of the selection fails. The scripts detail says which suites were
-# selected, or why all of them were.
+# Every suite runs, as in a full gate, when there is no whole copy, when a suite
+# has a name of other bytes than A-Z a-z 0-9 . _ / and -, when the selector says
+# all or gives anything but one whole and consistent answer, and when any step of
+# the selection fails. The scripts detail says which suites were selected, or why
+# all of them were.
 #
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
@@ -2365,17 +2366,21 @@ fi
 # $SNAP to be a fresh head.
 SUITE_NOTE=""; RUN_BATS="$TMP/bats"; RUN_SHTESTS="$TMP/shtests"
 select_suites() {
+  # Only names of these bytes are the same to every tool: any other could be read
+  # as the name of another suite.
+  SUITE_NOTE="; selected every suite, because the name of one is not plain"
+  cat "$TMP/bats" "$TMP/shtests" > "$TMP/suites.all" || return 0
+  _ss_r=0; LC_ALL=C grep -qvxE '[A-Za-z0-9._/-]+' "$TMP/suites.all" || _ss_r=$?
+  [ "$_ss_r" -eq 1 ] || return 0
   SUITE_NOTE="; selected every suite, because the selector gave no usable answer"
   prepare_suites || return 0
   SUITE_NOTE="$_ss_note"
-  [ "$_ss_mode" = some ] || return 0
   RUN_BATS="$TMP/bats.sel"; RUN_SHTESTS="$TMP/shtests.sel"
 }
-# prepare_suites: $TMP/bats.sel, $TMP/shtests.sel, _ss_mode and _ss_note. The answer must
+# prepare_suites: $TMP/bats.sel, $TMP/shtests.sel and _ss_note. The answer must
 # be one strict JSON object that names suites of the two lists, each once, and
 # with the mode all every one.
 prepare_suites() {
-  cat "$TMP/bats" "$TMP/shtests" > "$TMP/suites.all" || return 1
   sh "$TMP/shell-suites.sh" "$SNAP" "$TMP/suites.all" "$TMP/paths" > "$TMP/suites.json" 2> "$LOGS/shell-suites.log" || return 1
   arb_strict_json "$TMP/suites.json" || return 1
   jq --rawfile b "$TMP/bats" --rawfile s "$TMP/shtests" '
@@ -2384,16 +2389,15 @@ prepare_suites() {
     | .suites as $P
     | if (.reason | type == "string" and . != "") and ($P | type == "array" and . != [] and length == (unique | length))
          and $P - $A == [] and (.mode == "some" or (.mode == "all" and $A - $P == [])) then . else error("not an answer") end
-    | {bats: ($B - ($B - $P)), shtests: ($S - ($S - $P)), n: ($P | length), mode,
+    | {bats: ($B - ($B - $P)), shtests: ($S - ($S - $P)), n: ($P | length),
        note: (if .mode == "all" then "; selected every suite (\($A | length)), because \(.reason)"
               else "; selected \($P | length) of \($A | length) suites, \(.reason): \($P | join(" "))" end)}' \
     "$TMP/suites.json" > "$TMP/suites.sel" 2>> "$LOGS/shell-suites.log" || return 1
   jq -r '.bats[]' "$TMP/suites.sel" > "$TMP/bats.sel" || return 1
   jq -r '.shtests[]' "$TMP/suites.sel" > "$TMP/shtests.sel" || return 1
   # As many lines as suites: none was lost on the way.
-  _ss_n="$(jq .n "$TMP/suites.sel")" && is_count "$_ss_n" && _ss_b="$(nlines "$TMP/bats.sel")" && _ss_s="$(nlines "$TMP/shtests.sel")" || return 1
-  [ $((_ss_b + _ss_s)) -eq "$_ss_n" ] || return 1
-  _ss_mode="$(jq -r .mode "$TMP/suites.sel")" && _ss_note="$(jq -r .note "$TMP/suites.sel")"
+  cat "$TMP/bats.sel" "$TMP/shtests.sel" > "$TMP/suites.got" && _ss_g="$(nlines "$TMP/suites.got")" &&
+    _ss_n="$(jq .n "$TMP/suites.sel")" && [ "$_ss_g" = "$_ss_n" ] && _ss_note="$(jq -r .note "$TMP/suites.sel")"
 }
 
 if want scripts; then

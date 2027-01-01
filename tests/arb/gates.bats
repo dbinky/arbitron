@@ -5799,12 +5799,12 @@ suites_run() {
   part
   [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
   [[ "$(gd scripts)" == *"selected every suite (3), because scripts/x.sh is gone at the head" ]]
-  # A name that is not UTF-8 stays as it is.
-  local bad=$'tests/arb/\xff.bats'
-  echo 'run true' > "$WORK/$bad"; change
-  LC_ALL=C part
-  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats $bad samples/s/c_test.sh" ]
-  [[ "$(gd scripts)" == *"selected every suite (4), because"*"not valid UTF-8" ]]
+  # A change that only an sh suite reaches: no bats suite runs.
+  set_base
+  echo 'echo more' >> "$WORK/samples/s/c_test.sh"; change
+  part
+  [ "$(suites_run)" = samples/s/c_test.sh ]
+  [[ "$(gd scripts)" == *"bats 0 suite(s), 1 sh test(s); selected 1 of 3 suites"* ]]
 }
 
 @test "part gate runs every shell suite when the selector fails" {
@@ -5833,6 +5833,7 @@ no suite|echo '{"mode":"some","reason":"r","suites":[]}'
 a suite that is not one|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/z.bats"]}'
 a suite twice|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/a.bats"]}'
 all, but not all|echo '{"mode":"all","reason":"r","suites":["tests/arb/a.bats"]}'
+half a character|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/\udcff.bats"]}'
 another mode|echo '{"mode":"few","reason":"r","suites":["tests/arb/a.bats"]}'
 no reason|echo '{"mode":"some","suites":["tests/arb/a.bats"]}'
 ROWS
@@ -5840,17 +5841,34 @@ ROWS
   echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/a.bats\"]}'" > "$LIB/shell-suites.sh"
   part
   [ "$(suites_run)" = tests/arb/a.bats ]
-  stub wc 'case "$(readlink /proc/self/fd/0)" in */shtests.sel) exit 1 ;; esac; exec "'"$T"'/bin/wc" "$@"'
+  local wc
+  for wc in 'exit 1' 'echo 0; exit' 'echo 08; exit'; do
+    stub wc 'case "$(readlink /proc/self/fd/0)" in *.sel|*.got) '"$wc"' ;; esac; exec "'"$T"'/bin/wc" "$@"'
+    part
+    echo "wc: $wc: $status $(suites_run): $(gd scripts) $stderr"
+    [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  done
+  rm "$T/stubs/wc"
+  # Or the names cannot be checked.
+  stub grep 'case "$1" in -qvxE) exit 2 ;; esac; exec "'"$T"'/bin/grep" "$@"'
   part
-  echo "wc: $status $(suites_run): $(gd scripts) $stderr"
   [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
-  stub wc 'case "$(readlink /proc/self/fd/0)" in */bats.sel) echo 0; exit ;; esac; exec "'"$T"'/bin/wc" "$@"'
-  part
-  echo "count: $status $(suites_run): $(gd scripts) $stderr"
-  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
-  rm "$T/stubs/wc" "$LIB/shell-suites.sh"
+  rm "$T/stubs/grep" "$LIB/shell-suites.sh"
   part
   [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  # A suite whose name is not plain: jq reads the first two and the answer's
+  # \udcff all as one name, and the third is refused by the same rule.
+  local name
+  for name in $'\xef\xbf\xbd|\\udcff' $'\xff|\\udcff' 'a b|a b'; do
+    printf '%s\n' "printf %s '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/${name#*|}.bats\"]}'" > "$LIB/shell-suites.sh"
+    echo 'run true' > "$WORK/tests/arb/${name%|*}.bats"; change
+    LC_ALL=C part
+    echo "$name: $(suites_run): $(gd scripts) $stderr"
+    [ "$(calls bats | grep -ac '^tests/arb/')" -eq 3 ]
+    [[ "$(suites_run)" == *"tests/arb/${name%|*}.bats"* ]]
+    [[ "$(gd scripts)" == *"selected every suite, because the name of one is not plain" ]]
+    rm "$WORK/tests/arb/${name%|*}.bats"
+  done
 }
 
 @test "part gate uses the selector it started with" {
