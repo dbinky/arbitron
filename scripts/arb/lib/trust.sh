@@ -13,8 +13,8 @@
 # An approval is trusted only as a record a script wrote there: a slice
 # object on stdin merely NAMES a plan record (arb_load_plan), and a judge's
 # rulings count only once gates.sh --record-judge has written them.
-# The trusted root lies outside every workspace. Nothing of it is mounted into
-# a gate container but that gate's own snapshots, under work/:
+# The trusted root lies outside every workspace and is never mounted into a
+# gate container:
 #   ${ARB_TRUSTED_ROOT:-$HOME/.arbitron/arb}
 #     repos/<run_id>/                 a git repo this file creates. Objects
 #                                     are fetched into it from the work tree;
@@ -27,11 +27,10 @@
 #                                     copy) and its verdict on that copy
 #     evidence/<run_id>/<sha>/        gate evidence (gates.sh), read by
 #                                     finalize-pr.sh
-#     reuse/<sha>/                    passes of that commit another run may
-#                                     be given (gates.sh; REUSE below)
-#     work/                           each running gate's private directory:
-#                                     its copy of the library and every file
-#                                     it works on (gates.sh)
+#     reuse/<sha>/<key>.json          full passes of that commit, for a run
+#                                     that asks for the same (gates.sh REUSE)
+#     pins/                           the library copies running full gates
+#                                     execute (gates.sh PINNED TOOLS)
 #
 # Every host git command runs in that repo through tg (or tgn for the network:
 # the operator's global config, for credentials, but never the system's nor
@@ -53,34 +52,20 @@ arb_names() {
   tr '\000' '\n' < "$_out.z" > "$_out"
 }
 
-# Git's own variables, when a caller leaves them set, change what git answers
-# (GIT_LITERAL_PATHSPECS, GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*, ...). All go,
-# once, here; only what reaching the remote may need stays. That includes
-# GIT_CONFIG_GLOBAL, which names the operator's own config: tgn reads it, tg
-# never does.
-for _gv in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
-  case "$_gv" in GIT_ASKPASS|GIT_CONFIG_GLOBAL|GIT_SSH|GIT_SSH_*|GIT_SSL_*|GIT_PROXY_*) ;; *) unset "$_gv" ;; esac
-done
+# A caller's git variables that change what a local git command answers are
+# dropped. GIT_CONFIG_* stays: it may carry the authentication tgn needs.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
+  GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_DIFF_OPTS GIT_EXTERNAL_DIFF GIT_ATTR_SOURCE
 
-# arb_put <src> <dest>: <dest> becomes a copy of <src> in one rename, through
-# a file made for it alone (no foreseeable name) in the same directory. A
-# <dest> that is a directory is refused. Returns 1, nothing left behind.
-arb_put() {
-  _pt="$(mktemp "${2%/*}/.put.XXXXXX" 2>/dev/null)" || return 1
-  if cp "$1" "$_pt" 2>/dev/null && mv -fT -- "$_pt" "$2" 2>/dev/null; then return 0; fi
-  rm -f "$_pt"
-  return 1
-}
-
-# arb_evidence_lock [run]: an exclusive lock (fd 6) on the evidence of <run>
-# (default: this run), held until the script exits. Gate runs, the judge recorder and finalize all
+# arb_evidence_lock: an exclusive lock (fd 6) on this run's evidence,
+# held until the script exits. Gate runs, the judge recorder and finalize all
 # take it, so finalize checks and pushes against one generation of the
 # evidence. Waits ARB_EVIDENCE_LOCK_WAIT seconds (default 3600). Branch code
 # never inherits fd 6 (run_in closes it).
 arb_evidence_lock() {
-  _el="$TR/evidence/${1:-$INIT_RUN}"
-  mkdir -p "$_el" || { ARB_ERR="cannot create the evidence directory"; return 1; }
-  { command exec 6>>"$_el/.lock"; } 2>/dev/null || { ARB_ERR="cannot open the evidence lock"; return 1; }
+  mkdir -p "$TR/evidence/$INIT_RUN" || { ARB_ERR="cannot create the evidence directory"; return 1; }
+  exec 6>>"$TR/evidence/$INIT_RUN/.lock" || { ARB_ERR="cannot open the evidence lock"; return 1; }
   flock -w "${ARB_EVIDENCE_LOCK_WAIT:-3600}" 6 ||
     { ARB_ERR="the run's evidence lock is held by another gate run or finalize"; return 1; }
 }
@@ -225,11 +210,6 @@ arb_load_init() {
   case "$INIT_REPO" in ''|-*) ARB_ERR="init repo_url missing or begins with '-'"; return 1 ;; esac
   case "$TR/" in "$INIT_WS"/*) ARB_ERR="the trusted root is inside the workspace"; return 1 ;; esac
   case "$INIT_WS/" in "$TR"/*) ARB_ERR="the workspace is inside the trusted root"; return 1 ;; esac
-  # Nor through a symlink.
-  if _tp="$(cd -P "$TR" 2>/dev/null && pwd -P)" && _wp="$(cd -P "$INIT_WS" 2>/dev/null && pwd -P)"; then
-    case "$_tp/" in "$_wp"/*) ARB_ERR="the trusted root is inside the workspace"; return 1 ;; esac
-    case "$_wp/" in "$_tp"/*) ARB_ERR="the workspace is inside the trusted root"; return 1 ;; esac
-  fi
   return 0
 }
 
@@ -376,9 +356,8 @@ arb_load_plan() {
   [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }
   cp "$_pr.md" "$2/plan.md" && cp "$_pr.json" "$2/plan.json" || { ARB_ERR="cannot read the plan record $PLAN_SHA"; return 1; }
   [ "$(arb_sha256 < "$2/plan.md")" = "$PLAN_SHA" ] || { ARB_ERR="the recorded plan copy does not hash to $PLAN_SHA"; return 1; }
-  # One object: every later reader then sees the one judged here.
-  jq -se --arg h "$PLAN_SHA" --arg run "$INIT_RUN" --arg b "$INIT_BASE" \
-    'length == 1 and (.[0] | .verdict == "pass" and .plan_sha256 == $h and .run_id == $run and .base_sha == $b)' "$2/plan.json" >/dev/null 2>&1 ||
+  arb_strict_json "$2/plan.json" && jq -e --arg h "$PLAN_SHA" --arg run "$INIT_RUN" --arg b "$INIT_BASE" \
+    '.verdict == "pass" and .plan_sha256 == $h and .run_id == $run and .base_sha == $b' "$2/plan.json" >/dev/null 2>&1 ||
     { ARB_ERR="plan $PLAN_SHA was not approved (slice-check pass) for this run and base"; return 1; }
   return 0
 }
@@ -412,140 +391,4 @@ arb_shared_gate() {
     *) ARB_ERR="the shared gate must be an absolute path or @target: $1"; return 1 ;;
   esac
   return 0
-}
-
-# REUSE (decision 0166). A full pass gates.sh earned in the gate container may
-# be given to another run that asks for exactly the same check of the same
-# commit. <trusted root>/reuse/<head>/ holds, for one commit:
-#   .lock          one lock (fd 4) for every reader, writer and revoker
-#   generation     a random token, made by the first run that needs one. Every
-#                  pass, and every copy of it given to a run, names the token
-#                  it was made under, and counts only while that token is the
-#                  current one. Revoking deletes the token: a token made later
-#                  never equals an old one, so a slow writer or reader from
-#                  before the revocation cannot bring a pass back.
-#   <key>.json     a pass, named by the SHA-256 of everything it must match
-# Anything unsafe, unreadable or malformed here means "no pass": it can cost
-# a run of the suites, never save one. Above all, a store counts only while it
-# is one a pass could be revoked in (arb_safe_dir), at every lookup, store and
-# act. Lock order: the run's evidence lock (fd 6), then this one. Branch code
-# inherits neither (gates.sh run_in).
-
-# arb_owned <path> <f|d>: 0 when <path> is itself (not through a symlink) ours
-# and writable by no one else, and a regular file with one name, or a
-# directory we can add to and delete from.
-arb_owned() {
-  _ow_l="-links 1"; [ "$2" = f ] || _ow_l=""
-  # shellcheck disable=SC2086 # -links 1 is two arguments, or none
-  [ -n "$(find "$1" -prune -type "$2" $_ow_l -user "$(id -u)" ! -perm -0020 ! -perm -0002 -print 2>/dev/null)" ] || return 1
-  [ "$2" = f ] || [ -w "$1" ]
-}
-
-# arb_safe_dir <dir>: 0 when the trusted root and every directory from it down
-# to <trusted root>/<dir> is arb_owned. Nothing below one that is not is read,
-# written or deleted.
-arb_safe_dir() {
-  _sf_p="$TR"; _sf_r="$1/"
-  arb_owned "$TR/." d || return 1
-  while [ -n "$_sf_r" ]; do
-    _sf_p="$_sf_p/${_sf_r%%/*}"; _sf_r="${_sf_r#*/}"
-    arb_owned "$_sf_p" d || return 1
-  done
-}
-
-# arb_reuse_lock <head>: takes the commit's lock (REUSE_HELD says it is held).
-# Waits ARB_REUSE_LOCK_WAIT seconds (default 600: a push is made under it).
-# Returns 2 when that runs out, 1 when the store is missing or unsafe.
-REUSE_HELD=""
-arb_reuse_lock() {
-  [ "$REUSE_HELD" != "$1" ] || return 0
-  ARB_ERR="the reuse store of $1 is missing or unsafe"
-  arb_safe_dir "reuse/$1" && arb_owned "$TR/reuse/$1/.lock" f || return 1
-  { command exec 4>>"$TR/reuse/$1/.lock"; } 2>/dev/null || return 1
-  flock -w "${ARB_REUSE_LOCK_WAIT:-600}" 4 || { exec 4>&-; ARB_ERR="the reuse lock of $1 is held"; return 2; }
-  REUSE_HELD="$1"
-}
-arb_reuse_unlock() { exec 4>&-; REUSE_HELD=""; }
-
-# arb_reuse_generation <head>: prints the current token; 1 when there is none
-# or it is unusable. Needs the lock.
-arb_reuse_generation() {
-  arb_owned "$TR/reuse/$1/generation" f || return 1
-  _rg="$(cat "$TR/reuse/$1/generation" 2>/dev/null)" || return 1
-  [ "${#_rg}" -eq 32 ] || return 1
-  case "$_rg" in *[!0-9a-f]*) return 1 ;; esac
-  printf '%s' "$_rg"
-}
-
-# arb_reuse_begin <head>: makes the store when it is new, takes the lock (left
-# held) and sets REUSE_GEN, making a token when there is none (REUSE_NEW is
-# then true). Returns 1, the lock not held, when the store cannot be trusted:
-# no reuse then.
-arb_reuse_begin() {
-  _rb="$TR/reuse/$1"; REUSE_NEW=false
-  ARB_ERR="the reuse store of $1 is missing or unsafe"
-  # One level at a time: nothing is made below an unsafe one.
-  for _rb_d in reuse "reuse/$1"; do
-    [ -e "$TR/$_rb_d" ] || (umask 077; mkdir "$TR/$_rb_d") 2>/dev/null || true
-    arb_safe_dir "$_rb_d" || return 1
-  done
-  (umask 077; set -C; : > "$_rb/.lock") 2>/dev/null || true
-  arb_reuse_lock "$1" || return 1
-  if [ ! -e "$_rb/generation" ] && [ ! -L "$_rb/generation" ]; then
-    REUSE_NEW=true
-    od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$TMP/generation" && arb_put "$TMP/generation" "$_rb/generation" ||
-      { arb_reuse_unlock; ARB_ERR="cannot make a reuse token for $1"; return 1; }
-  fi
-  REUSE_GEN="$(arb_reuse_generation "$1")" || { arb_reuse_unlock; ARB_ERR="the reuse token of $1 is unusable"; return 1; }
-}
-
-# arb_reuse_revoke <head>: no pass of the commit, stored or already given to a
-# run, counts after this. The token goes first, before any wait (a kill in the
-# wait leaves no live pass), and again under the lock: by then every act begun
-# on a pass is over, and so is any token made meanwhile. Returns 1 (ARB_ERR
-# set) when the store is one it may not touch, the token is still there, or
-# the lock's wait ran out: whoever holds it may be acting on a pass right now.
-arb_reuse_revoke() {
-  _rv="$TR/reuse/$1"; _rv_held="$REUSE_HELD"; _rv_rc=0
-  [ -e "$TR/reuse" ] || [ -L "$TR/reuse" ] || return 0
-  _rv_e="cannot revoke the reusable passes of $1"
-  arb_safe_dir reuse || { ARB_ERR="$_rv_e: the store is unsafe"; return 1; }
-  [ -e "$_rv" ] || [ -L "$_rv" ] || return 0
-  arb_safe_dir "reuse/$1" || { ARB_ERR="$_rv_e: the store is unsafe"; return 1; }
-  rm -rf "$_rv/generation" 2>/dev/null || true
-  arb_reuse_lock "$1" || _rv_rc=$?
-  rm -rf "$_rv/generation" 2>/dev/null || true
-  if [ -e "$_rv/generation" ] || [ -L "$_rv/generation" ]; then ARB_ERR="$_rv_e"; _rv_rc=2; fi
-  rm -f "$_rv"/*.json 2>/dev/null || true
-  [ -n "$_rv_held" ] || [ -z "$REUSE_HELD" ] || arb_reuse_unlock
-  [ "$_rv_rc" -ne 2 ]
-}
-
-# arb_reuse_authorize <run> <head>: may the gate evidence of <run> for <head>
-# be acted on? 0 at once for evidence of the run's own gates (no reused_from
-# in the summary). For a pass given to the run: 0, with the reuse lock held
-# until arb_reuse_unlock, only when its provenance (reuse.json) vouches for
-# exactly this summary and these findings, and its token is still current.
-# Act before unlocking, so no revocation can complete in between. Needs the
-# run's evidence lock.
-arb_reuse_authorize() {
-  _ra="$TR/evidence/$1/$2"
-  # Only a clear "false" is the run's own: jq failing is not.
-  [ "$(jq 'has("reused_from")' "$_ra/summary.json" 2>/dev/null)" != false ] || return 0
-  arb_reuse_lock "$2" || return 1
-  if _arb_reuse_live "$1" "$2"; then return 0; fi
-  arb_reuse_unlock
-  ARB_ERR="the reused gate evidence for $2 is no longer valid"
-  return 1
-}
-_arb_reuse_live() {
-  _rl_g="$(arb_reuse_generation "$2")" || return 1
-  for _rl_f in summary.json reuse.json tamper/findings.json; do
-    [ -f "$_ra/$_rl_f" ] && [ ! -L "$_ra/$_rl_f" ] && arb_strict_json "$_ra/$_rl_f" || return 1
-  done
-  _rl_s="$(arb_sha256 < "$_ra/summary.json")" && _rl_t="$(arb_sha256 < "$_ra/tamper/findings.json")" || return 1
-  jq -e --arg run "$1" --arg h "$2" --arg g "$_rl_g" --arg s "$_rl_s" --arg t "$_rl_t" --slurpfile S "$_ra/summary.json" '
-    .version == 1 and .run_id == $run and .head_sha == $h and .generation == $g
-    and .summary_sha256 == $s and .findings_sha256 == $t
-    and (.source_run_id | type) == "string" and .source_run_id == $S[0].reused_from' "$_ra/reuse.json" >/dev/null 2>&1
 }

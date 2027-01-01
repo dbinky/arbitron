@@ -27,7 +27,7 @@ isolate_path() {
   for c in sh bash dash env cat sed awk gawk mawk grep tr date mkdir rm rmdir mktemp dirname basename \
            sort uniq wc head tail cut git jq find diff cp mv ls touch chmod comm tee xargs \
            sleep printf test expr od flock readlink realpath stat cmp ln true false id kill ps \
-           uname nproc seq sha256sum shasum perl setsid mkfifo timeout; do
+           uname nproc seq sha256sum shasum perl python3 setsid mkfifo timeout; do
     p="$(command -v "$c" 2>/dev/null)" || continue
     case "$p" in /*) ln -sf "$p" "$T/bin/$c" ;; esac
   done
@@ -94,7 +94,6 @@ approve_plan() {
 container_engine() {
   unset ARB_GATE_RUNNER
   export ARB_GATE_IMAGE=arb-gate:test
-  [ -e "$T/bin/python3" ] || ln -s "$(PATH="${ORIG_PATH:-/usr/bin:/bin}" command -v python3)" "$T/bin/python3"
   printf 'sha256:%064d\n' 1 > "$T/image.id"
   stub docker 'case "$1" in
   image) cat "'"$T"'/image.id" ;;
@@ -110,30 +109,3 @@ container_engine() {
 esac'
 }
 container_runs() { calls docker | grep -c '^run ' || true; }
-
-# gate_repo <work>: commits a small Go package with a root test on the work
-# tree's branch, stubs go and gofmt to pass on it, and installs the shared
-# tamper gate, so gate_run can earn a real pass there.
-gate_repo() {
-  mkdir -p "$1/pkg" "$ARB_TRUSTED_ROOT/bin"
-  cp "$BATS_TEST_DIRNAME/../../samples/_lib/tamper-gate.sh" "$ARB_TRUSTED_ROOT/bin/tamper-gate.sh"
-  printf 'package pkg\n\nfunc A() {}\n' > "$1/pkg/a.go"
-  printf 'package pkg\n\nimport "testing"\n\nfunc TestRoot(t *testing.T) {\n\tA()\n}\n' > "$1/pkg/a_test.go"
-  git -C "$1" add -A; git -C "$1" commit -q -m "add pkg"
-  printf '# a plan\n' > "$T/gate-plan.md"
-  stub gofmt 'exit 0'
-  stub go 'p=example.com/m/pkg
-case "$1" in
-  list) echo "$p" ;;
-  test) printf "{\"Action\":\"pass\",\"Package\":\"%s\",\"Test\":\"TestRoot\"}\n{\"Action\":\"pass\",\"Package\":\"%s\"}\n" "$p" "$p" ;;
-esac'
-}
-# gate_run <init-json> <scope-json> [args...]: gates.sh for that run, which
-# approves $T/gate-plan.md with the scope; prints its stdout.
-gate_run() {
-  local ph
-  ph="$(approve_plan "$T/gate-plan.md" "$(jq -r .base_sha <<< "$1")" "$(jq -nc --argjson s "$2" \
-    '{scope_paths: $s, root_tests: [{dir: "pkg", name: "TestRoot"}], entry_point: "A"}')" "$(jq -r .run_id <<< "$1")")"
-  jq -nc --argjson i "$1" --arg p "$ph" '{init: $i, slice: {plan_sha256: $p}}' |
-    sh "$LIB/gates.sh" --init-key init --slice-key slice "${@:3}" 2>> "$T/gate-run.err"
-}

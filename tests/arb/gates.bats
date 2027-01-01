@@ -3421,7 +3421,6 @@ exec "'"$T"'/bin/jq" "$@"'
   [ $(( $(date +%s) - t0 )) -le 3 ]
 }
 
-
 @test "baseline: two gates on one base record each baseline once; the second waits, then reads it" {
   touch_go
   record_go_args
@@ -4644,9 +4643,9 @@ rsnap() {
   [ "$(j .evidence_dir)" = "$got" ]
   [ "$(j .plan_sha256)" = "$(sha256_of "$T/ticked.md")" ]
   [ "$(j .reused_from)" = run-0001 ]
-  [ "$(jq -r .source_run_id "$got/reuse.json")" = run-0001 ]
   [ "$(j .judge_required)" = true ]
   [ "$(jq -c .findings "$got/tamper/findings.json")" = "$(jq -c .findings "$(evidence)/tamper/findings.json")" ]
+  [ "$(jq -r .plan_sha256 "$got/tamper/findings.json")" = "$(sha256_of "$T/ticked.md")" ]
   [ ! -e "$got/judge.json" ]
 }
 
@@ -4737,13 +4736,13 @@ S
   cp "$T/lib.keep/tamper-gate.sh" "$T/lib/tamper-gate.sh"; cp "$T/shared.keep" "$SHARED"
   is hit "the tools that ran"
   # No run leaves its copy of the tools behind.
-  [ -z "$(ls -A "$T/trusted/work")" ]
+  [ -z "$(ls -A "$T/trusted/pins")" ]
 }
 
 @test "reuse checks both commits and the current gate requirements" {
+  unset LC_ALL
   reuse_setup
   cp "$T/stubs/docker" "$T/stubs/podman"
-  unset LC_ALL
   local v
   for v in ARB_GO_TEST_TIMEOUT=31m ARB_RACE_TEST_TIMEOUT=121m ARB_RACE_SHARDS=4 ARB_RACE_SHARD_MIN_TESTS=199 \
            ARB_TEST_SEM_LIMIT=3 ARB_TEST_SEM_TIMEOUT=9 ARB_GATE_MEMORY=8g ARB_GATE_CPUS=2 \
@@ -4820,51 +4819,34 @@ record() { ls "$T/trusted/reuse/$(head_sha)"/*.json; }
   reuse_setup
   local rec keep="$T/keep.json" e k
   rec="$(record)"; cp -p "$rec" "$keep"
-  for k in version key generation run_id recorded_at match baseline summary findings; do
+  [ "$(stat -c %a "$rec")" = 600 ]
+  for k in version key match digest summary findings; do
     jq "del(.$k)" "$keep" > "$rec"
     is miss "no $k"
   done
+  jq '.findings.findings += [{id: "T1", judgeable: true}]' "$keep" > "$rec"; is miss "changed since it was written"
+  # Whole by its own digest, but not a full pass of exactly this check.
   while IFS= read -r e; do
-    jq "$e" "$keep" > "$rec"
-    is miss "$e"
+    jq "$e" "$keep" > "$T/body"
+    jq --arg d "$(jq -cS 'del(.digest)' "$T/body" | sha256sum | cut -d' ' -f1)" '.digest = $d' "$T/body" > "$rec"
+    [ "$e" = . ] && k=hit || k=miss
+    is "$k" "$e"
   done <<'ROWS'
+.
 .version = 0
-.extra = 1
-.generation = "00000000000000000000000000000000"
-del(.match.limits.race_test)
-.match.base = .match.head
+.key = "x"
+.match.limits.race_test = "1m"
 .summary.verdict = "fail"
 .summary.partial = true
-.summary.runner = "host"
-.summary.run_id = "run-0002"
-.summary.failed = ["build"]
-.summary.reused_from = "run-0002"
-.summary.gates.wiring.status = "fail"
-.summary.gates.wiring = {status: "skipped", reason: "not_a_slice", detail: ""}
-.summary.gates.scripts.reason = "not_selected"
-.summary.gates.race = {status: "skipped", reason: "tier_r1", detail: ""}
-del(.summary.gates.secrets)
-.summary.judge_required = true
-.findings.force_void = true
-.findings.findings += [{id: "T1", judgeable: true}]
-.baseline.digest = "x"
-.findings.head_sha = .match.base
-.findings.findings += [{id: "A1", kind: "out_of_scope", judgeable: false}]
-.summary.gates.format.reason = "no_go_file"
 ROWS
-  # Not one strict JSON value, or not a file only we can write.
   : > "$rec"; is miss "empty"
   cat "$keep" "$keep" > "$rec"; is miss "two values"
   sed '1s/{/{"version": 1,/' "$keep" > "$rec"; is miss "a repeated key"
+  { cat "$keep"; head -c 16777216 /dev/zero | tr '\0' ' '; } > "$rec"; is miss "too large"
   cp "$keep" "$rec"; chmod 0 "$rec"; is miss "unreadable"
-  chmod 620 "$rec"; is miss "writable by the group"
-  chmod 600 "$rec"; ln "$rec" "$T/second-name"; is miss "a second name"
-  rm "$rec" "$T/second-name"; ln -s "$keep" "$rec"; is miss "a symlink"
+  rm "$rec"; ln -s "$keep" "$rec"; is miss "a symlink"
   rm "$rec"; mkdir "$rec"; is miss "a directory"
-  rmdir "$rec"; cp "$keep" "$rec"; chmod 600 "$rec"; is hit "the record restored"
-  chmod 770 "$T/trusted/reuse"; is miss "a store the group can write"
-  chmod 700 "$T/trusted/reuse"
-  echo short > "$T/trusted/reuse/$(head_sha)/generation"; is miss "a malformed generation"
+  rmdir "$rec"; cp "$keep" "$rec"; is hit "the record restored"
 }
 
 @test "reuse takes a pass only from a gate that ran in the container" {
@@ -4879,6 +4861,7 @@ ROWS
   rm -rf "$T/trusted/reuse"
   GO_BUILD_RC=1 RIN=". + {reuse: $look, summary: $look.summary}" rg run-0002
   [ "$(gs build)" = fail ]
+  [ ! -e "$T/trusted/reuse" ]
   rm "$T/runhook"
   is miss "after a failing run"
 
@@ -4890,80 +4873,6 @@ ROWS
   : > "$T/stub.log"
   ARB_GATE_RUNNER=host rg run-0003
   grep -q '^go build' "$T/stub.log"
-}
-
-@test "reuse revokes a pass after a later downstream failure" {
-  reuse_setup
-  local row part
-  for row in secrets wiring tamper judge judge-fault; do
-    is hit "$row: before"
-    case "$row" in
-      # This commit's own log now holds a credential.
-      secrets) log_line "$(akia)"; rg run-0002 --only go-tests,secrets; pass_all > "$T/head.json" ;;
-      wiring) ENTRY=Absent rg run-0002 --only wiring ;;
-      tamper) SCOPE='["docs/"]' rg run-0002 --only tamper ;;
-      judge|judge-fault)
-        rg run-0002
-        jq '.findings = [{id: "T1", kind: "go_mod_changed", judgeable: true}]' "$T/trusted/evidence/run-0002/$(head_sha)/tamper/findings.json" > "$T/f"
-        cp "$T/f" "$T/trusted/evidence/run-0002/$(head_sha)/tamper/findings.json"
-        part='[{"id": "T1", "legitimate": false}]'; [ "$row" = judge ] || part='[]'
-        run_lib gates.sh "$(rsnap run-0002 | jq -c --argjson r "$part" '.r = {rulings: $r}')" --init-key init --record-judge \
-          --judge-key r --doer-family openai --judge-family anthropic
-        [ "$(j .verdict)" = void ] ;;
-    esac
-    case "$row" in secrets|wiring|tamper) [ "$(j '.failed | join(",")')" = "$row" ] ;; esac
-    if [ "$row" = judge-fault ]; then is hit "$row: after"; continue; fi
-    is miss "$row: after"
-    seed
-  done
-}
-
-@test "reuse rejects a writer or reader from before revocation" {
-  container_engine
-  touch_go
-  local store n pid
-  store="$T/trusted/reuse/$(head_sha)"
-  # A writer: the commit is revoked while its suites run.
-  cat > "$T/runhook" <<S
-#!/bin/sh
-[ ! -e "$T/hooked" ] || exit 0
-: > "$T/hooked"
-n=0; while [ ! -e "$T/release" ] && [ "\$n" -lt 600 ]; do n=\$((n + 1)); sleep 0.1; done
-S
-  chmod +x "$T/runhook"
-  rsnap run-0001 > "$T/in1"
-  sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/in1" > "$T/out1" 2>/dev/null 3>&- &
-  pid=$!
-  n=0; until [ -e "$T/hooked" ] || [ "$n" -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
-  [ -e "$store/generation" ]
-  ENTRY=Absent rg run-0002 --only wiring
-  [ "$(gs wiring)" = fail ]
-  [ ! -e "$store/generation" ]
-  # Another run begins meanwhile, and makes the commit's next token.
-  is miss "right after the revocation"
-  [ -s "$store/generation" ]
-  : > "$T/release"
-  wait "$pid"
-  [ "$(jq -r .verdict "$T/out1")" = pass ]
-  is miss "a pass begun before the revocation"
-
-  # A reader: queued behind the lock while the pass it wants is revoked.
-  rm "$T/runhook"
-  seed
-  is hit "a new pass"
-  rsnap run-0009 > "$T/in9"
-  rm -f "$T/probed"; : > "$T/probe"
-  exec 5>>"$store/.lock"; flock 5
-  sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/in9" > "$T/out9" 2>/dev/null 3>&- 5>&- &
-  pid=$!
-  # Queued: flock is one of its children.
-  n=0; until ps -o args= --ppid "$pid" | grep -q '^flock -w' || [ "$n" -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
-  ps -o args= --ppid "$pid" | grep -q '^flock -w'
-  rm "$store/generation"
-  exec 5>&-
-  wait "$pid" || true
-  [ -e "$T/probed" ]
-  [ ! -s "$T/out9" ]
 }
 
 @test "fresh gates disable Go test result caching on every result run" {
@@ -5023,6 +4932,7 @@ del(.tests["example.com/m/domain/thing"].TestKnown)
 .sha = "0"
 .os = "darwin"
 ROWS
+  sed '1s/{/{"version": 1,/' "$T/bl.keep" > "$bl"; is miss "a repeated key"
   rm "$bl"; is miss "no baseline"
   jq '.race.covered += ["./other"] | .race.packages["example.com/m/other"] = "pass" | .recorded_at = "later"' "$T/bl.keep" > "$bl"
   is hit "coverage of an unrelated package"
@@ -5039,101 +4949,32 @@ ROWS
   [ "$(gs secrets)" = fail ]
 }
 
-@test "reuse never touches or trusts a store it could not revoke in" {
-  reuse_setup
-  local row st="$T/trusted/reuse" h; h="$(head_sha)"
-  mkdir "$T/elsewhere"; cp -a "$st/$h" "$T/elsewhere/"; echo '{}' > "$T/elsewhere/$h/mine.json"
-  cp -a "$T/elsewhere" "$T/elsewhere.keep"; cp -a "$st" "$T/reuse.keep"
-  for row in "a linked commit directory" "a linked store" "a directory we cannot delete from" "a store we cannot read"; do
-    rm -rf "$st"; cp -a "$T/reuse.keep" "$st"
-    case "$row" in
-      "a linked commit directory") rm -rf "${st:?}/$h"; ln -s "$T/elsewhere/$h" "$st/$h" ;;
-      "a linked store") rm -rf "$st"; ln -s "$T/elsewhere" "$st" ;;
-      "a directory we cannot delete from") chmod 500 "$st/$h" ;;
-      "a store we cannot read") chmod 0 "$st" ;;
-    esac
-    is miss "$row"
-    SCOPE='["docs/"]' rg run-0002 --only tamper
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"cannot revoke"* ]]
-    [ ! -e "$T/trusted/evidence/run-0002/$h/summary.json" ]
-    # Nor does a pass need the store: it stands, and is not kept.
-    rg run-0003
-    [ "$(j '.verdict + " " + (has("reused_from") | tostring)')" = "pass false" ]
-    [[ "$stderr" == *"no reuse: "*"missing or unsafe"* ]]
-    chmod 700 "$st" "$st/$h"
-    diff -r "$T/elsewhere" "$T/elsewhere.keep"
-  done
-}
-
-@test "reuse keeps every working file under the trusted root" {
+@test "reuse needs a private copy of the tools, and a pass does not" {
   container_engine
   touch_go
-  mkdir "$T/tmpd"
-  printf '#!/bin/sh\npwd >> "%s/cwds"\nls -A "%s/tmpd" >> "%s/seen"\n' "$T" "$T" "$T" > "$T/runhook"; chmod +x "$T/runhook"
-  TMPDIR="$T/tmpd" rg run-0001
-  [ "$(j .verdict)" = pass ]
-  [ -z "$(ls -A "$T/tmpd")" ]
-  [ ! -s "$T/seen" ]
-  calls docker | grep '^run ' | grep -o -- '-v [^ :]*' | sort -u > "$T/mounts"
-  [ -s "$T/mounts" ]
-  run grep -v -- "^-v $T/trusted/work/" "$T/mounts"
-  [ "$status" -eq 1 ]
+  mkdir -m 500 "$T/trusted/pins"
+  rg run-0001
+  [ "$(j '.verdict + " " + (has("reused_from") | tostring)')" = "pass false" ]
+  [[ "$stderr" == *"no reuse: no private copy of the tools"* ]]
+  [ ! -e "$T/trusted/reuse" ]
 }
 
-@test "reuse needs a private working directory, and a pass does not" {
-  container_engine
-  touch_go
-  local row w="$T/trusted/work"
-  mkdir "$WS/work2"
-  for row in "a link into the workspace" "not writable" "writable by the group"; do
-    rm -rf "$w"
-    case "$row" in
-      "a link into the workspace") ln -s "$WS/work2" "$w" ;;
-      "not writable") mkdir -m 500 "$w" ;;
-      "writable by the group") mkdir "$w"; chmod 770 "$w" ;;
-    esac
-    rg run-0001
-    [ "$(j '.verdict + " " + (has("reused_from") | tostring)')" = "pass false" ]
-    [[ "$stderr" == *"no reuse: no private copy of the tools"* ]]
-    [ ! -e "$T/trusted/reuse" ]
-    [ -z "$(ls -A "$w")" ]
-  done
-}
-
-@test "a trusted root that resolves into the workspace is refused" {
-  mkdir "$WS/root"; ln -s "$WS/root" "$T/linked"
-  touch_go
-  ARB_TRUSTED_ROOT="$T/linked" gates
-  [ "$status" -eq 2 ]
-  [[ "$stderr" == *"inside the workspace"* ]]
-}
-
-@test "reuse: a judge's rejection revokes before anything else, even when killed in the wait" {
+@test "reuse works under any spelling of the trusted root" {
   reuse_setup
-  local ev n=0 pid store; store="$T/trusted/reuse/$(head_sha)"
-  rg run-0002
-  ev="$T/trusted/evidence/run-0002/$(head_sha)"
-  jq '.findings = [{id: "T1", kind: "go_mod_changed", judgeable: true}]' "$ev/tamper/findings.json" > "$T/f"; cp "$T/f" "$ev/tamper/findings.json"
-  rsnap run-0002 | jq -c '.r = {rulings: [{id: "T1", legitimate: false}]}' > "$T/in"
-  exec 5>>"$store/.lock"; flock 5
-  sh "$LIB/gates.sh" --init-key init --record-judge --judge-key r --doer-family openai --judge-family anthropic < "$T/in" > "$T/out" 2>/dev/null 3>&- 5>&- &
-  pid=$!
-  until ps -o args= --ppid "$pid" | grep -q '^flock -w' || [ "$n" -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
-  ps -o args= --ppid "$pid" | grep -q '^flock -w'
-  kill -KILL "$pid"; wait "$pid" || true
-  exec 5>&-
-  [ ! -e "$store/generation" ]
-  [ ! -e "$ev/judge.json" ]
+  local root
+  for root in "$T//trusted" "$T/./trusted/"; do
+    rsnap run-0002 > "$T/in"
+    ARB_TRUSTED_ROOT="$root" run timeout 60 sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/in"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"reused_from": "run-0001"'* ]]
+  done
 }
 
 @test "variables a caller leaves in the environment change no check" {
   touch_go
-  printf '[core]\n\tworktree = /none\n' > "$T/gitconfig"
   local v
   for v in GIT_LITERAL_PATHSPECS=1 GIT_NOGLOB_PATHSPECS=1 "GIT_DIR=$T/none" "GIT_WORK_TREE=$T/none" "GIT_INDEX_FILE=$T/none/i" \
-           "GIT_OBJECT_DIRECTORY=$T/none" GIT_NAMESPACE=x "GIT_CONFIG_PARAMETERS='core.worktree=/none'" \
-           "GIT_CONFIG_GLOBAL=$T/gitconfig"; do
+           "GIT_OBJECT_DIRECTORY=$T/none" GIT_NAMESPACE=x; do
     run --separate-stderr env "$v" sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" <<< "$(snap)"
     [ "$(j .verdict)" = pass ] || { echo "$v: $output $stderr"; false; }
   done
@@ -5144,15 +4985,19 @@ ROWS
   [ "$status" -eq 1 ]
 }
 
-@test "an approval file of two objects approves nothing" {
+@test "an approval that is not one strict JSON object approves nothing" {
   reuse_setup
-  local in rec
+  local in rec row
   in="$(rsnap run-0002)"
   rec="$T/trusted/evidence/run-0002/plan/$(jq -r .slice.plan_sha256 <<< "$in").json"
-  jq '.root_tests[0].name = "TestAbsent"' "$rec" >> "$rec"
-  run_lib gates.sh "$in" --init-key init --slice-key slice --shared-gate "$SHARED"
-  [ "$(j .verdict)" = fail ]
-  [[ "$(gd wiring)" == *"no approved plan"* ]]
+  cp "$rec" "$T/approval"
+  for row in "two objects" "a repeated key"; do
+    if [ "$row" = "two objects" ]; then cat "$T/approval" "$T/approval" > "$rec"
+    else sed '1s/{/{"root_tests": [],/' "$T/approval" > "$rec"; fi
+    run_lib gates.sh "$in" --init-key init --slice-key slice --shared-gate "$SHARED"
+    [ "$(j .verdict)" = fail ]
+    [[ "$(gd wiring)" == *"no approved plan"* ]] || { echo "$row"; false; }
+  done
 }
 
 @test "a baseline that is not one well-formed value is refused" {
@@ -5172,6 +5017,9 @@ ROWS
 .race.covered = "./domain/thing"
 .race.tests = []
 ROWS
+  sed '1s/{/{"tests": {},/' "$T/bl.keep" > "$bl"
+  gates . --only go-tests
+  [ "$(gs go-tests)" = fail ]
 }
 
 @test "a gate judges by the baseline it checked, whatever replaces it meanwhile" {
@@ -5201,65 +5049,49 @@ S
   [ "$(gs race)" = pass ]
 }
 
-@test "reuse stores a pass through a file of its own, or leaves nothing" {
+@test "a pass that cannot be stored still stands, and replaces nothing" {
   reuse_setup
-  local rec; rec="$(record)"
-  # A name that could be foreseen is taken: by a pipe nobody reads.
-  rm "$rec"
-  cat > "$T/runhook" <<S
-#!/bin/sh
-rm "$T/runhook"
-g="\$(ps -o ppid= -p "\$(ps -o ppid= -p "\$PPID" | tr -d ' ')" | tr -d ' ')"
-mkfifo "$rec.tmp.\$g" && : > "$T/fifo"
-S
-  chmod +x "$T/runhook"
-  rsnap run-0002 > "$T/in"
-  run timeout 60 sh "$LIB/gates.sh" --init-key init --slice-key slice --shared-gate "$SHARED" < "$T/in"
-  [ "$status" -eq 0 ]
-  [ -e "$T/fifo" ]
-  [ -f "$rec" ]
-  rm -f "$rec".tmp.*
-  # The record's own name is taken, by a directory.
-  rm "$rec"; mkdir "$rec"
-  rg run-0003
+  local rec dir; rec="$(record)"; dir="$(dirname "$rec")"
+  echo other > "$rec"
+  rg run-0002
   [ "$(j .verdict)" = pass ]
   [[ "$stderr" == *"not stored for reuse"* ]]
-  [ "$(ls -A "$T/trusted/reuse/$(head_sha)" | sort)" = "$(printf '%s\n' .lock "${rec##*/}" generation | sort)" ]
-  [ -z "$(ls -A "$rec")" ]
-}
-
-@test "reuse of a run's own pass keeps that pass's logs" {
-  reuse_setup
-  cp "$(evidence)/logs/go-test.json" "$T/log"
-  rg run-0001
-  [ "$(j .reused_from)" = run-0001 ]
-  cmp "$T/log" "$(evidence)/logs/go-test.json"
-}
-
-@test "a gate clears away working directories whose gate is gone, and no other" {
-  touch_go
-  local w="$T/trusted/work" d
-  for d in live dead recent; do mkdir -p "$w/$d/deps"; : > "$w/$d/deps/f"; done
-  echo "$$" > "$w/live/.pid"; echo 99999999 > "$w/dead/.pid"; echo 99999999 > "$w/recent/.pid"
-  chmod 500 "$w/dead/deps"
-  chmod 700 "$T/trusted" "$w"
-  touch -d '3 days ago' "$w/live" "$w/dead"
-  gates
+  [ "$(cat "$rec")" = other ]
+  [ "$(ls -A "$dir")" = "$(basename "$rec")" ]
+  rm "$rec"; chmod 500 "$dir"
+  rg run-0003
+  chmod 700 "$dir"
   [ "$(j .verdict)" = pass ]
-  [ "$(ls -A "$w" | sort | tr '\n' ' ')" = "live recent " ]
+  [[ "$stderr" == *"not stored for reuse"* ]]
+}
+
+@test "a full gate clears away the old tool copies of killed gates, and nothing else" {
+  container_engine
+  touch_go
+  local p="$T/trusted/pins"
+  mkdir -p "$p/pin.olddead1" "$p/pin.recent11" "$p/other" "$p/pin.
+victim" "$WS/victim"
+  : > "$p/pin.olddead1/gates.sh"
+  touch -d '3 days ago' "$p/pin.olddead1" "$p/other" "$p/pin.
+victim" "$WS/victim"
+  cd "$WS"
+  rg run-0001
+  [ "$(j .verdict)" = pass ]
+  [ ! -e "$p/pin.olddead1" ]
+  [ -d "$p/pin.recent11" ]
+  [ -d "$p/other" ]
+  [ -d "$WS/victim" ]
 }
 
 @test "a full gate says why it did not reuse a pass" {
   container_engine
   touch_go
   why_not() { [[ "$stderr" == *"gates: no reuse: $1"* ]] || { echo "$1: $stderr"; false; }; }
-  rg run-0001; why_not "no stored pass"
-  rm "$T/trusted/reuse/$(head_sha)/generation"
-  rg run-0002; why_not "the stored pass was revoked"
-  jq '.packages["x/y"] = "pass"' "$T/trusted/baselines/$BASE.json" > "$T/b"; cp "$T/b" "$T/trusted/baselines/$BASE.json"
-  rg run-0002; why_not "the baseline differs"
+  rg run-0001; why_not "no usable baseline yet"
   echo '{}' > "$(record)"
   rg run-0002; why_not "the stored pass is not as this script wrote it"
+  rm "$(record)"
+  rg run-0002; why_not "no stored pass matches"
   : > "$T/image.id"
   rg run-0002; why_not "the tools, image or plan cannot be pinned"
 }

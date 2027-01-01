@@ -11,11 +11,10 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
    its workspace, could still forge a record there. The scripts cannot close
    this. It belongs to the agent sandbox, which confines writes to
    `{{workspace}}`, and to deployment, which can run the script nodes as
-   another user. Since decision 0166 a forged pass would outlast its run: any
-   later run asking for the same check of that commit would be given it.
-   An agent that can write to `/tmp` as well cannot reach a pass: a gate works
-   only under `<trusted root>/work/`. The other scripts (`slice-check.sh`,
-   `finalize-pr.sh`, the dispatcher) still stage their files under `TMPDIR`.
+   another user. The same holds for a running gate's working files under
+   `TMPDIR`: a process that can write another gate's files there can change its
+   result. Since decision 0166 a pass forged or changed in either way can be
+   given to any later run that asks for the same check of the same commit.
 2. **A slice object can name any approved plan record of its own run.**
    Records are kept per run, not per slice node. A doer who can plant a
    variable could therefore point the gates at a different plan that
@@ -94,10 +93,10 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     wins. A flaky failure recorded at the base excuses that failure for all of
     those runs. Replacing a baseline is an operator action (`--replace`), and
     a record may only be made for the init base or the target tip.
-    A reused pass (decision 0166) is likewise shared by every run that asks for
-    the same check of the same commit: a suite that passed by luck once is not
-    run again. The versions of the host's own tools (git, jq, perl) and the
-    contents of the module and npm caches are not part of what must match.
+    A reused pass (decision 0166) is likewise shared: a suite that passed by
+    luck once is not run again for the same check of the same commit. The
+    host's own tools (git, jq, perl), its git configuration and the contents of
+    the module and npm caches are not part of what must match.
 14. **Non-slice runs cannot pass.** The tamper gate needs an approved plan,
     and wiring is never skippable at finalize. This fails closed. An ARB flow
     without slices would need its own contract.

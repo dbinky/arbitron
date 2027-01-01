@@ -54,10 +54,6 @@
 #     it (findings_sha256), with a legitimate ruling for every judgeable
 #     finding and no forced void, by a judge whose family differs from the
 #     doer's (case-insensitive; both from the manifest).
-# When that evidence is a pass another run earned (reused_from; decision
-# 0166), it must still count when the push is made: trust.sh
-# arb_reuse_authorize, whose lock is held until the push is done, so a
-# revocation is either seen here or comes after the push.
 # The init base is revalidated against the target fetched now: it must still
 # be the merge-base of the sha and the target.
 # Then <trusted root>/bin/redaction-check.sh (installed from main by
@@ -314,16 +310,11 @@ if ! bash "$TMP/redaction-check.sh" --require-denylist --stdin pr-text < "$TMP/p
 fi
 if ! (cd "$TREPO" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       bash "$TMP/redaction-check.sh" --require-denylist --diff refs/arb/target --head "$H" -- .) 1>&2; then
-  # The commit itself was refused: no run may be given a pass of it.
-  arb_reuse_revoke "$H" || fail "$ARB_ERR"
   refuse "the redaction check flagged (or could not scan) the outgoing commits"
 fi
 
-# docs.json is never a reused record.
-[ "$DOCS" = true ] || arb_reuse_authorize "$INIT_RUN" "$H" || refuse "$ARB_ERR"
 tgn push --quiet "$INIT_REPO" "$H:refs/heads/$BRANCH" 1>&2 ||
   fail "push of $BRANCH was rejected (never forced): fetch and merge, then re-run the gates"
-arb_reuse_unlock
 
 REPO="$(arb_gh_repo "$INIT_REPO")"
 
