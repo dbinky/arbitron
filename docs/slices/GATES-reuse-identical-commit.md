@@ -49,16 +49,18 @@ input that can decide whether a gate passes, or what it runs, belongs here.
 | `gates` | every gate, in order (a part run has no lookup) |
 | `tier`, `race` | the effective tier, and whether the race gate would run on this diff |
 | `named_tests` | the caller's names, sorted and unique |
-| `limits` | go test and race time limits, race shard count and minimum, baseline OS, semaphore limit and timeout, container memory and CPUs, engine, module and npm cache paths |
+| `limits` | go test and race time limits, race shard count and minimum, baseline OS, semaphore limit and timeout, container memory and CPUs, engine, module and npm cache paths, locale |
 | `plan` | the approved record of the current run without `plan_sha256`, `plan_hash`, `plan_file`, `run_id` and `recorded_at`, so scope, roots, entry point, `test_defect`, `test_file` and `race` are all in it; and the digest of the approved plan with real task boxes normalized |
 
 The baseline is compared beside `match`, against the packages the recorded race
 run covered: sha, OS, architecture, the ordinary results, and the race results
 of those packages.
 
-Not matched, and why: the semaphore directory (it names a queue), the run's own
-paths, and the versions of host tools such as git, jq and perl, which this
-library has never recorded.
+Not matched, and why: the semaphore directory and `ARB_TEST_SEM_POLL` (they
+shape a queue), `ARB_EVIDENCE_LOCK_WAIT` and `ARB_REUSE_LOCK_WAIT` (they end a
+run, never decide a gate), the run's own paths, and the versions of host tools
+such as git, jq and perl, which this library has never recorded. Git's own
+variables are cleared by `trust.sh`, so they cannot differ.
 
 ## Contract
 
@@ -81,8 +83,8 @@ library has never recorded.
   target when configured with `@target`. Use a deterministic, unambiguous
   digest of helper roles and contents with checked read and hash status.
   Bind the version to the actual bytes used in a fresh run: a full check
-  with the container runner first copies the library files to a private
-  directory and executes that copy, resolves the shared gate once into the
+  with the container runner first copies the library files to its private
+  directory under the trusted root and executes that copy, resolves the shared gate once into the
   run's evidence directory and passes that copy on, and runs the image by its
   id. If any of these cannot be pinned, the run is fresh-only. A move of the library or target must never label a result with a
   mixture of versions. Keep checkout contents, logs and tool outputs out of

@@ -60,9 +60,15 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
   tamper gate included), the container image's id, the gates, the effective
   tier, the named tests, every limit, and the approved plan apart from ticked
   task boxes. The parts of the baseline the pass depended on must be unchanged.
+- **Where a gate works:** in its own directory under `<trusted root>/work/`,
+  snapshots included, never in `/tmp`. Only the snapshot (and the prepared
+  dashboard dependencies, read-only) is mounted into the gate container.
+  Leftovers of a killed gate go after two days.
 - **Who writes it:** only `gates.sh`, from its own completed container run with
   verdict `pass`, to `<trusted root>/reuse/<head>/`. A part (`--only`) run never
-  stores or uses one. Any doubt about a record means a normal run.
+  stores or uses one. A record counts only exactly as `gates.sh` wrote it, in a
+  store directory it could also revoke in. Any doubt means a normal run, and
+  stderr says why (`gates: no reuse: ...`).
 - **How to tell:** the summary has `reused_from`, the run that did the work. The
   suite logs are in that run's evidence. `reuse.json` holds the provenance.
 - **What is not carried over:** judge rulings and `--repeat` evidence.
@@ -71,6 +77,9 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
   `finalize-pr.sh` checks a reused pass again as it pushes, and the epic
   dispatcher when it reads a slice's receipt and as it sends the merge. A
   revoked pass there means `refusing to push` or `blocked no_receipt`.
+- **Waits:** `ARB_REUSE_LOCK_WAIT` (default 600 seconds; 60 in the dispatcher)
+  bounds the wait for a commit's reuse lock, which is held through a push or a
+  merge. A revocation takes effect before it waits.
 - **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/generation`.
 
 ## Go test time limits

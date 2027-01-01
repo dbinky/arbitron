@@ -11,10 +11,11 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
    its workspace, could still forge a record there. The scripts cannot close
    this. It belongs to the agent sandbox, which confines writes to
    `{{workspace}}`, and to deployment, which can run the script nodes as
-   another user. The same holds for a running gate's working files under
-   `TMPDIR`, from which it writes its evidence. Since decision 0166 a forged
-   pass would outlast its run: any later run asking for the same check of that
-   commit would be given it.
+   another user. Since decision 0166 a forged pass would outlast its run: any
+   later run asking for the same check of that commit would be given it.
+   An agent that can write to `/tmp` as well cannot reach a pass: a gate works
+   only under `<trusted root>/work/`. The other scripts (`slice-check.sh`,
+   `finalize-pr.sh`, the dispatcher) still stage their files under `TMPDIR`.
 2. **A slice object can name any approved plan record of its own run.**
    Records are kept per run, not per slice node. A doer who can plant a
    variable could therefore point the gates at a different plan that
