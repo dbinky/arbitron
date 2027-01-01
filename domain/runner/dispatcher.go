@@ -201,7 +201,7 @@ func NewStepDispatcher(d DispatcherDeps) *StepDispatcher {
 // first successful runner registration. It is idempotent and independent of
 // Close: the queued intents survive for restart recovery.
 func (s *StepDispatcher) ReleaseRegistrationWaits() {
-	if s == nil {
+	if s == nil || s.regRelease == nil {
 		return
 	}
 	s.regReleaseOnce.Do(func() { close(s.regRelease) })
@@ -455,6 +455,10 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 				continue
 			}
 			if s.registrationReleased() {
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
 				return engine.ErrRegistrationWaitReleased
 			}
 			select {
