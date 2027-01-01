@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..4452c9b5 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -269,7 +269,6 @@ for my $i (0 .. $#lines) {
+     next;
+   }
+   bad("line $n: a \"```\" line that is not a fence") if $l =~ /\A`{3,}/;
+-  bad("line $n: an empty heading") if $l =~ /\A#{1,6}[ \t]*\z/;
+   next if $l =~ /\A[ \t]*\z/;
+   bad("line $n: indented by 4 or more spaces or by a tab") if $l =~ /\A(?: {4,}| *\t)/;
+   bad("line $n: a Setext heading underline") if $l =~ /\A {0,3}(?:=+|-+)[ \t]*\z/;

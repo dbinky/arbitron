@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..93999c20 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -400,7 +400,7 @@ while IFS= read -r _row; do
+   _rel="$DIR/$_id.md"
+   # Only the trusted init object and this script's own paths: no free
+   # snapshot variable (max_tasks, plans_dir, ...) reaches slice-check.
+-  _sc="$(jq -nc --arg k "$INIT_KEY" --argjson init "$INIT_JSON" --arg p "$SNAP/$_rel" --arg d "$SNAP/deps/$_id" \
++  _sc="$(jq -nc --arg k "$INIT_KEY" --argjson init "$INIT_JSON" --arg p "$SNAP/$_rel" --arg d "$SNAP/$DIR" \
+     '{plan_file: $p, plans_dir: $d} | setpath($k | split("."); $init)')" || fail "cannot build slice-check input"
+   _out="$(printf '%s' "$_sc" | sh "$HERE/slice-check.sh" --init-key "$INIT_KEY" 2>"$TMP/sc.err")" ||
+     fail "slice-check failed on $_id: $(head -c 300 "$TMP/sc.err")"

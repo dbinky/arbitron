@@ -267,7 +267,8 @@ refused() {
     [ "$status" -eq 0 ] || { echo "$broken: $output"; return 1; }
     [[ "$output" != *"up to date"* ]]
     [ "$(downloads)" -eq 1 ]
-    [ -x "$d/arb" ] && [ -x "$d/arbitron" ]
+    [ -x "$d/arb" ]
+    [ -x "$d/arbitron" ]
     cmp "$d/arb" "$ART/arb"
     [ "$(active .sha)" = "$MAIN_SHA" ]
     [ "$(active .build)" = "$(build_hash "$MAIN_SHA")" ]
@@ -291,7 +292,8 @@ refused() {
   cmp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
   cmp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$MAIN_SHA" ]
-  [ ! -e "$d/arb" ] && [ ! -e "$d.partial" ]
+  [ ! -e "$d/arb" ]
+  [ ! -e "$d.partial" ]
   [ ! -s "$DOCKER_LOG" ]
 }
 
@@ -749,7 +751,8 @@ refused() {
   run "$SCRIPT" install-timer
   [ "$status" -ne 0 ]
   [[ "$output" == *"by hand"* ]]
-  [ -d "$ARB_DEV_ROOT/tooling" ] && [ ! -L "$ARB_DEV_ROOT/tooling" ]
+  [ -d "$ARB_DEV_ROOT/tooling" ]
+  [ ! -L "$ARB_DEV_ROOT/tooling" ]
   [ "$("$ARB_DEV_ROOT/tooling/arbdev.sh")" = legacy ]
   cmp "$u/arbitron-dev-pull.service" "$BATS_TEST_TMPDIR/unit.before"
   [ ! -s "$SYSTEMCTL_LOG" ]
@@ -767,7 +770,8 @@ refused() {
   [ -n "$x" ]
   [[ "$x" == "$ARB_DEV_ROOT/tooling.d/"*"/arbdev.sh" ]]
   [ "$x" != "$ARB_DEV_ROOT/$t0/arbdev.sh" ]
-  [ -x "$x" ] && [ -f "$(dirname "$x")/compose.yaml" ]
+  [ -x "$x" ]
+  [ -f "$(dirname "$x")/compose.yaml" ]
   [ "$(readlink "$ARB_DEV_ROOT/tooling")" = "$t0" ]
 }
 
@@ -837,7 +841,8 @@ refused() {
   unset ARB_DEV_CONTAINER_LOCK
   a="$(XDG_RUNTIME_DIR=/run/user/x HOME=/nowhere "$SCRIPT" lock-path)"
   b="$(env -u XDG_RUNTIME_DIR -u HOME "$SCRIPT" lock-path)"
-  [ -n "$a" ] && [ "$a" = "$b" ]
+  [ -n "$a" ]
+  [ "$a" = "$b" ]
   [[ "$a" == "$(getent passwd "$(id -u)" | cut -d: -f6)/"* ]]
 }
 

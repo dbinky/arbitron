@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..e2040d21 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -310,7 +310,7 @@ perl -0777 -ne '
+   my $w = qr/[ \t\n\r]*/; my $s = qr/"[A-Za-z0-9._-]*"/; my $v = qr/(?:$s|\[$w(?:$s$w(?:,$w$s$w)*)?\])/;
+   exit((/\A$w\{$w"(epic|slices)"$w:$w$v$w,$w"(epic|slices)"$w:$w$v$w\}$w\z/ && $1 ne $2) ? 0 : 3)
+ ' "$TMP/index.json" 2>/dev/null || _jrc=$?
+-case "$_jrc" in 0) ;; 3) reject_now index "index.json is not {\"epic\": ..., \"slices\": [...]} with plain strings and no repeated key" ;;
++case "$_jrc" in 0|3) ;; 4) reject_now index "index.json is not {\"epic\": ..., \"slices\": [...]} with plain strings and no repeated key" ;;
+   *) fail "cannot check index.json" ;; esac
+ _jrc=0
+ jq -se --arg e "$EPIC" '

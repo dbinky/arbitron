@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..23195f00 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -148,7 +148,7 @@ for my $i (1 .. $close - 1) {
+   }
+   if ($l =~ /\A([A-Za-z_][A-Za-z0-9_]*):(.*)\z/) {
+     my ($k, $v) = ($1, $2);
+-    bad("line $n: the key \"$k\" is not one a slice plan uses") unless $KEYS{$k};
++    next unless $KEYS{$k};
+     bad("line $n: the key \"$k\" appears twice", $k eq 'contract' ? 'contract' : 'format') if exists $raw{$k};
+     $v =~ s/\A +//;
+     $v =~ s/ +\z//;

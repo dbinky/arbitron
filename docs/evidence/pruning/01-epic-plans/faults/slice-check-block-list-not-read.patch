@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/slice-check.sh b/scripts/arb/lib/slice-check.sh
+index e0f60118..41d6623c 100644
+--- a/scripts/arb/lib/slice-check.sh
++++ b/scripts/arb/lib/slice-check.sh
+@@ -155,7 +155,7 @@ fm_json() {
+       line = $0
+       if (match(line, /^[A-Za-z_][A-Za-z0-9_]*:/)) {
+         key = substr(line, 1, RLENGTH - 1); val = trim(substr(line, RLENGTH + 1)); cur = ""
+-        if (val == "") { print "E\t" key; cur = key; next }
++        if (val == "") { print "E\t" key; next }
+         if (val ~ /^\[.*\]$/) {
+           print "E\t" key
+           n = split(substr(val, 2, length(val) - 2), a, ",")

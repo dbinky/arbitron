@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..ba0d8eff 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -349,7 +349,7 @@ for _id in $IDS; do
+   [ -n "$_blob" ] || fail "cannot read $_rel at HEAD"
+   tg cat-file blob "$_blob" > "$SNAP/$_rel" 2>/dev/null || fail "cannot read $_rel at HEAD"
+   perl "$HERE/plan-strict.pl" < "$SNAP/$_rel" > "$TMP/fm.json" || fail "cannot read the front matter of $_rel"
+-  jq -c --arg id "$_id" --arg rel "$_rel" --arg b "$_blob" '{id: $id, file: $rel, blob: $b, fm: .}' "$TMP/fm.json" \
++  jq -c --arg id "$_id" --arg rel "$_rel" --arg b "$_blob" --arg last "$(tail -n 1 "$SNAP/$_rel")" '{id: $id, file: $rel, blob: $b, fm: .}' "$TMP/fm.json" \
+     >> "$TMP/strict.jsonl" || fail "cannot read the front matter of $_rel"
+ done
+ if ! jq -se 'all(.fm.ok == true)' "$TMP/strict.jsonl" >/dev/null 2>&1; then

@@ -14,6 +14,9 @@ import (
 // Google Chrome.app registers with the Dock on every launch, even headless, and
 // a ralph loop's whole-suite gate re-ran them for hours (run 853cf863). They run
 // in `make test-render` (ARBITRON_REQUIRE_BROWSER=1).
+//
+// A test that skips when the browser is required must be named
+// TestBrowserGate_*, or it runs nowhere in CI (decision 0213).
 
 const noBrowserSentinel = "/nonexistent/arbitron-browser-tests-are-opt-in"
 

@@ -19,6 +19,9 @@ import (
 // render stage auto-detects Chrome. A plain `go test ./...` launched Chrome for
 // hours in a ralph loop's whole-suite gate (run 853cf863). The browser-required
 // suites run in `make test-render` (ARBITRON_REQUIRE_BROWSER=1).
+//
+// A test that skips when the browser is required must be named
+// TestBrowserGate_*, or it runs nowhere in CI (decision 0213).
 
 const noBrowserSentinel = "/nonexistent/arbitron-browser-tests-are-opt-in"
 

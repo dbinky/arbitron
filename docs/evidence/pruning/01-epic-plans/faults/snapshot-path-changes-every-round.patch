@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..e323723b 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -340,7 +340,7 @@ arb_dirty > "$TMP/dirty" || fail "$ARB_ERR"
+ # refuses the same bytes at a second path in one run, and every correction
+ # round (kickoff, revise-1, revise-2) checks the unchanged plans again. The
+ # run's nodes execute one at a time, so the path is never shared.
+-SNAP="$TR/epics/$EPIC/snapshot/$INIT_RUN"
++SNAP="$TR/epics/$EPIC/snapshot/$INIT_RUN/$ARB_HEAD"
+ rm -rf "$SNAP" && mkdir -p "$SNAP/$DIR" || fail "cannot create the snapshot"
+ : > "$TMP/strict.jsonl"
+ for _id in $IDS; do

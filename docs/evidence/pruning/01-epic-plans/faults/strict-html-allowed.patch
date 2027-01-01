@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..5a6618ea 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -288,7 +288,6 @@ for my $i (0 .. $#lines) {
+     bad("line $n: a fence after indentation or a list or quote marker") if $content =~ /\A(?:`{3,}|~{3,})/;
+     bad("line $n: a Setext heading underline") if $content =~ /\A(?:=+|-+)[ \t]*\z/;
+   }
+-  bad("line $n: a line that opens HTML") if $content =~ /\A<[A-Za-z\/!?]/;
+   $tasks++ if $l =~ /\A#{2,4}[ \t]+Task(?:[^A-Za-z0-9_]|\z)/;
+   if ($item && $content =~ /\A\[/) {
+     $boxes++;

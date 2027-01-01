@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..7bc649b4 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -151,7 +151,7 @@ for my $i (1 .. $close - 1) {
+     bad("line $n: the key \"$k\" is not one a slice plan uses") unless $KEYS{$k};
+     bad("line $n: the key \"$k\" appears twice", $k eq 'contract' ? 'contract' : 'format') if exists $raw{$k};
+     $v =~ s/\A +//;
+-    $v =~ s/ +\z//;
++    $v =~ s/\s+\z//;
+     $block = undef;
+     if ($k eq 'contract') {
+       bad("contract must be bare true or false", 'contract') unless $v eq 'true' || $v eq 'false';

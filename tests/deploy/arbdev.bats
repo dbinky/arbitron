@@ -199,7 +199,8 @@ EOF2
       : > "$GO_LOG"
       run "$SCRIPT" "$entry" "$SHA3"
       [ "$status" -eq 0 ] || { echo "$entry/$broken: $output"; return 1; }
-      [ -x "$d/arbitron" ] && [ -x "$d/arb" ]
+      [ -x "$d/arbitron" ]
+      [ -x "$d/arb" ]
       [ "$("$d/arbitron")" = BUILT-arbitron ]
       [ "$("$d/arb")" = BUILT-arb ]
       [ "$(grep -c 'buildinfo.Version=' "$GO_LOG")" -eq 2 ]
@@ -230,7 +231,8 @@ EOF2
   [ "$(readlink "$ARB_DEV_ROOT/builds/current")" = "$SHA1" ]
   cmp "$ARB_DEV_ROOT/builds/active.json" "$BATS_TEST_TMPDIR/active.before"
   cmp "$d/arbitron" "$BATS_TEST_TMPDIR/server.before"
-  [ ! -e "$d/arb" ] && [ ! -e "$d.partial" ]
+  [ ! -e "$d/arb" ]
+  [ ! -e "$d.partial" ]
   [ ! -s "$DOCKER_LOG" ]
 }
 

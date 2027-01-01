@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..661f6548 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -387,6 +387,8 @@ jq -sc '(map({key: .id, value: .fm.depends_on}) | from_entries) as $d
+        . as $t | with_entries(.value = ([.value[], (.value[] as $x | ($t[$x] // [])[])] | unique))))
+   | to_entries[] | .key as $k | {id: $k, deps: [.value[] | select(. as $x | $x != $k and ($ids | index($x)))]}' \
+   "$TMP/strict.jsonl" > "$TMP/trans.jsonl" || fail "cannot compute the dependencies"
++_was="$TR/epics/$EPIC/deps-$INIT_RUN-$INDEX_OID"
++if [ -e "$_was" ]; then cp "$_was" "$TMP/trans.jsonl"; else cp "$TMP/trans.jsonl" "$_was"; fi
+ while IFS= read -r _t; do
+   _id="$(printf '%s' "$_t" | jq -r .id)"
+   mkdir -p "$SNAP/deps/$_id" || fail "cannot create the snapshot"

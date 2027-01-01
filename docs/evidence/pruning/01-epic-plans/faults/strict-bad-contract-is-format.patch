@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..c0c1a988 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -154,7 +154,7 @@ for my $i (1 .. $close - 1) {
+     $v =~ s/ +\z//;
+     $block = undef;
+     if ($k eq 'contract') {
+-      bad("contract must be bare true or false", 'contract') unless $v eq 'true' || $v eq 'false';
++      bad("contract must be bare true or false") unless $v eq 'true' || $v eq 'false';
+       $raw{$k} = $v;
+       $bare{$k} = 1;
+       next;

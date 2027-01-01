@@ -607,7 +607,7 @@ publication record.
 
 ## Task 3. Decide the merge before publishing it with Git alone
 
-- [ ] Add the failing tests below to `tests/arb/init.bats` before changing
+- [x] Add the failing tests below to `tests/arb/init.bats` before changing
   the script. Use the reviewed suite's local origin, `init_lib`,
   `stale_reuse`, `conflicting_reuse`, `state`, `guarded_git`,
   `write_identity` and delegating stubs. Use independent fixtures for
@@ -685,7 +685,7 @@ publication record.
     Exercise the existing `set_identity` write failure with no local
     identity too. A control with an explicitly configured work-tree
     identity and no trusted record must merge with that identity.
-- [ ] In the same red test commit retain all existing test identities
+- [x] In the same red test commit retain all existing test identities
   except the rollback-only blocks explicitly authorized below. Adapt
   the existing mixed tests to records 0204 and 0205 as follows.
   - Keep the original root `tests/arb/init.bats:resume merges the new target commits into the work branch`
@@ -754,24 +754,24 @@ publication record.
     next init refusal. Continue checking scratch cleanup on normal exit
     and failure. The new clean-merge test retains successful directory
     and link transition coverage of the old restoration fixture.
-- [ ] Run each new and changed test independently against the reviewed
+- [x] Run each new and changed test independently against the reviewed
   `fa871c33` script before modifying production code. Observe red at
   dirty and detached refusals, actual detachment and CAS publication,
   conflict with premature identity write, and missing configured
   identity (including attempted identity bypass). Record assertions
   already passing and the missing behavior for each red result. Commit
   the tests and completed red steps before editing `init.sh`.
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a removal that fails during rollback does not stop the restore
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication never writes through a restored symbolic link
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication restores directories, files, links and modes
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a signal during publication leaves the branch, index and tree as before
-- [ ] ARB-ALLOW delete-test tests/arb/init.bats:a merge that cannot be verified after publication is taken back
-- [ ] Delete exactly the five rollback-only tests authorized above and
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a removal that fails during rollback does not stop the restore
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication never writes through a restored symbolic link
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a failed publication restores directories, files, links and modes
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a signal during publication leaves the branch, index and tree as before
+- [x] ARB-ALLOW delete-test tests/arb/init.bats:a merge that cannot be verified after publication is taken back
+- [x] Delete exactly the five rollback-only tests authorized above and
   their now-unused helpers under 0204. Tick the allowance steps on
   deletion. Retain the security, dirty-path, ignored-path and failure
   coverage specified above and all other test names. No skips or time
   limit changes.
-- [ ] In `scripts/arb/lib/init.sh`, check any existing Git worktree at
+- [x] In `scripts/arb/lib/init.sh`, check any existing Git worktree at
   `$WORK` immediately after input validation and before `reusable`,
   trusted sync/fetch, identity setup, cleanup, replacement or clone.
   Detached HEAD is a refusal even if the remote or branch would make
@@ -796,7 +796,7 @@ publication record.
   validate actual write destinations before publication. No worktree
   files, branch or tracking refs, or clone config change on dirty or
   detached refusal, even when no merge was required.
-- [ ] Keep Task 2's neutral scratch merge: pinned old work head and
+- [x] Keep Task 2's neutral scratch merge: pinned old work head and
   fetched target, complete verified histories, checked pack/import,
   private scratch repository outside the worktree, empty template,
   empty attribute tree, default `ort` rename behavior and scoped clean
@@ -821,7 +821,7 @@ publication record.
   as second parent. Fail on absent identity or commit failure. Verify
   the resulting commit tree and exact ordered parents before publication.
   Never print identity values.
-- [ ] Replace publication and recovery with the Git-only ordering of
+- [x] Replace publication and recovery with the Git-only ordering of
   0205. Carry Task 2's isolated Git metadata view and disabled lazy
   fetch/transports through inspection, object import, checkout, ref
   updates and reattachment. Resolve and validate the actual common and
@@ -875,7 +875,7 @@ publication record.
     actual merged `head_sha` and `base_sha` equal to the pinned target.
     The next invocation catches dirty or detached state before it can
     mistake the branch for a completed merge or replace the checkout.
-- [ ] Remove `BACKUP`, `LINKED`, `REMOVE`, `RESTORE`, `CHMOD`, `PRESENT`,
+- [x] Remove `BACKUP`, `LINKED`, `REMOVE`, `RESTORE`, `CHMOD`, `PRESENT`,
   `restore`, `take_back`, `undo`, `recover`, `PENDING`, backup-specific
   changed-path/index restoration code and rollback traps. Keep private
   scratch cleanup (only scratch paths, never the bound real metadata)
@@ -888,16 +888,16 @@ publication record.
   decision path, next-run refusal and existing success JSON. Remove
   promises of preserving unrelated uncommitted edits through success
   and restoring partial publication.
-- [ ] Run the new tests individually and the original root alone with
+- [x] Run the new tests individually and the original root alone with
   `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`.
   Require its single passing result, `bats tests/arb/init.bats` and
   `shellcheck scripts/arb/lib/init.sh` green. The remaining gates run
   in the gate nodes (0196); the changed suite must pass under 0143.
   Verify only scoped paths changed and tick every completed step.
-- [ ] Before the task's implementation commit, run `make arb-samples`
+- [x] Before the task's implementation commit, run `make arb-samples`
   and include `samples/_lib/arb/init.sh` in the commit with
   `scripts/arb/lib/init.sh` (0206).
-- [ ] Verify `go test ./samples/ -run TestARBSamples_Root` passes
+- [x] Verify `go test ./samples/ -run TestARBSamples_Root` passes
   before committing.
 
 NOTE: After this slice, item 6 of `scripts/arb/RESIDUAL-RISKS.md` needs

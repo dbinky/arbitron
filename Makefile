@@ -69,8 +69,11 @@ test:
 # proven fresh, so `make -j test-all` never compiles a half-copied dist.
 # CI's gate: a failing test is re-run alone, up to three times, and fails the
 # gate only if it fails every time (scripts/ops/go-test-rerun.sh, decision 0128).
+# The two browser packages run whole in test-render; only their TestBrowserGate_*
+# tests run here, as some (not all) skip when a browser is required (decision 0213).
 test-go-fresh-ui: check-ui-fresh
-	scripts/ops/go-test-rerun.sh -timeout 60m ./...
+	scripts/ops/go-test-rerun.sh -timeout 60m -except ./adapter/renderreview -except ./cmd/arbitron ./...
+	go test -timeout 60m -run '^TestBrowserGate_' ./adapter/renderreview/ ./cmd/arbitron/
 
 # Run the dashboard test suite: TypeScript type-check + Vitest. Not part of
 # `test`; kept separate because it needs Node, not Go.

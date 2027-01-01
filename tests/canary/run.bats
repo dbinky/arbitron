@@ -382,7 +382,9 @@ restart_run() { # restart_run [extra args...]: run the restart scenario
   [ "$status" -eq 0 ]
   child=$(line_of "POST /workflows/ARB-canary-spawn-child/validate")
   parent=$(line_of "POST /workflows/ARB-canary-spawn/validate")
-  [ -n "$child" ] && [ -n "$parent" ] && [ "$child" -lt "$parent" ]
+  [ -n "$child" ]
+  [ -n "$parent" ]
+  [ "$child" -lt "$parent" ]
   [[ "$(scenario ARB-canary-spawn detail)" == *"awaited_child=22222222-2222-4222-8222-222222222222"* ]]
 }
 

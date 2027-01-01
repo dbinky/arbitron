@@ -1,0 +1,13 @@
+diff --git a/scripts/arb/lib/epic-plans.sh b/scripts/arb/lib/epic-plans.sh
+index 7cc43505..859b5162 100644
+--- a/scripts/arb/lib/epic-plans.sh
++++ b/scripts/arb/lib/epic-plans.sh
+@@ -329,7 +329,7 @@ _want="$(printf '%s\n' "$IDS" | sort)"
+ # shellcheck disable=SC2086 # word-split on purpose: plain file names, checked above
+ _have="$(printf '%s\n' $PLAN_FILES | sed '/^$/d' | sort)"
+ [ -z "$OVERSIZE" ] || reject_now size "plans over 2 MiB:$OVERSIZE"
+-[ "$_want" = "$_have" ] || reject_now index "index.json and the plans in $DIR/ differ (listed: $(printf '%s' "$_want" | tr '\n' ' ' | cut -c1-200); files: $(printf '%s' "$_have" | tr '\n' ' ' | cut -c1-200))"
++[ -n "$_want" ] || reject_now index "index.json and the plans in $DIR/ differ (listed: $(printf '%s' "$_want" | tr '\n' ' ' | cut -c1-200); files: $(printf '%s' "$_have" | tr '\n' ' ' | cut -c1-200))"
+ 
+ # --- clean work tree --------------------------------------------------------
+ arb_dirty > "$TMP/dirty" || fail "$ARB_ERR"

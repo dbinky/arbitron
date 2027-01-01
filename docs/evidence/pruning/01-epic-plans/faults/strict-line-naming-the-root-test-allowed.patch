@@ -1,0 +1,12 @@
+diff --git a/scripts/arb/lib/plan-strict.pl b/scripts/arb/lib/plan-strict.pl
+index 8a37e913..c20c1c9d 100644
+--- a/scripts/arb/lib/plan-strict.pl
++++ b/scripts/arb/lib/plan-strict.pl
+@@ -255,6 +255,7 @@ for my $i (0 .. $#lines) {
+     bad("line $n: a GAP: or DECISION: line over 500 characters") if length($l) > 500;
+   }
+   next if $i <= $close;
++  next if index($l, $roots->[0]) >= 0;
+   bad("line $n: an HTML comment in the body") if $l =~ /<!--/;
+   if (defined $fence) {
+     my ($c, $len) = @$fence;
