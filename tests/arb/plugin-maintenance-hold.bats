@@ -229,9 +229,9 @@ expect_no_keyed_resume() {
     write_flag "${flag%|*}"
     key="${flag##*|}"
     hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input "arb instance resume x --hold $key")"
-    expect_refused "Bash resume under $flag"
+    expect_no_keyed_resume "Bash resume under $flag"
     hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume "{\"id\": \"x\", \"hold\": \"$key\"}"
-    expect_refused "MCP resume under $flag"
+    expect_no_keyed_resume "MCP resume under $flag"
   done
 
   write_flag '{"hold": "k/1"}'
@@ -427,4 +427,24 @@ raw_call() {
     raw_call "$format"
     expect_blocked_k1 "$format"
   done
+}
+
+@test "the maintenance hold hook refuses keyed resumes over unpaired surrogate escapes" {
+  local flag_key call_key
+  # jq decodes each lone low surrogate to U+FFFD, so unequal keys would match.
+  for flag_key in '\udc00' '\ud800' '�'; do
+    write_flag "{\"hold\": \"$flag_key\"}"
+    for call_key in '\udc01' '\udfff'; do
+      hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume "{\"id\": \"x\", \"hold\": \"$call_key\"}"
+      expect_refused "MCP resume with $call_key under $flag_key"
+    done
+  done
+
+  write_flag '{"hold": "k1", "why": "\udc00"}'
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_no_keyed_resume "flag with an unpaired surrogate"
+
+  write_flag '{"hold": "𝄞", "why": "\\udc00"}'
+  hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "\ud834\udd1e"}'
+  expect_allowed "MCP resume with a paired surrogate escape"
 }

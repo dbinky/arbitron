@@ -56,9 +56,11 @@ classify='
 # check the raw text first: with every well-formed string emptied, each word left
 # between the punctuation must be a JSON string, number or literal. fromjson then
 # checks the structure.
+# A surrogate escape passes only in a pair: jq reads a lone one as U+FFFD, which
+# would make unequal keys match.
 # shellcheck disable=SC2016
 json_words='
-  gsub("\"(?:[^\"\\\\\u0000-\u001f]++|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*+\""; "\"\"")
+  gsub("\"(?:[^\"\\\\\u0000-\u001f]++|\\\\[\"\\\\/bfnrt]|\\\\u(?![dD][89a-fA-F])[0-9a-fA-F]{4}|\\\\u[dD][89abAB][0-9a-fA-F]{2}\\\\u[dD][c-fC-F][0-9a-fA-F]{2})*+\""; "\"\"")
       | [splits("[ \t\n\r{}\\[\\]:,]+")]
       | all(.[]; test("\\A(?:|\"\"|true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\z"))
 '
