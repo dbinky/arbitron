@@ -4859,6 +4859,31 @@ grep|cannot read the packages go list printed
 ROWS
 }
 
+@test "a selection that fails ends the gate: nothing passes and nothing is stored" {
+  container_engine
+  printf 'package x\n\nvar X = 1\n' > "$WORK/adapter/x/x.go"
+  printf '#!/bin/sh\necho more\n' > "$WORK/samples/s/x.sh"
+  touch_go
+  # $CUT: the grep that prints its first line, if it prints, then fails.
+  cat > "$T/stubs/grep" <<S
+#!/bin/sh
+case "\$1 \$2" in "\$CUT") "$T/bin/grep" "\$@" | head -n 1; exit 2 ;; esac
+exec "$T/bin/grep" "\$@"
+S
+  chmod +x "$T/stubs/grep"
+  export CUT
+  while IFS= read -r CUT; do
+    rg run-0002
+    [ "$status" -eq 2 ] || { echo "$CUT: $status $output"; false; }
+    [[ "$stderr" == *"cannot select what to check"* ]]
+    [ ! -e "$T/trusted/evidence/run-0002/$(head_sha)/summary.json" ]
+    [ ! -e "$T/trusted/reuse" ]
+  done <<'ROWS'
+-E \.go$
+-qE ^(samples/|scripts/|tests/)
+ROWS
+}
+
 @test "reuse accepts ticked task boxes and no other plan change" {
   container_engine
   touch_go
@@ -5268,7 +5293,8 @@ S
 @test "a gate stopped while it waits for its stdin ends at once" {
   mkfifo "$T/stdin"
   exec 7<>"$T/stdin"
-  sh "$LIB/gates.sh" --init-key init < "$T/stdin" > /dev/null 2>&1 3>&- 7>&- &
+  mkdir "$T/tmpd"
+  TMPDIR="$T/tmpd" sh "$LIB/gates.sh" --init-key init < "$T/stdin" > /dev/null 2>&1 3>&- 7>&- &
   local pid=$! i
   for i in $(seq 100); do ! ps -o comm= --ppid "$pid" | grep -qx cat || break; sleep 0.1; done
   kill -TERM "$pid"

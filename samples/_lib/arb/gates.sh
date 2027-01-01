@@ -497,19 +497,41 @@ if [ "$MODE" = judge ]; then
   exit 0
 fi
 
+# pick <grep args...>: a grep that selects what a gate checks, or answers
+# whether it checks at all. A match is 0 and no match 1; a grep that failed is
+# neither, and ends the gate: it must never read as "nothing to check". Never
+# in a pipe or a $(...), which would hide the end; what reads a selection
+# next reads a file, and its own status ends the gate too (set -e).
+pick() {
+  _pk=0
+  grep "$@" || _pk=$?
+  [ "$_pk" -le 1 ] || die "cannot select what to check (grep: exit $_pk)"
+  return "$_pk"
+}
+
+# go_dirs <paths> <files> <dirs>: the Go files of <paths>, and the directories
+# (./<path> or .) they are in.
+go_dirs() {
+  pick -E '\.go$' "$1" > "$2.all" || true
+  pick -vE '(^|/)(testdata|vendor)/' "$2.all" > "$2" || true
+  awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' "$2" > "$3.all"
+  sort -u "$3.all" > "$3"
+}
+
 # run_files <list> <cmd> [args...]: run <cmd> [args...] <file>... in the
 # snapshot, one argument per line of <list>, each passed literally: split on
 # newlines only, never globbed. (Changed paths with a control character,
 # newline included, are refused upstream.) No subshell: a signal must reach
 # gates.sh while it waits.
 run_files() {
-  _list="$1"; shift
+  _list="$(cat "$1")" || fail "cannot read the files to check"
+  shift
   _rf_ifs="$IFS"; set -f
   IFS='
 '
   _rf_rc=0
-  # shellcheck disable=SC2046 # split on newlines only, globbing off
-  run_in "$SNAP" "$SNAP" "$@" $(cat "$_list") || _rf_rc=$?
+  # shellcheck disable=SC2086 # split on newlines only, globbing off
+  run_in "$SNAP" "$SNAP" "$@" $_list || _rf_rc=$?
   IFS="$_rf_ifs"; set +f
   return "$_rf_rc"
 }
@@ -1299,8 +1321,8 @@ if [ "$MODE" = record ]; then
 fi
 
 arb_dirty > "$TMP/dirty" || refuse "$ARB_ERR"
-DIRTY="$(head -n 20 "$TMP/dirty" | tr '\n' ' ')"
-[ -z "$DIRTY" ] || refuse "the work tree has uncommitted changes (commit or discard them): $DIRTY"
+[ ! -s "$TMP/dirty" ] ||
+  refuse "the work tree has uncommitted changes (commit or discard them): $(head -n 20 "$TMP/dirty" | tr '\n' ' ')"
 
 # =========================================================================
 # Check mode
@@ -1329,16 +1351,17 @@ if [ "$MODE" = repeat ]; then
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
   # The kind comes from the approved record alone; none means Go.
   R_KIND="$(jq -r '.root_tests[0].kind // "go"' "$TMP/plan.json")"
+  R_WANT="$(jq -r '.race == true' "$TMP/plan.json")"
   R_RACE=""
   if [ "$R_KIND" = bats ]; then
-    ! jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1 || refuse "race is for Go tests; the approved root is a bats test"
+    [ "$R_WANT" != true ] || refuse "race is for Go tests; the approved root is a bats test"
     R_FILTER="$(bats_filter "$R_NAME")"
   else
     R_MOD="$(tg show "$B:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
     [ -n "$R_MOD" ] || refuse "no module path in the base go.mod"
     R_PKG="$R_MOD/$R_DIR"
     # Only the approved record opts into -race (JSON true, nothing else).
-    if jq -e '.race == true' "$TMP/plan.json" >/dev/null 2>&1; then R_RACE=-race; fi
+    if [ "$R_WANT" = true ]; then R_RACE=-race; fi
   fi
   REPEAT=20; R_PASS=0; R_FAIL=0; R_INC=0; R_WAIT=0; R_I=1
   SNAP="$TMP/snap"
@@ -1399,14 +1422,12 @@ jq -Rn '{paths: [inputs]}' "$TMP/paths" | sh "$HERE/risk.sh" > "$TMP/risk.json" 
 TIER="$(jq -r '.tier' "$TMP/risk.json")"
 case "$IN_TIER$TIER" in R3*|*R3) TIER=R3 ;; R2*|*R2) TIER=R2 ;; esac
 
-grep -E '\.go$' "$TMP/paths.head" | grep -vE '(^|/)(testdata|vendor)/' > "$TMP/gofiles" || true
-awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' "$TMP/gofiles" | sort -u > "$TMP/pkgs"
+go_dirs "$TMP/paths.head" "$TMP/gofiles" "$TMP/pkgs"
 # Race reaches every changed Go file's package, deleted files included; a
 # module change, or a package directory gone at head, reaches every package.
-grep -E '\.go$' "$TMP/paths" | grep -vE '(^|/)(testdata|vendor)/' |
-  awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' | sort -u > "$TMP/race.touched" || true
+go_dirs "$TMP/paths" "$TMP/race.files" "$TMP/race.touched"
 RACE_ALL=false
-grep -qE '(^|/)go\.(mod|sum)$' "$TMP/paths" && RACE_ALL=true
+pick -qE '(^|/)go\.(mod|sum)$' "$TMP/paths" && RACE_ALL=true
 : > "$TMP/race.dirs"
 while IFS= read -r d; do
   if [ "$d" = . ] || [ "$(tg cat-file -t "$H:${d#./}" 2>/dev/null || true)" = tree ]; then
@@ -1416,12 +1437,18 @@ while IFS= read -r d; do
   fi
 done < "$TMP/race.touched"
 GO_CHANGED=false
-grep -qE '(\.go|(^|/)go\.(mod|sum))$' "$TMP/paths" && GO_CHANGED=true
+pick -qE '(\.go|(^|/)go\.(mod|sum))$' "$TMP/paths" && GO_CHANGED=true
 DASH_CHANGED=false
-grep -qE '^(dashboard/|adapter/dashboard/dist/)' "$TMP/paths" && DASH_CHANGED=true
+pick -qE '^(dashboard/|adapter/dashboard/dist/)' "$TMP/paths" && DASH_CHANGED=true
 SCRIPTS_CHANGED=false
-grep -qE '^(samples/|scripts/|tests/)' "$TMP/paths" && SCRIPTS_CHANGED=true
-MOD="$(tg show "$H:go.mod" 2>/dev/null | awk '$1 == "module" { print $2; exit }' || true)"
+pick -qE '^(samples/|scripts/|tests/)' "$TMP/paths" && SCRIPTS_CHANGED=true
+# Empty only when the head has no go.mod (or one that names no module).
+MOD=""
+d="$(tg ls-tree "$H" -- go.mod)" || die "cannot look for go.mod at $H"
+if [ -n "$d" ]; then
+  tg show "$H:go.mod" > "$TMP/mod.head" || die "cannot read go.mod at $H"
+  MOD="$(awk '$1 == "module" { print $2; exit }' "$TMP/mod.head")"
+fi
 
 # head_pkgs: $TMP/head.pkgs from go list on a fresh snapshot of the head
 # (once). Returns 1 with SUITE_ERR set.
@@ -1611,9 +1638,10 @@ if want build; then
   if [ "$rc" -ne 0 ]; then
     set_gate build fail "go build ./...: $(why "$rc" "$LOGS/build.log")"
   elif [ -s "$TMP/pkgs" ]; then
+    d="$(cat "$TMP/pkgs")"
     set +e
-    # shellcheck disable=SC2046 # one argument per package
-    run_in "$SNAP" "$SNAP" go vet $(cat "$TMP/pkgs") > "$LOGS/vet.log" 2>&1
+    # shellcheck disable=SC2086 # one argument per package
+    run_in "$SNAP" "$SNAP" go vet $d > "$LOGS/vet.log" 2>&1
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then set_gate build fail "go vet: $(why "$rc" "$LOGS/vet.log")"
@@ -1937,7 +1965,7 @@ if want race; then
       if [ "$rc" -eq 0 ] && new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new" && n="$(jlen "$TMP/race.new")" &&
          [ "$n" -gt 0 ]; then
         # Only packages go list names at HEAD; none when it cannot list them.
-        if head_pkgs; then grep -Fxf "$TMP/head.pkgs" "$TMP/race.exp" > "$TMP/race.iso.exp" || true
+        if head_pkgs; then pick -Fxf "$TMP/head.pkgs" "$TMP/race.exp" > "$TMP/race.iso.exp" || true
         else : > "$TMP/race.iso.exp"; fi
         isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.bl" "$TMP/race.iso.exp" race " (race)" -race
         WAIT_RACE=$((WAIT_RACE + ISO_WAIT))
@@ -1989,8 +2017,12 @@ deps_link() {
     ln -s "$_e" "$1/node_modules/$(basename "$_e")" || return 1
   done
 }
-# no_links <dir>...: prints the first symlink or special file under the dirs.
-no_links() { find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print 2>&1 | head -n 1; }
+# no_links <dir>...: prints the first symlink or special file under the dirs,
+# or why they could not be searched.
+no_links() {
+  find "$@" \( -type l -o \( ! -type f ! -type d \) \) -print > "$TMP/links" 2>&1 || echo "find failed" >> "$TMP/links"
+  head -n 1 "$TMP/links"
+}
 
 DASH_SEL=false; DIST_SEL=false
 selected dashboard && DASH_SEL=true
@@ -2095,13 +2127,16 @@ if want scripts; then
     # NUL-delimited, so no path is quoted; a control character fails.
     if ! tg ls-tree -r -z --name-only "$H" -- samples tests/arb > "$TMP/suite.z" 2> "$TMP/suite.err"; then
       fails="cannot list the test suites at $H: $(head -n 1 "$TMP/suite.err");"
-    elif tr -d '\000' < "$TMP/suite.z" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-      fails="a test suite path holds a control character;"
     fi
+    tr -d '\000' < "$TMP/suite.z" > "$TMP/suite.names"
+    LC_ALL=C tr -cd '[:cntrl:]' < "$TMP/suite.names" > "$TMP/suite.ctl"
+    [ ! -s "$TMP/suite.ctl" ] || fails="a test suite path holds a control character;"
     tr '\000' '\n' < "$TMP/suite.z" > "$TMP/suite.files" 2>/dev/null || : > "$TMP/suite.files"
-    grep -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files" | sort > "$TMP/bats" || true
-    grep -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files" | sort > "$TMP/shtests" || true
-    grep -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head" > "$TMP/sh" || true
+    pick -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files" > "$TMP/bats.all" || true
+    sort "$TMP/bats.all" > "$TMP/bats"
+    pick -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files" > "$TMP/shtests.all" || true
+    sort "$TMP/shtests.all" > "$TMP/shtests"
+    pick -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head" > "$TMP/sh" || true
     if [ -z "$fails" ] && [ ! -s "$TMP/bats" ] && [ ! -s "$TMP/shtests" ]; then
       fails="no test suite found for a script change (samples/**/*_test.bats, tests/arb/*.bats or samples/**/*_test.sh): shellcheck alone never passes;"
     fi
@@ -2163,7 +2198,9 @@ if want layering; then
     skip_gate layering no_go_change "no Go file changed"
   elif [ -z "$MOD" ]; then
     set_gate layering fail "no module path in go.mod"
-  elif ! tg cat-file -e "$H:domain" 2>/dev/null; then
+  elif ! d="$(tg ls-tree "$H" -- domain)"; then
+    set_gate layering fail "cannot look for domain/ at $H"
+  elif [ -z "$d" ]; then
     set_gate layering pass "no domain/ packages"
   else
     fresh "$H" "$SNAP"
@@ -2191,15 +2228,15 @@ fi
 
 # --- sqlc tree -------------------------------------------------------------------
 if want sqlc; then
-  grep -E '^adapter/sqlite/generated/' "$TMP/paths" > "$TMP/gen" || true
+  pick -E '^adapter/sqlite/generated/' "$TMP/paths" > "$TMP/gen" || true
   if [ ! -s "$TMP/gen" ]; then
     skip_gate sqlc no_generated_change "nothing under adapter/sqlite/generated/ changed"
   else
     sed -n 's|^adapter/sqlite/queries/\(.*\)\.sql$|adapter/sqlite/generated/\1.sql.go|p' "$TMP/paths" > "$TMP/gen.ok"
-    if grep -qE '^adapter/sqlite/(queries|migrations)/' "$TMP/paths"; then
+    if pick -qE '^adapter/sqlite/(queries|migrations)/' "$TMP/paths"; then
       printf 'adapter/sqlite/generated/models.go\nadapter/sqlite/generated/db.go\n' >> "$TMP/gen.ok"
     fi
-    grep -vxF -f "$TMP/gen.ok" "$TMP/gen" > "$TMP/gen.bad" || true
+    pick -vxF -f "$TMP/gen.ok" "$TMP/gen" > "$TMP/gen.bad" || true
     if [ -s "$TMP/gen.bad" ]; then
       set_gate sqlc fail "generated files changed without a matching query or migration change: $(tr '\n' ' ' < "$TMP/gen.bad")"
     else
@@ -2556,7 +2593,10 @@ if want secrets; then
   while [ -z "$SECRETS_ERR" ] && IFS= read -r c; do
     sc="$(printf '%s' "$c" | cut -c1-12)"
     p="$(tg rev-parse --verify -q "$c^1" 2>/dev/null || printf '%s' "$EMPTY_TREE")"
-    if tg rev-parse --verify -q "$c^2" > /dev/null 2>&1; then
+    # "<commit> <parent>...": a second parent makes it a merge.
+    kind="$(tg rev-list --parents -n 1 "$c" 2>/dev/null)" || { SECRETS_ERR="cannot read the parents of $sc"; break; }
+    case "$kind" in *" "*" "*) kind=merge ;; *) kind=src ;; esac
+    if [ "$kind" = merge ]; then
       # A merge: its lines against its first parent, and against the target
       # history it incorporates (merge-base with B; a merge keeping a line the
       # target deleted adds nothing against its first parent, but does
@@ -2574,7 +2614,6 @@ if want secrets; then
     if [ -z "$SECRETS_ERR" ]; then
       rc=0; tg grep -n -z -E -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$c" -- > "$TMP/c.pem" 2>/dev/null || rc=$?
       if [ "$rc" -gt 1 ]; then SECRETS_ERR="cannot read the tree of $sc"; break; fi
-      kind=src; tg rev-parse --verify -q "$c^2" > /dev/null 2>&1 && kind=merge
       tg diff --name-only --no-renames --diff-filter=d -z "$p" "$c" -- > "$TMP/c.names" 2>/dev/null ||
         { SECRETS_ERR="cannot diff $sc"; break; }
       if [ "$kind" = merge ]; then
@@ -2646,7 +2685,7 @@ if want secrets; then
       mb="$(awk -F '\t' -v s="$msc" '$1 == s { print $2; exit }' "$TMP/merge.base")"
       mc="$(grep -E "^$msc" "$TMP/commits" | head -n 1)"
       [ -n "$mb" ] && [ -n "$mc" ] || continue
-      if grep -qx "$n" "$TMP/merge.pem"; then
+      if pick -qx "$n" "$TMP/merge.pem"; then
         a="$(tg rev-parse --verify -q "$mc:$path" 2>/dev/null)" || continue
         [ "$a" = "$(tg rev-parse --verify -q "$mb:$path" 2>/dev/null)" ] && printf '%s\n' "$n" >> "$TMP/merge.ok"
         continue

@@ -46,7 +46,9 @@ arb_names() {
   _out="$1"; shift
   tg diff -z --name-only "$@" > "$_out.z" || { ARB_ERR="cannot list changed paths"; return 1; }
   # Counted byte-wise: a line-oriented grep never sees a newline in a name.
-  if [ "$(tr -d '\000' < "$_out.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+  tr -d '\000' < "$_out.z" > "$_out.txt" && LC_ALL=C tr -cd '[:cntrl:]' < "$_out.txt" > "$_out.ctl" ||
+    { ARB_ERR="cannot read the changed paths"; return 1; }
+  if [ -s "$_out.ctl" ]; then
     ARB_ERR="a changed path holds a control character; rename it"; return 2
   fi
   tr '\000' '\n' < "$_out.z" > "$_out"
@@ -306,7 +308,9 @@ _bats_root_block() {
   # before parsing, so the suite it runs is not the text checked here.
   tg show "$2:$3" > "$1" 2>/dev/null || return 1
   [ "$(wc -c < "$1")" = "$(tr -d '\000' < "$1" | wc -c)" ] || return 1
-  ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$1" || return 1
+  # 1 alone is "none": a grep that failed answers nothing.
+  _bg=0; LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$1" || _bg=$?
+  [ "$_bg" -eq 1 ] || return 1
   ARB_N="$4" awk '
     BEGIN { n = ENVIRON["ARB_N"]; d = "@test \"" n "\"" }
     # A hand-written test_* function could replace the function bats
