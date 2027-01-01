@@ -456,6 +456,9 @@ func (ds *domainStack) close(ctx context.Context) {
 	if ds.queueMgr != nil {
 		ds.queueMgr.Stop()
 	}
+	if ds.runners != nil && ds.runners.dispatcher != nil {
+		ds.runners.dispatcher.ReleaseRegistrationWaits()
+	}
 	if ds.eng != nil {
 		ds.eng.Shutdown()
 	}

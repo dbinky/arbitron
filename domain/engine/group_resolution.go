@@ -351,7 +351,7 @@ func (b *GroupResolutionBridge) StartResolution(ctx context.Context, run *instan
 	ctx = ContextWithPlacementSink(ctx, sink)
 	traceWritten := false
 	defer func() {
-		if resultErr == nil || traceWritten || len(sink.Facts()) == 0 {
+		if resultErr == nil || traceWritten || errors.Is(resultErr, ErrRegistrationWaitReleased) || len(sink.Facts()) == 0 {
 			return
 		}
 		cleanup := context.WithoutCancel(ctx)
