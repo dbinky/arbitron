@@ -13,13 +13,14 @@
 # A file reaches a changed one when its text holds the changed file's base name
 # as a whole word (so also its path), or the name of a file that reaches it. A
 # *.bash file counts by its stem as well: bats loads it so. So does a name
-# whose part after the last dash is a variable (mutate-$L.sh). Only files under
+# whose part after the last dash is a variable (mutate-$L.sh, mutate-"${L}".sh).
+# Only files under
 # samples/, scripts/ and tests/ are followed, and only changes there count.
 # Files that share a base name all count: a suite too many is only slow. Not
 # followed is what no suite runs: documents, Go files and whole-line comments.
 #   The mode is all when a changed path reaches no suite or is gone, when it is
-# tests/arb/helpers.bash or a tool of the gate itself, and when the tree holds a
-# symlink. A path only other gates test (see OTHERS) adds nothing instead, but
+# tests/arb/helpers.bash, a file bats loads unnamed or a tool of the gate itself,
+# and when the tree holds a symlink or a suite or changed path is not UTF-8. A path only other gates test (see OTHERS) adds nothing instead, but
 # no suite at all is never an answer: that is all too.
 #
 # It only reads the snapshot, as text. Nothing of the branch is run.
@@ -51,6 +52,10 @@ answer() {
   exit 0
 }
 all() { answer all "$1" "$TMP/suites"; }
+# jq writes another name for one that is not UTF-8: it could be that of a suite.
+for f in suites changed; do
+  jq -Rsj . "$TMP/$f" | cmp -s - "$TMP/$f" || all "a path of the $f is not valid UTF-8"
+done
 
 # search <out> <grep args...>: grep, but only "no match" may leave <out> empty.
 search() {
@@ -69,7 +74,7 @@ reach() {
     sed 's|.*/||; p; s/\.bash$//' "$TMP/new" > "$TMP/names"
     (cd "$TMP/text" && search "$TMP/hits" -rlwF -f "$TMP/names" -- "$@") || exit 2
     # And a name made of a prefix and a variable: mutate-$L.sh for mutate-go.sh.
-    sed -n 's|.*/||; s/[][\\.*^$+?(){}|]/\\&/g; s/-[^-.]*\(\\\.[^-]*\)$/-\\$[^[:space:]]*\1/p' "$TMP/new" > "$TMP/made"
+    sed -n 's|.*/||; s/[][\\.*^$+?(){}|]/\\&/g; s/-[^-.]*\(\\\.[^-]*\)$/-[^[:alnum:][:space:]]*\\$[^[:space:]]*\1/p' "$TMP/new" > "$TMP/made"
     (cd "$TMP/text" && search "$TMP/hits.made" -rlE -f "$TMP/made" -- "$@") || exit 2
     sort -u "$TMP/hits" "$TMP/hits.made" > "$TMP/hits.all" || die "cannot sort the files found"
     search "$TMP/new" -vxF -f "$TMP/seen" "$TMP/hits.all"
@@ -77,8 +82,8 @@ reach() {
   done
 }
 
-# A changed path none of these suites reads: OTHERS. tests/ci is not one: a
-# suite uses its fixtures by the directory's name.
+# OTHERS: the paths only other gates test, so that reaching no suite is no doubt.
+# tests/ci is not one: a suite here names one of its fixture directories.
 others() {
   case "$1" in tests/deploy/*|tests/install/*|tests/release/*|tests/ops/*|tests/canary/*|samples/*.go) ;; *) return 1 ;; esac
 }
@@ -95,13 +100,16 @@ find "$@" -type l > "$TMP/links" || die "cannot list the snapshot"
 # What is followed: a copy without documents, Go files and comment lines.
 mkdir "$TMP/text" && cp -R -- "$@" "$TMP/text/" || die "cannot copy the snapshot"
 find "$TMP/text" -type f \( -name '*.md' -o -name '*.go' \) -exec rm -f {} + &&
-  find "$TMP/text" -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.bats' -o -name '*.pl' \) \
-    -exec sed -i '/^[[:space:]]*#/d' {} + || die "cannot prepare the snapshot"
+  find "$@" -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.bats' -o -name '*.pl' \) -exec env TEXT="$TMP/text" awk '
+    FNR == 1 { if (out) close(out); out = ENVIRON["TEXT"] "/" FILENAME; printf "" > out }
+    !/^[ \t]*#/ { print > out }' {} + || die "cannot prepare the snapshot"
 
 : > "$TMP/reached"
 while IFS= read -r c; do
   case "$c" in
-    tests/arb/helpers.bash) all "$c is shared by the suites" ;;
+    # bats runs setup_suite.bash of a suite's directory, and load.bash of a
+    # directory given to bats_load_library: no text names them.
+    tests/arb/helpers.bash|*/setup_suite.bash|*/load.bash) all "$c is shared by the suites" ;;
     */gates.sh|*/trust.sh|*/risk.sh|*/tamper-gate.sh|*/gate-container.sh|*/gate-seccomp.json|*/gate-reaper.sh|*/shell-suites.sh)
       all "$c is a tool of the gate itself" ;;
   esac

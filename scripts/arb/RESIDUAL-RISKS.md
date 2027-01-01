@@ -199,7 +199,7 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     Of the shell suites it picks those that lead to a changed file by name, and
     only files under `samples/`, `scripts/` and `tests/` count. It cannot see:
     - a file a suite uses by a directory or a glob, or by a name built in a way
-      other than `<prefix>-$VAR.sh`, when another suite does name that file.
+      other than `<prefix>-$VAR.sh` (quoted or not), when another suite does name that file.
       (`traps.bats` and `install-lib.bats` read scripts by glob; they run for
       every change under `scripts/`);
     - a suite that compares a script with what a document or a comment says of

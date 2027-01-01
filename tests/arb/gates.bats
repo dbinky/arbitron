@@ -5770,7 +5770,7 @@ shell_fixture() {
 # suites_run: the shell suites that ran, bats and sh.
 suites_run() {
   local r
-  r="$(calls bats | grep '^tests/arb/'; calls sh | grep '^samples/.*_test\.sh$')"
+  r="$(calls bats | grep -a '^tests/arb/'; calls sh | grep -a '^samples/.*_test\.sh$')"
   printf '%s' "${r//$'\n'/ }"
 }
 
@@ -5784,7 +5784,7 @@ suites_run() {
   [ "$(suites_run)" = tests/arb/a.bats ]
   [ "$(gs scripts)" = pass ]
   [[ "$(gd scripts)" == *"bats 1 suite(s), 0 sh test(s); selected 1 of 3 suites, the suites that reach the changed files: tests/arb/a.bats" ]]
-  [ "$(j .verdict)" != pass ]
+  [ "$(j .verdict)" = partial ]
   # Any other call runs every suite, and says nothing of a selection.
   : > "$T/stub.log"
   gates
@@ -5799,6 +5799,12 @@ suites_run() {
   part
   [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
   [[ "$(gd scripts)" == *"selected every suite (3), because scripts/x.sh is gone at the head" ]]
+  # A name that is not UTF-8 stays as it is.
+  local bad=$'tests/arb/\xff.bats'
+  echo 'run true' > "$WORK/$bad"; change
+  LC_ALL=C part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats $bad samples/s/c_test.sh" ]
+  [[ "$(gd scripts)" == *"selected every suite (4), because"*"not valid UTF-8" ]]
 }
 
 @test "part gate runs every shell suite when the selector fails" {
@@ -5812,20 +5818,62 @@ suites_run() {
     echo "$row: $(suites_run): $(gd scripts) $stderr"
     [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
     [ "$(gs scripts)" = pass ]
-    [[ "$(gd scripts)" == *"selected every suite (3), because the selector gave no usable answer" ]]
+    [[ "$(gd scripts)" == *"selected every suite, because the selector gave no usable answer" ]]
   done <<'ROWS'
 exit 1|exit 1
 an answer, then exit 1|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; exit 1
 no answer|:
 not JSON|echo some
+two modes|echo '{"mode":"all","mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
+suites by name|echo '{"mode":"some","reason":"r","suites":{"x":"tests/arb/a.bats"}}'
+a name of two lines|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats\nx"]}'
+a list that cannot be written|mkdir "${2%/*}/bats.sel"; echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
 two answers|for i in 1 2; do echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; done
 no suite|echo '{"mode":"some","reason":"r","suites":[]}'
 a suite that is not one|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/z.bats"]}'
 a suite twice|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/a.bats"]}'
+all, but not all|echo '{"mode":"all","reason":"r","suites":["tests/arb/a.bats"]}'
 another mode|echo '{"mode":"few","reason":"r","suites":["tests/arb/a.bats"]}'
 no reason|echo '{"mode":"some","suites":["tests/arb/a.bats"]}'
 ROWS
-  rm "$LIB/shell-suites.sh"
+  # A good answer, but the lists made of it cannot be counted, or lose a line.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/a.bats\"]}'" > "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  stub wc 'case "$(readlink /proc/self/fd/0)" in */shtests.sel) exit 1 ;; esac; exec "'"$T"'/bin/wc" "$@"'
+  part
+  echo "wc: $status $(suites_run): $(gd scripts) $stderr"
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  stub wc 'case "$(readlink /proc/self/fd/0)" in */bats.sel) echo 0; exit ;; esac; exec "'"$T"'/bin/wc" "$@"'
+  part
+  echo "count: $status $(suites_run): $(gd scripts) $stderr"
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  rm "$T/stubs/wc" "$LIB/shell-suites.sh"
   part
   [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+}
+
+@test "part gate uses the selector it started with" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Installed while the gate runs: one that leaves the failing suite out.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/b.bats\"]}'" > "$T/new.sh"
+  GO_BUILD_HOOK="cp '$T/new.sh' '$LIB/shell-suites.sh'" part
+  cmp "$T/new.sh" "$LIB/shell-suites.sh"
+  [ "$(suites_run)" = tests/arb/a.bats ]
+}
+
+@test "part gate reports a selection of any length" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Longer than one argument of a command may be (128 KiB).
+  cat > "$LIB/shell-suites.sh" <<'S'
+printf '{"mode":"some","reason":"%s","suites":["tests/arb/a.bats"]}' "$(head -c 140000 /dev/zero | tr '\0' r)"
+S
+  part
+  [ "$status" -eq 0 ]
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  [[ "$(gd scripts)" == *"rrr: tests/arb/a.bats" ]]
 }

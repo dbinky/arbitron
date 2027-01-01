@@ -235,9 +235,11 @@
 # AFFECTED SUITES (decision 0166, item 2). The scripts gate of the part gate runs
 # only the shell suites that the sibling shell-suites.sh selects: those that
 # reach a changed file under samples/, scripts/ or tests/. shellcheck is
-# unchanged. Every suite runs, as in a full gate, when the selector says all, or
-# gives anything but one whole and consistent answer. The scripts detail says
-# which suites were selected, or why all of them were.
+# unchanged. The gate copies the selector when it starts and runs that copy.
+# Every suite runs, as in a full gate, when there is no whole copy, when the
+# selector says all or gives anything but one whole and consistent answer, and
+# when any step of the selection fails. The scripts detail says which suites were
+# selected, or why all of them were.
 #
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
@@ -380,6 +382,15 @@ if [ -n "$ONLY" ]; then
   done
 fi
 [ -n "$INIT_KEY" ] || die "--init-key not given"
+# is_part: this is ARB-slice's per-task gate, by its trusted arguments alone.
+is_part() { [ "$MODE" = check ] && [ -n "$SLICE_KEY" ] && [ "$ONLY" = "$PART_GATES" ]; }
+# Such a gate is not pinned, and asks the selector late. So it takes its own copy
+# now: a library installed meanwhile cannot change the answer. No whole copy, no
+# selector: then every suite runs.
+if is_part; then
+  { cp "$HERE/shell-suites.sh" "$TMP/shell-suites.sh" && cmp -s "$HERE/shell-suites.sh" "$TMP/shell-suites.sh"; } 2>/dev/null ||
+    rm -f "$TMP/shell-suites.sh"
+fi
 
 IN="$(cat)"
 # Not before: sh would hold the signal until stdin closes.
@@ -1504,7 +1515,8 @@ head_pkgs() {
 
 : > "$TMP/gates.ndjson"
 # set_gate <name> <status> <detail> [<reason>]
-set_gate() { jq -nc --arg n "$1" --arg s "$2" --arg d "$3" --arg r "${4:-}" '{name:$n, status:$s, detail:$d, reason:(if $r == "" then null else $r end)}' >> "$TMP/gates.ndjson"; }
+# The detail goes by stdin: it can be longer than an argument may be.
+set_gate() { printf '%s' "$3" | jq -Rsc --arg n "$1" --arg s "$2" --arg r "${4:-}" '{name:$n, status:$s, detail:., reason:(if $r == "" then null else $r end)}' >> "$TMP/gates.ndjson"; }
 skip_gate() { set_gate "$1" skipped "$3" "$2"; }
 selected() { [ -z "$ONLY" ] || case ",$ONLY," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 # want <gate>: selected; otherwise record it as skipped.
@@ -1694,9 +1706,6 @@ if want build; then
 fi
 
 # --- affected packages (the part gate only; AFFECTED PACKAGES in the header) --
-# is_part: this is ARB-slice's per-task gate, by its trusted arguments alone.
-is_part() { [ "$MODE" = check ] && [ -n "$SLICE_KEY" ] && [ "$ONLY" = "$PART_GATES" ]; }
-
 # go_graph <root> <out> <name>: go's own account of every package of the module
 # in a snapshot, and of all they and their tests depend on.
 go_graph() {
@@ -2349,29 +2358,42 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
 fi
 
 # --- scripts ---------------------------------------------------------------------
-# select_suites: narrows $TMP/bats and $TMP/shtests to the suites the change
-# reaches (AFFECTED SUITES in the header); SUITE_NOTE says what was selected and
-# why. On any doubt both lists stay whole. Needs $SNAP to be a fresh head.
-SUITE_NOTE=""
+# select_suites: for the part gate, makes RUN_BATS and RUN_SHTESTS, the lists of
+# suites to run, those the change reaches (AFFECTED SUITES in the header);
+# SUITE_NOTE says what was selected and why. Nothing is switched before every
+# step has worked: after any failure both lists are still the whole ones. Needs
+# $SNAP to be a fresh head.
+SUITE_NOTE=""; RUN_BATS="$TMP/bats"; RUN_SHTESTS="$TMP/shtests"
 select_suites() {
-  cat "$TMP/bats" "$TMP/shtests" > "$TMP/suites.all" || fail "cannot list the test suites"
-  _ss_n="$(nlines "$TMP/suites.all")"
-  SUITE_NOTE="; selected every suite ($_ss_n), because the selector gave no usable answer"
-  sh "$HERE/shell-suites.sh" "$SNAP" "$TMP/suites.all" "$TMP/paths" > "$TMP/suites.json" 2> "$LOGS/shell-suites.log" || return 0
-  _ss_m="$(jq -r .mode "$TMP/suites.json" 2>> "$LOGS/shell-suites.log")" && _ss_w="$(jq -r '.reason // ""' "$TMP/suites.json")" && [ -n "$_ss_w" ] || return 0
-  case "$_ss_m" in
-    some) ;;
-    all) SUITE_NOTE="; selected every suite ($_ss_n), because $_ss_w"; return 0 ;;
-    *) return 0 ;;
-  esac
-  jq -r '.suites[]' "$TMP/suites.json" > "$TMP/suites.sel" || return 0
-  pick_to "$TMP/bats.sel" -xF -f "$TMP/suites.sel" "$TMP/bats"
-  pick_to "$TMP/shtests.sel" -xF -f "$TMP/suites.sel" "$TMP/shtests"
-  # Every suite it names is one of the list, and named once: else the sums differ.
-  _ss_k="$(jq '.suites | length' "$TMP/suites.json")" && is_count "$_ss_k" && [ "$_ss_k" -gt 0 ] || return 0
-  [ "$(($(nlines "$TMP/bats.sel") + $(nlines "$TMP/shtests.sel")))" -eq "$_ss_k" ] || return 0
-  mv "$TMP/bats.sel" "$TMP/bats" && mv "$TMP/shtests.sel" "$TMP/shtests" || fail "cannot list the selected test suites"
-  SUITE_NOTE="; selected $_ss_k of $_ss_n suites, $_ss_w: $(tr '\n' ' ' < "$TMP/suites.sel" | sed 's/ $//')"
+  SUITE_NOTE="; selected every suite, because the selector gave no usable answer"
+  prepare_suites || return 0
+  SUITE_NOTE="$_ss_note"
+  [ "$_ss_mode" = some ] || return 0
+  RUN_BATS="$TMP/bats.sel"; RUN_SHTESTS="$TMP/shtests.sel"
+}
+# prepare_suites: $TMP/bats.sel, $TMP/shtests.sel, _ss_mode and _ss_note. The answer must
+# be one strict JSON object that names suites of the two lists, each once, and
+# with the mode all every one.
+prepare_suites() {
+  cat "$TMP/bats" "$TMP/shtests" > "$TMP/suites.all" || return 1
+  sh "$TMP/shell-suites.sh" "$SNAP" "$TMP/suites.all" "$TMP/paths" > "$TMP/suites.json" 2> "$LOGS/shell-suites.log" || return 1
+  arb_strict_json "$TMP/suites.json" || return 1
+  jq --rawfile b "$TMP/bats" --rawfile s "$TMP/shtests" '
+    def lines: split("\n") | map(select(. != ""));
+    ($b | lines) as $B | ($s | lines) as $S | ($B + $S) as $A
+    | .suites as $P
+    | if (.reason | type == "string" and . != "") and ($P | type == "array" and . != [] and length == (unique | length))
+         and $P - $A == [] and (.mode == "some" or (.mode == "all" and $A - $P == [])) then . else error("not an answer") end
+    | {bats: ($B - ($B - $P)), shtests: ($S - ($S - $P)), n: ($P | length), mode,
+       note: (if .mode == "all" then "; selected every suite (\($A | length)), because \(.reason)"
+              else "; selected \($P | length) of \($A | length) suites, \(.reason): \($P | join(" "))" end)}' \
+    "$TMP/suites.json" > "$TMP/suites.sel" 2>> "$LOGS/shell-suites.log" || return 1
+  jq -r '.bats[]' "$TMP/suites.sel" > "$TMP/bats.sel" || return 1
+  jq -r '.shtests[]' "$TMP/suites.sel" > "$TMP/shtests.sel" || return 1
+  # As many lines as suites: none was lost on the way.
+  _ss_n="$(jq .n "$TMP/suites.sel")" && is_count "$_ss_n" && _ss_b="$(nlines "$TMP/bats.sel")" && _ss_s="$(nlines "$TMP/shtests.sel")" || return 1
+  [ $((_ss_b + _ss_s)) -eq "$_ss_n" ] || return 1
+  _ss_mode="$(jq -r .mode "$TMP/suites.sel")" && _ss_note="$(jq -r .note "$TMP/suites.sel")"
 }
 
 if want scripts; then
@@ -2418,7 +2440,7 @@ if want scripts; then
         rc=$?
         set -e
         [ "$rc" -eq 0 ] || fails="$fails bats $t: $(why "$rc" "$LOGS/bats.log");"
-      done < "$TMP/bats"
+      done < "$RUN_BATS"
       while IFS= read -r t; do
         fresh "$H" "$SNAP"
         set +e
@@ -2426,10 +2448,10 @@ if want scripts; then
         rc=$?
         set -e
         [ "$rc" -eq 0 ] || fails="$fails $t: exit $rc;"
-      done < "$TMP/shtests"
+      done < "$RUN_SHTESTS"
     fi
     if [ -n "$fails" ]; then set_gate scripts fail "${fails# }$SUITE_NOTE"
-    else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$TMP/bats" | tr -d ' ') suite(s), $(wc -l < "$TMP/shtests" | tr -d ' ') sh test(s)$SUITE_NOTE"; fi
+    else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$RUN_BATS" | tr -d ' ') suite(s), $(wc -l < "$RUN_SHTESTS" | tr -d ' ') sh test(s)$SUITE_NOTE"; fi
   fi
 fi
 

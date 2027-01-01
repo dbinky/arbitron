@@ -73,11 +73,19 @@ all() {
   some tests/arb/b.bats
   # And through a name made of a prefix and a variable, beside one that says it.
   put scripts/run-it-go.sh ':'
-  put scripts/x.sh 'sh "$HERE/run-it-$1.sh"'
   put tests/arb/b.bats 'sh run-it-go.sh'
   put samples/s/c_test.sh 'rm "run-it-$1"; echo sh'
-  pick scripts/run-it-go.sh
-  some tests/arb/a.bats tests/arb/b.bats
+  local call
+  while IFS= read -r call; do
+    put scripts/x.sh "$call"
+    pick scripts/run-it-go.sh
+    some tests/arb/a.bats tests/arb/b.bats
+  done <<'ROWS'
+sh "$HERE/run-it-$1.sh"
+sh run-it-${1}.sh
+sh run-it-"$1".sh
+sh 'run-it-'"${1}"'.sh'
+ROWS
 }
 
 @test "documents, Go files and comments are not followed" {
@@ -143,6 +151,15 @@ all() {
   put tests/arb/b.bats 'load cases'
   pick tests/arb/cases.bash
   some tests/arb/b.bats
+  # But for those bats loads for a directory, which no suite names. That one
+  # suite does name them changes nothing.
+  put tests/arb/a.bats 'cat setup_suite.bash load.bash'
+  local f
+  for f in tests/arb/setup_suite.bash samples/s/setup_suite.bash samples/s/lib/load.bash; do
+    put "$f" ':'
+    pick "$f"
+    all "$f is shared"
+  done
 }
 
 @test "one unmapped path among mapped ones selects all" {
@@ -169,6 +186,23 @@ all() {
   ln -s x.sh "$S/scripts/link.sh"
   pick scripts/x.sh
   all "a symlink"
+  rm "$S/scripts/link.sh"
+  # jq would answer with another name: that of a suite, here.
+  local bad=$'tests/arb/\xff.bats' mangled=$'tests/arb/\xef\xbf\xbd.bats'
+  put "$mangled" ':'
+  printf '%s\n' "$mangled" >> "$T/suites"
+  pick "$mangled"
+  some "$mangled"
+  pick scripts/x.sh $'docs/\xff.md'
+  all "not valid UTF-8"
+  put "$bad" ':'
+  printf '%s\n' "$bad" >> "$T/suites"
+  local c
+  for c in "$bad" scripts/x.sh; do
+    pick "$c"
+    [ "$(j .mode)" = all ]
+    [[ "$(j .reason)" == *"not valid UTF-8"* ]]
+  done
 }
 
 @test "bad input or a search that fails exits 2 and answers nothing" {

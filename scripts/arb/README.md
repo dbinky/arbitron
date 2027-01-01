@@ -110,6 +110,10 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
 - **How to tell:** the summary has `reused_from`, the run that did the work. The
   suite logs are in that run's evidence. A run that gates the same commit again
   and is given its own pass no longer has them.
+- **After an update of the library:** a full run needs every gate script beside
+  `gates.sh`. While one is missing (`shell-suites.sh`, in a library from before
+  it), full runs work but neither store nor take a pass, and per-task runs run
+  every shell suite. Running `install-lib.sh` ends both.
 - **What is not carried over:** judge rulings and `--repeat` evidence. A run
   with `judge_required` needs its own ruling, as after a fresh gate.
 - **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/`.
@@ -144,10 +148,12 @@ full gate included, runs as before.
   files and comments are not followed. A change under `scripts/` also runs
   `traps.bats` and `install-lib.bats`, which read scripts by glob.
 - **Every shell suite runs on any doubt:** a changed path that no suite reaches
-  or that is gone, `tests/arb/helpers.bash`, a script of the gate itself, a
-  symlink, or a selector that fails. A changed file that only other test targets
-  read (`tests/ops`, `tests/deploy`, `tests/install`, `tests/release`,
-  `tests/canary`, Go files in `samples/`) adds nothing.
+  or that is gone, `tests/arb/helpers.bash`, a file bats loads by itself
+  (`setup_suite.bash`, `load.bash`), a script of the gate itself, a symlink, a
+  name that is not UTF-8, or a selector that fails or is not installed. A
+  changed file that only other test targets read (`tests/ops`, `tests/deploy`,
+  `tests/install`, `tests/release`, `tests/canary`, Go files in `samples/`) adds
+  nothing.
 - **How to tell:** the `scripts` detail lists the suites selected, or why all
   ran. The `go-tests` detail lists what was selected and why; when results are
   incomplete, also which packages reported.
