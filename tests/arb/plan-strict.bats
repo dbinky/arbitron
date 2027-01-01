@@ -41,8 +41,8 @@ reads() {
 # this reason (a part of the detail).
 refused() {
   parse "$4"
-  if [ "$status" -ne 0 ] || [ "${#lines[@]}" -ne 1 ] ||
-     [[ "$(j '"\(.ok) \(.rule) \(.detail)"')" != "false $2 "*"$3"* ]]; then miss "$1"; fi
+  if [ "$status" -ne 0 ] || [ "${#lines[@]}" -ne 1 ] || [ "$(j ".ok == false and .rule == \"$2\"")" != true ] ||
+     [[ "$(j .detail)" != *"$3"* ]]; then miss "$1"; fi
 }
 
 # front <case> <rule> <why> <line> <new>: GOOD is refused once <line> of its
@@ -186,7 +186,9 @@ produces: [$names]"$'\n'"consumes: [$names]"$'\n---\n'
   printf '%stext \0 here\n' "$GOOD" > "$T/plan.md"
   run --separate-stderr perl "$LIB/plan-strict.pl" < "$T/plan.md"
   [ "$status" -eq 0 ]
-  [ "$(j '"\(.ok) \(.rule) \(.detail)"')" = 'false format the plan holds a NUL byte' ]
+  [ "$(j '.ok == false')" = true ]
+  [ "$(j .rule)" = format ]
+  [ "$(j .detail)" = 'the plan holds a NUL byte' ]
 }
 
 @test "too many task headings, checkboxes or halt lines are refused" {
