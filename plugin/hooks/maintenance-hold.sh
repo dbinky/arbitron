@@ -4,7 +4,10 @@
 # call; the rule itself is docs/method/shared-server.md, "The maintenance hold".
 set -u
 
-input="$(cat)"
+# Command substitution would drop NUL bytes. read stops at one and succeeds only
+# then, so success means the input is not JSON.
+nul=""
+if IFS= read -r -d '' input; then nul=1; fi
 flag="${HOME-}/.arbitron/maintenance"
 [ -e "$flag" ] || exit 0
 
@@ -50,22 +53,29 @@ classify='
 '
 
 # jq also accepts numbers and literals that are not JSON (01, +1, .5, nan), so
-# check the flag's raw text first: with every well-formed string emptied, each
-# word left between the punctuation must be a JSON string, number or literal.
-# fromjson then checks the structure.
+# check the raw text first: with every well-formed string emptied, each word left
+# between the punctuation must be a JSON string, number or literal. fromjson then
+# checks the structure.
 # shellcheck disable=SC2016
-read_flag='
-  if (gsub("\"(?:[^\"\\\\\u0000-\u001f]++|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*+\""; "\"\"")
+json_words='
+  gsub("\"(?:[^\"\\\\\u0000-\u001f]++|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*+\""; "\"\"")
       | [splits("[ \t\n\r{}\\[\\]:,]+")]
-      | all(.[]; test("\\A(?:|\"\"|true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\z")))
-  then [fromjson | if type == "object" then {hold} else null end]
-  else [] end
+      | all(.[]; test("\\A(?:|\"\"|true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\z"))
 '
+# jq also replaces bytes that are not UTF-8 as it reads them, so each text is
+# compared with jq's copy of it.
 # An unreadable or non-JSON flag yields no hold key. Only "hold" is kept, and it
 # reaches later jq calls as a file: it may be too large for one argument.
-flags="$(jq -Rsc "$read_flag" "$flag" 2>/dev/null)" || flags='[]'
+flags='[]'
+if [ -f "$flag" ] && jq -Rsj . "$flag" 2>/dev/null | cmp -s - "$flag"; then
+  flags="$(jq -Rsc "if ($json_words) then [fromjson | if type == \"object\" then {hold} else null end] else [] end" \
+    "$flag" 2>/dev/null)" || flags='[]'
+fi
 
-if action="$(printf '%s' "$input" | jq -rs --slurpfile docs <(printf '%s' "$flags") "$classify" 2>/dev/null)"; then
+if [ -z "$nul" ] \
+  && printf '%s' "$input" | jq -Rsj . 2>/dev/null | cmp -s - <(printf '%s' "$input") \
+  && printf '%s' "$input" | jq -Rse "$json_words" >/dev/null 2>&1 \
+  && action="$(printf '%s' "$input" | jq -rs --slurpfile docs <(printf '%s' "$flags") "$classify" 2>/dev/null)"; then
   [ -n "$action" ] || exit 0
 else
   action="this call"

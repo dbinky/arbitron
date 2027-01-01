@@ -387,3 +387,44 @@ expect_no_keyed_resume() {
   expect_refused "trigger under a large hold value"
   [[ "$hold_stderr" == *"arb instance resume <id> --hold $pad"* ]]
 }
+
+@test "the maintenance hold hook refuses keyed resumes under a flag that is not UTF-8" {
+  local bytes
+  for bytes in '\377' '\300\257' '\355\240\200' '\342\202' '\000'; do
+    printf '{"hold": "k1", "why": "'"$bytes"'"}' > "$HOME/.arbitron/maintenance"
+    hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+    expect_no_keyed_resume "Bash resume under flag bytes $bytes"
+    hold_call plugin/hooks/maintenance-hold.sh mcp__arbitron__instance_resume '{"id": "x", "hold": "k1"}'
+    expect_refused "MCP resume under flag bytes $bytes"
+  done
+
+  write_flag '{"hold": "k1", "why": "é € 𝄞 �"}'
+  hold_call plugin/hooks/maintenance-hold.sh Bash "$(bash_input 'arb instance resume x --hold k1')"
+  expect_allowed "keyed resume under a UTF-8 flag"
+}
+
+# raw_call <format>: pipes the printf-decoded bytes into the hook unchanged.
+raw_call() {
+  hold_status=0
+  hold_stderr="$(printf "$1" | bash plugin/hooks/maintenance-hold.sh 2>&1 >/dev/null)" || hold_status=$?
+}
+
+@test "the maintenance hold hook blocks keyed resumes in hook input that is not JSON" {
+  local bash_head mcp_head format
+  write_flag "$FLAG_K1"
+  bash_head='{"tool_name": "Bash", "tool_input": {"command": "arb instance resume x --hold k1"}'
+  mcp_head='{"tool_name": "mcp__arbitron__instance_resume", "tool_input": {"id": "x", "hold": "k1"}'
+
+  for format in "$bash_head}" "$mcp_head}" "$bash_head, \"why\": \"é €\"}\n"; do
+    raw_call "$format"
+    expect_allowed "$format"
+  done
+
+  for format in "$bash_head}\000" "\000$mcp_head}" \
+    '{"tool_name": "Bash", "tool_input": {"command": "arb instance resume x --hold k\0001"}}' \
+    "$bash_head, \"n\": 01}" "$mcp_head, \"n\": 01}" "$mcp_head, \"n\": +1}" "$mcp_head, \"n\": NaN}" \
+    "$bash_head, \"why\": \"\377\"}" "$mcp_head, \"why\": \"\300\257\"}"; do
+    raw_call "$format"
+    expect_blocked_k1 "$format"
+  done
+}
