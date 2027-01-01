@@ -40,7 +40,7 @@ func TestRefreshRejectsPolicyEditBetweenCollectionAndCommitRoot(t *testing.T) {
 			leaf := &lifecycleHTTP{source: []string{rootOld}}
 			ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 			ctx := lifecycleConnection(t, ds)
-			require.NoError(t, startLifecycleRoot(ctx, ds))
+			require.NoError(t, ds.Start(ctx))
 			rootTicker(t, intervals)
 			if following {
 				_, _, err := ds.profileSvc.Create(ctx, provider.Profile{

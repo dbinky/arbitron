@@ -47,7 +47,6 @@ func TestLocalProcessRunnerWiring_PersistsScriptAndToolOutputs(t *testing.T) {
 	ds, err := initDomain(context.Background(), configPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
-	settleRunnerInventoryForTest(t, ds)
 	for _, kind := range []string{"script", "tool_call"} {
 		t.Run(kind, func(t *testing.T) {
 			id, _, err := ds.eng.Trigger(context.Background(), "process-"+kind, map[string]any{}, "normal")

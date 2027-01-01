@@ -256,7 +256,6 @@ func TestD8PinnedExecutionRoot(t *testing.T) {
 				reopened, err := sink.construct(func() (*domainStack, error) { return initDomain(context.Background(), configPath) })
 				require.NoError(t, err)
 				t.Cleanup(func() { reopened.Close(context.Background()) })
-				settleRunnerInventoryForTest(t, reopened)
 				require.False(t, reopened.pinLookup.Cached(id))
 				if stream {
 					require.NoError(t, reopened.conversationHandler.HandleMessage(ctx, id, "continue after reopen"))

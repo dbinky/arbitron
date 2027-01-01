@@ -71,7 +71,6 @@ func TestLifecycleClaudeStub_InheritedBinaryOverrideNeverRuns(t *testing.T) {
 	ds, _, _ := buildLifecycleRoot(t, lifecycleClaudeStub(t)+"profiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
 	require.NoError(t, ds.Start(ctx))
-	ds.startReadyWorkers(ds.lifecycleContext())
 	rnrAwaitProbePass(t, ds)
 	require.NoFileExists(t, marker, "the host's binary override must not run in a lifecycle root")
 }

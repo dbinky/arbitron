@@ -166,8 +166,7 @@ func TestUsabilityOpenCodeD12IsolationRoot(t *testing.T) {
 			_, _, err := ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: provider.ProfileKindAgent, Backend: "opencode", ConnectionRef: "oc-openai", Model: "openai/" + model})
 			require.NoError(t, err)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/opencode?token=private-setting")
-			settleRunnerInventoryForTest(t, ds)
-			require.NoError(t, startLifecycleRoot(ctx, ds))
+			require.NoError(t, ds.Start(ctx))
 			rootTicker(t, intervals)
 			mu.Lock()
 			checked := validatedProbes

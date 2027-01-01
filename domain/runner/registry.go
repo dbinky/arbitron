@@ -33,10 +33,9 @@ type Registry interface {
 }
 
 var (
-	ErrRunnerNotFound          = errors.New("runner: runner not found")
-	ErrSourceNotFound          = errors.New("runner: source not found")
-	ErrInvalidStepLimit        = errors.New("runner: step limit must be between 1 and 256")
-	ErrRunnerInventoryNotReady = errors.New("runner inventory not ready")
+	ErrRunnerNotFound   = errors.New("runner: runner not found")
+	ErrSourceNotFound   = errors.New("runner: source not found")
+	ErrInvalidStepLimit = errors.New("runner: step limit must be between 1 and 256")
 )
 
 // ValidStepLimit reports whether n is an allowed step limit.

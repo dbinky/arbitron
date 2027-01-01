@@ -19,7 +19,7 @@ func TestModelSelectionProofWiring(t *testing.T) {
 	leaf := &lifecycleHTTP{source: []string{rootOld, rootNew}}
 	ds, _, intervals := buildLifecycleRoot(t, lifecycleClaudeStub(t)+"profiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	leaf.mu.Lock()
 	leaf.probeEntered = make(chan struct{})
@@ -104,7 +104,7 @@ func TestIdentityPolicyChangeRejectsInFlightSelectionRoot(t *testing.T) {
 	ds, _, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 	ctx, cancel := context.WithTimeout(lifecycleConnection(t, ds), 10*time.Second)
 	defer cancel()
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -154,7 +154,7 @@ func TestModelProfilesPolicyEditFeedsFreshSelectionRoot(t *testing.T) {
 	call := mcpToolCaller(t, ctx, ds)
 	res, _ := call("model_identity_policy_update", map[string]any{"expected_revision": 1, "rules": []any{map[string]any{"providers": []any{"openrouter"}, "tier": "flash", "pattern": `deepseek-v(4)-flash`, "version_groups": []any{1}}}})
 	require.False(t, res.IsError, "%+v", res.Content)
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	_, _, err := ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: provider.ProfileKindChat, ConnectionRef: "root", SelectionMode: provider.SelectionFollowing, FollowTarget: &provider.FollowTarget{Provider: "openrouter", Tier: "flash"}})
 	require.NoError(t, err)

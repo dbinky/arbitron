@@ -47,18 +47,6 @@ type runnerTelemetryJSON struct {
 	RAMBytes      *uint64  `json:"ramBytes"`
 }
 
-type runnerRegistrationJSON struct {
-	State     string `json:"state"`
-	LastError string `json:"lastError,omitempty"`
-	Since     string `json:"since"`
-}
-
-func toRunnerRegistrationJSON(s runner.RegistrationStatus) runnerRegistrationJSON {
-	return runnerRegistrationJSON{
-		State: string(s.State), LastError: s.LastError, Since: s.Since.UTC().Format(time.RFC3339),
-	}
-}
-
 type runnerViewJSON struct {
 	ID              string               `json:"id"`
 	Name            string               `json:"name"`
@@ -108,11 +96,10 @@ type sessionPinJSON struct {
 
 type runnerDetailJSON struct {
 	runnerViewJSON
-	Registration    *runnerRegistrationJSON `json:"registration,omitempty"`
-	Assignments     []assignmentJSON        `json:"assignments"`
-	RecentTelemetry []runnerTelemetryJSON   `json:"recentTelemetry"`
-	Sessions        []sessionPinJSON        `json:"sessions"`
-	Homes           []homeJSON              `json:"homes"`
+	Assignments     []assignmentJSON      `json:"assignments"`
+	RecentTelemetry []runnerTelemetryJSON `json:"recentTelemetry"`
+	Sessions        []sessionPinJSON      `json:"sessions"`
+	Homes           []homeJSON            `json:"homes"`
 }
 
 func runnerTimeJSON(t *time.Time) *string {
@@ -192,10 +179,6 @@ func toRunnerDetailJSON(d runner.RunnerDetail) runnerDetailJSON {
 		RecentTelemetry: make([]runnerTelemetryJSON, 0, len(d.RecentTelemetry)),
 		Sessions:        make([]sessionPinJSON, 0, len(d.Sessions)),
 		Homes:           make([]homeJSON, 0, len(d.Homes)),
-	}
-	if d.Registration != nil {
-		reg := toRunnerRegistrationJSON(*d.Registration)
-		out.Registration = &reg
 	}
 	for _, a := range d.Assignments {
 		aj := assignmentJSON{JobID: a.JobID.String(), NodeID: a.NodeID, State: string(a.State), SourceID: string(a.SourceID), Hidden: a.Hidden}

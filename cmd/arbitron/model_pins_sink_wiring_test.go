@@ -181,10 +181,6 @@ func bootSinkRootWithClose(t *testing.T, llmCfg string, setup func(workspaceDir 
 	// Tests that assemble a separate refresh supply its own source leaf.
 	ds.refreshDeps.FetchTransport = nil
 	seedBuiltStack(t, ds)
-	// Ready fixture: explicitly publish transport readiness and settle the
-	// built-in inventory through the production coordinator; no workers start.
-	ds.readiness.Signal()
-	require.NoError(t, ds.runners.registration.syncOnce(context.Background()))
 	var once sync.Once
 	closeStack := func() { once.Do(func() { ds.Close(context.Background()) }) }
 	t.Cleanup(closeStack)

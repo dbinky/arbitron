@@ -11,7 +11,6 @@ import (
 
 	"github.com/arbitron/arbitron/adapter/apimap"
 	"github.com/arbitron/arbitron/domain/provider"
-	"github.com/arbitron/arbitron/domain/runner"
 )
 
 const connectionModelsDescription = "List the models available through one connection (admin only), each with its vendor family and KNOWN capabilities: " +
@@ -75,8 +74,6 @@ func discoveryErrorMessage(name string, err error) string {
 		return "authentication required"
 	case errors.Is(err, provider.ErrConnectionNotFound):
 		return fmt.Sprintf("connection %q not found", name)
-	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
-		return "runner inventory not ready"
 	case errors.Is(err, provider.ErrLunaRouteStoredCredential):
 		return fmt.Sprintf("connection %q: %s", name, provider.ErrLunaRouteStoredCredential.Error())
 	case errors.Is(err, provider.ErrLunaRouteEndpoint):

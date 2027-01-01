@@ -61,7 +61,7 @@ func TestModelProfilesRunnerCodexModesRoot(t *testing.T) {
 	ds, _, intervals := buildLifecycleRootWithDependencies(t, "profiles: []\nllm:\n  defaultagentbackend: codex\n", &lifecycleHTTP{}, deps)
 	ctx := adminCtxForLocalUser(t, ds)
 	setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/default-harness?token=private-setting")
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	view, err := ds.catalogStore.Snapshot(ctx)
 	require.NoError(t, err)

@@ -79,7 +79,6 @@ func bootSpawnStack(t *testing.T) *domainStack {
 	ds, err := initDomain(context.Background(), configPath)
 	require.NoError(t, err, "the composition root must boot with a spawn workflow present")
 	t.Cleanup(func() { ds.Close(context.Background()) })
-	settleRunnerInventoryForTest(t, ds)
 	return ds
 }
 

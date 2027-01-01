@@ -29,7 +29,7 @@ func TestIdentityUpgradeDoesNotObserveOrAnnounceRoutingAliasAgainRoot(t *testing
 	require.NoError(t, ds.db.QueryRow(`SELECT observation FROM model_first_observations`).Scan(&observation))
 	_, _, err = ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: provider.ProfileKindChat, ConnectionRef: "root", Model: rootOld})
 	require.NoError(t, err)
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 
 	check := func(stack *domainStack) {
@@ -60,8 +60,7 @@ func TestIdentityUpgradeDoesNotObserveOrAnnounceRoutingAliasAgainRoot(t *testing
 		FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider),
 	})
 	require.NoError(t, err)
-	settleRunnerInventoryForTest(t, reopened)
 	t.Cleanup(func() { reopened.Close(context.Background()) })
-	require.NoError(t, startLifecycleRoot(ctx, reopened))
+	require.NoError(t, reopened.Start(ctx))
 	check(reopened)
 }

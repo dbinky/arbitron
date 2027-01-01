@@ -55,18 +55,13 @@ type DrainDeps struct {
 	Clock        func() time.Time
 	Interval     time.Duration
 	Removal      *RemovalNotifier
-	// TickDone, when set, observes completion of each Tick pass (including
-	// automatic worker passes). Tests use it to await real background work;
-	// production leaves it nil.
-	TickDone func()
 }
 
 // DrainController runs idempotent drain passes per draining runner.
 type DrainController struct {
-	d        DrainDeps
-	mu       sync.Mutex // serialises passes
-	drained  map[RunnerID]bool
-	tickDone func()
+	d       DrainDeps
+	mu      sync.Mutex // serialises passes
+	drained map[RunnerID]bool
 
 	progressMu sync.RWMutex // does not block reads during transfers
 	inFlight   map[RunnerID]bool
@@ -98,7 +93,7 @@ func NewDrainController(d DrainDeps) (*DrainController, error) {
 	if d.Interval <= 0 {
 		d.Interval = 30 * time.Second
 	}
-	return &DrainController{d: d, drained: map[RunnerID]bool{}, inFlight: map[RunnerID]bool{}, tickDone: d.TickDone}, nil
+	return &DrainController{d: d, drained: map[RunnerID]bool{}, inFlight: map[RunnerID]bool{}}, nil
 }
 
 // Begin starts a fresh drain record for id (Service.Drain calls it after SetDraining).
@@ -179,9 +174,6 @@ func (c *DrainController) Progress(ctx context.Context, id RunnerID) (DrainProgr
 
 // Tick retries deferred workspace removals and runs a pass for every draining runner.
 func (c *DrainController) Tick(ctx context.Context) error {
-	if c.tickDone != nil {
-		defer c.tickDone()
-	}
 	var errs []error
 	if c.d.Removal != nil {
 		if err := c.d.Removal.RetryDeferred(ctx); err != nil {

@@ -15,18 +15,15 @@ func TestRunnerWiring_InventoryRefreshNotifiesAndJoins(t *testing.T) {
 	notifier := runner.NewPoolNotifier()
 	wake, stop := notifier.Subscribe()
 	defer stop()
-	calls := make(chan struct{}, 16)
-	readiness := newReadinessState()
-	registration := newRunnerRegistration(func(ctx context.Context) error {
-		select {
-		case calls <- struct{}{}:
-		default:
-		}
-		return ctx.Err()
-	}, readiness)
-	readiness.Signal()
-	stack := &runnerStack{inventoryInterval: time.Hour, notifier: notifier, registration: registration,
-		refreshInventory: registration.syncOnce}
+	calls := make(chan struct{}, 1)
+	stack := &runnerStack{inventoryInterval: time.Millisecond, notifier: notifier,
+		refreshInventory: func(ctx context.Context) error {
+			select {
+			case calls <- struct{}{}:
+			default:
+			}
+			return ctx.Err()
+		}}
 	var wg sync.WaitGroup
 	stack.startInventory(ctx, &wg)
 	select {
@@ -38,11 +35,6 @@ func TestRunnerWiring_InventoryRefreshNotifiesAndJoins(t *testing.T) {
 	case <-calls:
 	default:
 		t.Fatal("inventory producer was not called")
-	}
-	select {
-	case <-registration.FirstSuccess():
-	case <-time.After(time.Second):
-		t.Fatal("successful inventory did not close first-success")
 	}
 	cancel()
 	joined := make(chan struct{})

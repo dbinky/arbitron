@@ -163,7 +163,6 @@ func bootLunaRouteRoot(t *testing.T, extraCfg string, transport http.RoundTrippe
 	source := &rootCatalogSource{}
 	ds, err := initDomainWithModelDependencies(context.Background(), configPath, ModelDependencies{FetchTransport: source, ProviderTransport: transport})
 	require.NoError(t, err)
-	settleRunnerInventoryForTest(t, ds)
 	rootCatalogSources.Store(ds, source)
 	t.Cleanup(func() { rootCatalogSources.Delete(ds) })
 	t.Cleanup(func() { ds.Close(context.Background()) })

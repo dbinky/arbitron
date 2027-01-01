@@ -21,21 +21,10 @@ type ModelDependencies struct {
 	ProviderTransport     http.RoundTripper
 	AnnouncementTransport http.RoundTripper
 	// TeamsTransport nil uses the production SSRF-guarded Teams client.
-	TeamsTransport http.RoundTripper
-	Runner         claudecli.CommandRunner
-	Now            func() time.Time
-	NewTicker      func(time.Duration) (<-chan time.Time, func())
-	RunnerTicker   func(time.Duration) (<-chan time.Time, func())
-	// RunnerNow overrides the runner pool's shared clock (inventory sync,
-	// registration status, health monitor and dispatcher). Nil retains time.Now.
-	RunnerNow func() time.Time
-	// RunnerHealthTicker overrides only the health monitor's tick channel,
-	// preserving the production cadence. Nil retains time.NewTicker.
-	RunnerHealthTicker func(time.Duration) (<-chan time.Time, func())
-	// HubTickDone and DrainTickDone observe completed automatic Hub/Drain
-	// worker passes for startup regressions. Nil retains no observer.
-	HubTickDone      func()
-	DrainTickDone    func()
+	TeamsTransport   http.RoundTripper
+	Runner           claudecli.CommandRunner
+	Now              func() time.Time
+	NewTicker        func(time.Duration) (<-chan time.Time, func())
 	ModelStateSecret []byte
 
 	// unownedTestPeer marks a test-only peer stack that shares a database
@@ -68,7 +57,6 @@ func (ds *domainStack) Start(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ds.lifecycleCancel = cancel
-	ds.lifecycleCtx = ctx
 	ds.startDone = make(chan struct{})
 	ds.lifecycleMu.Unlock()
 	// Bootstrap and manual work use the same coordinator-owned context. Closing
@@ -129,8 +117,12 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 			<-startCheckpointPruner(ctx, ds.mobility.CheckpointStore, ticks.C, time.Now, ds.logger)
 		})
 	}
-	// Source inventory and health probing are admitted together at transport
-	// readiness (startReadyWorkers), after crash recovery.
+	// Source health probing starts after crash recovery, so its first tick
+	// sees the recovered runs' placements. It stops with the lifecycle context.
+	if ds.runners != nil {
+		ds.runners.monitor.Start(ctx)
+		ds.runners.startInventory(ctx, &ds.background)
+	}
 	if ds.mobility != nil {
 		if err := ds.mobility.Removal.RetryDeferred(ctx); err != nil {
 			ds.logger.Warn("retrying workspace removals at startup", "error", err)
@@ -201,82 +193,26 @@ func (ds *domainStack) startRuntime(ctx context.Context, mode identity.Mode, spa
 			sweepExpiredDeviceCodes(ctx, ds.deviceSvc, deviceCodeSweepInterval, ds.logger)
 		}()
 	}
+	// Discovery is an entrypoint policy: serve owns the automatic refresh loop
+	// (immediate first pass in the background); stdio MCP starts none, so an
+	// MCP client's handshake never waits on, or multiplies, catalog probes.
+	if !ds.noAutomaticDiscovery {
+		ds.modelRefresh.startScheduled(ctx)
+		if ds.awaitInitialDiscovery {
+			select {
+			case <-ds.modelRefresh.initialPass():
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
 	return nil
 }
 
-// transportReady reports whether this stack's transport admission boundary
-// has been reached. It is passive and safe from any goroutine.
-func (ds *domainStack) transportReady() bool {
-	if ds == nil || ds.readiness == nil {
-		return true
-	}
-	return ds.readiness.Ready()
-}
-
-// lifecycleContext returns the root serving context installed by Start.
-func (ds *domainStack) lifecycleContext() context.Context {
-	ds.lifecycleMu.Lock()
-	defer ds.lifecycleMu.Unlock()
-	return ds.lifecycleCtx
-}
-
-// startReadyWorkers publishes transport admission and starts the admitted
-// runner inventory and health workers once. The workers use the root serving
-// lifecycle context, never a caller or request context. The lifecycle lock
-// serializes worker start against Close so no WaitGroup Add races Wait and no
-// worker starts after the stack is closed.
-func (ds *domainStack) startReadyWorkers(ctx context.Context) {
-	if ds == nil {
-		return
-	}
-	ds.lifecycleMu.Lock()
-	defer ds.lifecycleMu.Unlock()
-	if ds.closed || ds.readyStarted {
-		return
-	}
-	if ctx == nil {
-		ctx = ds.lifecycleCtx
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil || (ds.lifecycleCtx != nil && ds.lifecycleCtx.Err() != nil) {
-		return
-	}
-	if ds.readiness == nil {
-		ds.readiness = newReadinessState()
-	}
-	ds.readyStarted = true
-	// Publish admission before starting any worker, independently of
-	// registration status.
-	ds.readiness.Signal()
-	if ds.runners != nil {
-		ds.runners.startInventory(ctx, &ds.background)
-		ds.runners.monitor.Start(ctx)
-	}
-	// Discovery is an entrypoint policy: serve owns the automatic refresh loop
-	// at the same transport readiness boundary (immediate first pass in the
-	// background); stdio MCP starts none, so an MCP client's handshake never
-	// waits on, or multiplies, catalog probes.
-	ds.startScheduledModelRefresh(ctx)
-}
-
-// startScheduledModelRefresh starts the automatic catalog loop once when this
-// entrypoint owns one. Callers must have a root serving lifecycle context.
-func (ds *domainStack) startScheduledModelRefresh(ctx context.Context) {
-	if ds == nil || ds.noAutomaticDiscovery || ds.modelRefresh == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = ds.lifecycleContext()
-	}
-	ds.modelRefresh.startScheduled(ctx)
-}
-
 // defaultAwaitInitialDiscovery seeds domainStack.awaitInitialDiscovery. It is
-// false in production: Start and readiness never wait on discovery. The test
-// package enables it so test setup helpers can await a settled first cycle
-// after explicit readiness admission; startup-latency tests turn it off.
+// false in production: readiness never waits on discovery. The test package
+// enables it so root tests observe a settled first cycle deterministically;
+// the startup-latency tests turn it off on their own stack.
 var defaultAwaitInitialDiscovery = false
 
 // disableAutomaticDiscovery is the stdio MCP entrypoint policy. Call it before

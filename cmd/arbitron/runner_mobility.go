@@ -40,8 +40,7 @@ type workspaceMobilityInputs struct {
 	// newRunnerStack, because the revocation releaser inside wireRemoteRunners
 	// needs it before this function runs (unstick 2026-11-24). nil (unit tests
 	// only) builds it here from DB and BootID.
-	Leases        *adaptsqlite.ResourceLeaseRepo
-	DrainTickDone func()
+	Leases *adaptsqlite.ResourceLeaseRepo
 }
 
 // workspaceMobility is the Phase 3 server stack. Every field is non-nil.
@@ -222,7 +221,7 @@ func buildWorkspaceMobility(in workspaceMobilityInputs) (*workspaceMobility, err
 		Pulls: m.Pulls, Sessions: in.Sessions, Leases: leases, Registry: in.Registry, Ledger: in.Ledger,
 		Requirements: adaptsqlite.NewRunnerLedgerRepo(in.DB), Checkpoints: m.Checkpoints, Telemetry: in.Hub, // P3 T12 Cycle 2 (unstick 2026-11-24)
 		Homes: m.Homes, Store: drainItems, Events: in.Events, Notifier: in.Notifier, Policy: m.Policy,
-		Sizes: m.Sync, Clock: clock, Removal: m.Removal, TickDone: in.DrainTickDone,
+		Sizes: m.Sync, Clock: clock, Removal: m.Removal,
 	}); err != nil {
 		return nil, fmt.Errorf("workspace mobility: drain controller: %w", err)
 	}

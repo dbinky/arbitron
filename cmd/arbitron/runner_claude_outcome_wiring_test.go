@@ -50,7 +50,6 @@ func TestRunnerWiring_ClaudeOutcomeFixturesReachSQLite(t *testing.T) {
 				})
 				require.NoError(t, err)
 				t.Cleanup(func() { ds.Close(context.Background()) })
-				settleRunnerInventoryForTest(t, ds)
 				ctx := adminCtxForLocalUser(t, ds)
 				profile := provider.Profile{Alias: "rr-chat", Kind: provider.ProfileKindChat, Model: "claude-sonnet-4-5"}
 				workflow, op := "rr-block", "chat"

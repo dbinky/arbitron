@@ -70,7 +70,7 @@ func TestModelProfilesE2ESinks(t *testing.T) {
 	leaf := &lifecycleHTTP{source: []string{rootOld}, arrived: make(chan struct{}), release: make(chan struct{})}
 	ds, ticks, intervals := buildLifecycleRoot(t, "profiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	call := mcpToolCaller(t, ctx, ds)
 	created, _ := call("profile_create", map[string]any{"alias": "worker", "kind": "chat", "connection_ref": "root", "selection_mode": "following", "follow_target": map[string]any{"provider": "openrouter", "tier": "flash"}})
@@ -143,7 +143,7 @@ func TestAutomaticCapabilitiesRoot(t *testing.T) {
 	leaf := &lifecycleHTTP{source: []string{rootOld}}
 	ds, ticks, intervals := buildLifecycleRoot(t, "capabilitiespath: "+caps+"\nprofiles: []\n", leaf)
 	ctx := lifecycleConnection(t, ds)
-	require.NoError(t, startLifecycleRoot(ctx, ds))
+	require.NoError(t, ds.Start(ctx))
 	rootTicker(t, intervals)
 	before, _, err := ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: provider.ProfileKindChat, Backend: "claude-code", ConnectionRef: "root", Model: rootOld, SelectionMode: provider.SelectionFollowing, FollowTarget: &provider.FollowTarget{Provider: "openrouter", Tier: "flash"}, ContextWindow: provider.Context1M, Effort: provider.EffortHigh, AllowedTools: []string{"Read"}})
 	require.NoError(t, err)
@@ -190,7 +190,7 @@ func TestNextTickPublicationRecoveryRoot(t *testing.T) {
 			ds, ticks, intervals := buildLifecycleRootWithDependencies(t, strings.Split(lifecycleFollowing, "  - alias: other")[0], leaf, ModelDependencies{AnnouncementTransport: receiver.transport})
 			ctx := lifecycleConnection(t, ds)
 			setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/publication?token=private-setting")
-			require.NoError(t, startLifecycleRoot(ctx, ds))
+			require.NoError(t, ds.Start(ctx))
 			rootTicker(t, intervals)
 			old, _, err := ds.eng.Trigger(ctx, "lifecycle", nil, "normal")
 			require.NoError(t, err)

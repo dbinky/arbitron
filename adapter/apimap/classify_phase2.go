@@ -8,7 +8,6 @@ import (
 	"github.com/arbitron/arbitron/domain/modelcatalog"
 	"github.com/arbitron/arbitron/domain/modelidentity"
 	"github.com/arbitron/arbitron/domain/provider"
-	"github.com/arbitron/arbitron/domain/runner"
 	"github.com/arbitron/arbitron/domain/settings"
 	"github.com/arbitron/arbitron/domain/workflow"
 )
@@ -57,8 +56,7 @@ func classifyPhase2(err error) (Classification, bool) {
 		errors.Is(err, provider.ErrRedactedValue):
 		return badRequest, true
 	case errors.Is(err, provider.ErrMasterKeyMissing),
-		errors.Is(err, provider.ErrSelectionPortsMissing),
-		errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		errors.Is(err, provider.ErrSelectionPortsMissing):
 		return unavailable, true
 
 	// Phase 2 task 4: profiles and capabilities.

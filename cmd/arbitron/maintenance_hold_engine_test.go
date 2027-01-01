@@ -197,7 +197,6 @@ func TestMaintenanceHold_EngineRefusesAndReports_Root(t *testing.T) {
 	configPath := maintenanceHoldConfig(t, root, workspaceDir, flagPath)
 	ds, err := initDomain(ctx, configPath)
 	require.NoError(t, err)
-	settleRunnerInventoryForTest(t, ds)
 	t.Cleanup(func() { ds.Close(context.Background()) })
 	ds.disableAutomaticDiscovery()
 	require.NoError(t, ds.Start(ctx))
@@ -294,7 +293,6 @@ func TestMaintenanceHold_EngineRefusesAndReports_Root(t *testing.T) {
 
 		other, err := initDomain(ctx, otherConfig)
 		require.NoError(t, err)
-		settleRunnerInventoryForTest(t, other)
 		t.Cleanup(func() { other.Close(context.Background()) })
 		other.disableAutomaticDiscovery()
 		require.NoError(t, other.Start(ctx))
@@ -335,7 +333,6 @@ func TestMaintenanceHold_EngineRefusesAndReports_Root(t *testing.T) {
 		deps.ProviderTransport = transport
 		other, err := initDomainWithModelDependencies(ctx, otherConfig, deps)
 		require.NoError(t, err)
-		settleRunnerInventoryForTest(t, other)
 		t.Cleanup(func() {
 			transport.unlock()
 			other.Close(context.Background())

@@ -155,7 +155,6 @@ func bootInventoryStackWithHome(t *testing.T, home string, backend ...string) (*
 	ds, err := initDomain(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(ctx) })
-	settleRunnerInventoryForTest(t, ds)
 	require.NotNil(t, ds.pathInventory)
 	return ds, workspace
 }

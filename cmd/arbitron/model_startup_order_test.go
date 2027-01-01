@@ -56,13 +56,6 @@ func TestStartupCrashRecoveryRunsBeforeDiscoveryThenTickerStarts(t *testing.T) {
 	assert.Empty(t, intervals, "no ticker before Start")
 
 	require.NoError(t, built.Start(ctx))
-	// Local recovery completes at Start; discovery is admitted only at the
-	// explicit readiness boundary.
-	mu.Lock()
-	assert.Empty(t, stateAtFetch, "Start alone performs no catalog fetch")
-	mu.Unlock()
-	built.startScheduledModelRefresh(built.lifecycleContext())
-	require.NoError(t, awaitInitialDiscoveryPass(ctx, built))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -99,9 +92,6 @@ func TestStartupRecoveryFailureCancelsRuntimeRoot(t *testing.T) {
 	require.ErrorContains(t, err, "crash recovery unavailable")
 	require.Equal(t, err, ds.Start(ctx), "failed startup is cached rather than partially restarted")
 	require.Empty(t, intervals, "failed recovery must not admit the four-hour loop")
-	leaf.mu.Lock()
-	assert.Zero(t, leaf.fetches, "failed Start admits no scheduled discovery")
-	leaf.mu.Unlock()
 	_, refreshErr := ds.modelRefresh.coordinator.Refresh(ctx)
 	require.ErrorIs(t, refreshErr, modelcatalog.ErrRefreshClosed)
 	inst, readErr := ds.instanceRepo.Get(ctx, runID)

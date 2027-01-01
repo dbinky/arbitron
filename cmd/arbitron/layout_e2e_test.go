@@ -571,9 +571,6 @@ func TestLayoutE2E_ActualCommandsJoinOnContextAndEOF(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			commandLikeProduction(t)
 			e := newLayoutE2EEnv(t, layoutE2EOptions{seedSample: "command-seed"})
-			// The waits below bound the command's worker and shutdown, not the
-			// schema build, which alone exceeds them under the race detector.
-			premigrateDatabase(t, e.dbPath)
 			old := layoutRenderReviewerFactory
 			t.Cleanup(func() { layoutRenderReviewerFactory = old })
 			var closed atomic.Bool

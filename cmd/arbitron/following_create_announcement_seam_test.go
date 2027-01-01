@@ -57,7 +57,7 @@ func TestFollowingCreateDiscoveryEventDeliveredByLaterRefreshRoot(t *testing.T) 
 			if tc.atDiscovery != "" {
 				setAnnouncementDestination(t, ctx, ds, tc.atDiscovery)
 			}
-			require.NoError(t, startLifecycleRoot(ctx, ds))
+			require.NoError(t, ds.Start(ctx))
 			rootTicker(t, intervals)
 			rootReports(t, ds, 1)
 			var events int
@@ -113,9 +113,8 @@ func TestFollowingCreateDiscoveryEventDeliveredByLaterRefreshRoot(t *testing.T) 
 			now := func() time.Time { return time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC) }
 			reopened, err := initDomainWithModelDependencies(ctx, configPath, ModelDependencies{FetchTransport: catalogHTTPLeaf(leaf.fetch), ProviderTransport: catalogHTTPLeaf(leaf.provider), AnnouncementTransport: receiver.transport, Now: now})
 			require.NoError(t, err)
-			settleRunnerInventoryForTest(t, reopened)
 			defer reopened.Close(context.Background())
-			require.NoError(t, startLifecycleRoot(ctx, reopened))
+			require.NoError(t, reopened.Start(ctx))
 			rootReports(t, reopened, reports+1)
 			result, _ := mcpToolCaller(t, ctx, reopened)("model_catalog_refresh", nil)
 			require.False(t, result.IsError)

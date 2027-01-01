@@ -50,18 +50,6 @@ type runnerTelemetryResponse struct {
 	RAMBytes      *uint64  `json:"ramBytes"`
 }
 
-type runnerRegistrationResponse struct {
-	State     string `json:"state"`
-	LastError string `json:"lastError,omitempty"`
-	Since     string `json:"since"`
-}
-
-func toRunnerRegistrationResponse(s runner.RegistrationStatus) runnerRegistrationResponse {
-	return runnerRegistrationResponse{
-		State: string(s.State), LastError: s.LastError, Since: s.Since.UTC().Format(APITimeFormat),
-	}
-}
-
 type runnerViewResponse struct {
 	ID              string                   `json:"id"`
 	Name            string                   `json:"name"`
@@ -111,11 +99,10 @@ type sessionPinResponse struct {
 
 type runnerDetailResponse struct {
 	runnerViewResponse
-	Registration    *runnerRegistrationResponse `json:"registration,omitempty"`
-	Assignments     []assignmentResponse        `json:"assignments"`
-	RecentTelemetry []runnerTelemetryResponse   `json:"recentTelemetry"`
-	Sessions        []sessionPinResponse        `json:"sessions"`
-	Homes           []homeResponse              `json:"homes"`
+	Assignments     []assignmentResponse      `json:"assignments"`
+	RecentTelemetry []runnerTelemetryResponse `json:"recentTelemetry"`
+	Sessions        []sessionPinResponse      `json:"sessions"`
+	Homes           []homeResponse            `json:"homes"`
 }
 
 func runnerTimePtr(t *time.Time) *string {
@@ -199,10 +186,6 @@ func toRunnerDetailResponse(d runner.RunnerDetail) runnerDetailResponse {
 		RecentTelemetry:    make([]runnerTelemetryResponse, 0, len(d.RecentTelemetry)),
 		Sessions:           make([]sessionPinResponse, 0, len(d.Sessions)),
 		Homes:              make([]homeResponse, 0, len(d.Homes)),
-	}
-	if d.Registration != nil {
-		reg := toRunnerRegistrationResponse(*d.Registration)
-		out.Registration = &reg
 	}
 	for _, a := range d.Assignments {
 		ar := assignmentResponse{JobID: a.JobID.String(), NodeID: a.NodeID, State: string(a.State), SourceID: string(a.SourceID), Hidden: a.Hidden}

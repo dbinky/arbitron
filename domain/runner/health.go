@@ -62,13 +62,6 @@ type MonitorDeps struct {
 	Clock            func() time.Time
 	Interval, Jitter time.Duration
 	Rand             func() float64
-	// Registration optionally gates automatic built-in-source checks/advance
-	// until the first complete registration succeeds. Explicit ProbeNow and
-	// remote source health keep their original contracts.
-	Registration RegistrationReader
-	// Ticker optionally supplies the periodic tick channel while preserving the
-	// production cadence. Nil retains time.NewTicker.
-	Ticker func(time.Duration) (<-chan time.Time, func())
 }
 
 // ErrConfirmationUnsupported is returned by a ConfirmationProber for a source
@@ -126,15 +119,8 @@ func (m *HealthMonitor) Start(ctx context.Context) {
 			if every < time.Second {
 				every = time.Second
 			}
-			var ticks <-chan time.Time
-			stop := func() {}
-			if m.d.Ticker != nil {
-				ticks, stop = m.d.Ticker(every)
-			} else {
-				ticker := time.NewTicker(every)
-				ticks, stop = ticker.C, ticker.Stop
-			}
-			defer stop()
+			ticker := time.NewTicker(every)
+			defer ticker.Stop()
 			for {
 				if err := m.Tick(ctx); err != nil && ctx.Err() == nil {
 					slog.Warn("runner health tick failed", "error", err)
@@ -142,7 +128,7 @@ func (m *HealthMonitor) Start(ctx context.Context) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticks:
+				case <-ticker.C:
 				}
 			}
 		}()
@@ -203,7 +189,6 @@ func (m *HealthMonitor) ApplyOutcome(ctx context.Context, id SourceID, o SourceO
 // Tick is one pass: due read-only probes, reset-driven probation, bounded
 // confirmations and congestion expiry.
 func (m *HealthMonitor) Tick(ctx context.Context) error {
-	localAdmitted := m.registrationComplete()
 	snap, err := m.d.Registry.Snapshot(ctx)
 	if err != nil {
 		return err
@@ -213,9 +198,6 @@ func (m *HealthMonitor) Tick(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if probesLocally(s) && !localAdmitted {
-			continue
-		}
 		if _, err := m.probe(ctx, s, now, false); err != nil && !errors.Is(err, ErrSourceNotFound) {
 			slog.Warn("runner health probe failed", "source", string(s.ID), "error", err)
 		}
@@ -224,22 +206,6 @@ func (m *HealthMonitor) Tick(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (m *HealthMonitor) registrationComplete() bool {
-	if m.d.Registration == nil {
-		return true
-	}
-	first := m.d.Registration.FirstSuccess()
-	if first == nil {
-		return true
-	}
-	select {
-	case <-first:
-		return true
-	default:
-		return false
-	}
 }
 
 // ProbeNow runs the read-only probe immediately (operator action).

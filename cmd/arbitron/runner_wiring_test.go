@@ -134,10 +134,6 @@ func rwBoot(t *testing.T, stepLimit int) (*domainStack, string) {
 	// that fails before its own release-all hangs until the package timeout.
 	t.Cleanup(func() { rwTouch(t, fake, "release-all") })
 	require.NotNil(t, ds.runners, "the root must assemble the runner pool")
-	// Assembly-only fixture: settle the built-in inventory through the same
-	// production coordinator without starting periodic workers or recovery.
-	ds.readiness.Signal()
-	require.NoError(t, ds.runners.registration.syncOnce(context.Background()))
 	return ds, fake
 }
 
@@ -566,7 +562,6 @@ func TestRunnerWiring_MonitorProbesAfterStart(t *testing.T) {
 	assert.Nil(t, before.LastProbeAt)
 
 	require.NoError(t, ds.Start(context.Background()))
-	ds.startReadyWorkers(ds.lifecycleContext())
 	require.Eventually(t, func() bool {
 		h := rwSourceHealth(t, ds, rwAnthropic)
 		return h.Auth == runner.AuthOK && h.LastProbeAt != nil
