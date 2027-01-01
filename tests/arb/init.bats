@@ -39,6 +39,9 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .head_sha)" = "$MAIN1" ]
   [ "$(j '.merged_target | type')" = boolean ]
   [ "$(j .merged_target)" = false ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$MAIN1" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(j .work_dir)" = "$WS/work" ]
   [ "$(j .target)" = main ]
   [ "$(git -C "$WS/work" symbolic-ref --short HEAD)" = arb/feat-x ]
@@ -104,6 +107,9 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .head_sha)" = "$head" ]
   [ "$(j .base_sha)" = "$MAIN1" ]
   [ "$(j .merged_target)" = false ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
 }
 
@@ -602,6 +608,9 @@ untouched() {
   [ "$(cat "$WS/work/later.txt")" = advanced ]
   [ "$(j .base_sha)" = "$tip" ]
   [ "$(j .head_sha)" = "$head" ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$old" ]
+  [ "$(j .pre_merge_head)" != "$head" ]
   [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
 }
 
@@ -618,6 +627,9 @@ untouched() {
     [ "$(j '.merged_target | type')" = boolean ]
     [ "$(j .merged_target)" = false ]
     [ "$(j .head_sha)" = "$old" ]
+    [ "$(j '.pre_merge_head | type')" = string ]
+    [ "$(j .pre_merge_head)" = "$old" ]
+    [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
     [ "$(j .base_sha)" = "$MAIN1" ]
     [ "$(git -C "$WS/work" rev-parse HEAD)" = "$old" ]
     [ "$(cat "$WS/work/work.txt")" = w1 ]
@@ -787,6 +799,9 @@ refused_case() {
 
   resume_logged
   merged_ok
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$OLD" ]
+  [ "$(j .pre_merge_head)" != "$(j .head_sha)" ]
   fetched_only_in_trusted
   [ "$(cat "$WS/work/later.txt")" = advanced ]
   head="$(git -C "$WS/work" rev-parse HEAD)"
@@ -794,6 +809,9 @@ refused_case() {
   [ "$status" -eq 0 ]
   [ "$(j .merged_target)" = false ]
   [ "$(j .head_sha)" = "$head" ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
 
   # Settings that must not change the merge or run anything.
