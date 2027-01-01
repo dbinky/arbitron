@@ -14,13 +14,21 @@
 # as a whole word (so also its path), or the name of a file that reaches it. A
 # *.bash file counts by its stem as well: bats loads it so. Only files under
 # samples/, scripts/ and tests/ are followed, and only changes there count.
-# Comments count, and so do files that share a base name: a suite too many is
-# only slow. The mode is all when a changed path reaches no suite or is gone,
-# when it is a helper of tests/arb or a tool of the gate itself, and when the
-# tree holds a symlink.
+# Files that share a base name all count: a suite too many is only slow. Not
+# followed is what no suite runs: documents, Go files and whole-line comments.
+#   The mode is all when a changed path reaches no suite or is gone, when it is
+# tests/arb/helpers.bash or a tool of the gate itself, and when the tree holds a
+# symlink. A path only other gates test (see OTHERS) adds nothing instead, but
+# no suite at all is never an answer: that is all too.
 #
 # It only reads the snapshot, as text. Nothing of the branch is run.
 set -eu
+
+# Suites that read scripts by glob, so that no name leads to them: traps.bats
+# checks every script of scripts/arb, install-lib.bats lists its lib and greps
+# all of scripts/. Every change under scripts/ adds them.
+GLOB_SUITES="tests/arb/install-lib.bats
+tests/arb/traps.bats"
 
 die() { printf 'shell-suites: %s\n' "$*" >&2; exit 2; }
 [ $# -eq 3 ] || die "usage: shell-suites.sh <snapshot dir> <suites file> <changed-paths file>"
@@ -58,10 +66,16 @@ reach() {
   while [ -s "$TMP/new" ]; do
     # The words that stand for a file: its base name, and a *.bash file's stem.
     sed 's|.*/||; p; s/\.bash$//' "$TMP/new" > "$TMP/names"
-    search "$TMP/hits" -rlwF -f "$TMP/names" -- "$@"
+    (cd "$TMP/text" && search "$TMP/hits" -rlwF -f "$TMP/names" -- "$@") || exit 2
     search "$TMP/new" -vxF -f "$TMP/seen" "$TMP/hits"
     cat "$TMP/new" >> "$TMP/seen"
   done
+}
+
+# A changed path none of these suites reads: OTHERS. tests/ci is not one: a
+# suite uses its fixtures by the directory's name.
+others() {
+  case "$1" in tests/deploy/*|tests/install/*|tests/release/*|tests/ops/*|tests/canary/*|samples/*.go) ;; *) return 1 ;; esac
 }
 
 search "$TMP/paths" -E '^(samples|scripts|tests)/' "$TMP/changed"
@@ -73,18 +87,29 @@ done
 find "$@" -type l > "$TMP/links" || die "cannot list the snapshot"
 [ ! -s "$TMP/links" ] || all "a symlink in the tree cannot be followed: $(head -n 1 "$TMP/links")"
 
+# What is followed: a copy without documents, Go files and comment lines.
+mkdir "$TMP/text" && cp -R -- "$@" "$TMP/text/" || die "cannot copy the snapshot"
+find "$TMP/text" -type f \( -name '*.md' -o -name '*.go' \) -exec rm -f {} + &&
+  find "$TMP/text" -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.bats' -o -name '*.pl' \) \
+    -exec sed -i '/^[[:space:]]*#/d' {} + || die "cannot prepare the snapshot"
+
 : > "$TMP/reached"
 while IFS= read -r c; do
   case "$c" in
-    tests/arb/*.bash) all "$c is shared by the suites" ;;
+    tests/arb/helpers.bash) all "$c is shared by the suites" ;;
     */gates.sh|*/trust.sh|*/risk.sh|*/tamper-gate.sh|*/gate-container.sh|*/gate-seccomp.json|*/gate-reaper.sh|*/shell-suites.sh)
       all "$c is a tool of the gate itself" ;;
   esac
   [ -f "$c" ] || all "$c is gone at the head"
   reach "$c" "$@"
   search "$TMP/mine" -xF -f "$TMP/seen" "$TMP/suites"
-  [ -s "$TMP/mine" ] || all "$c reaches no suite"
+  if [ ! -s "$TMP/mine" ]; then
+    if others "$c"; then continue; fi
+    all "$c reaches no suite"
+  fi
   cat "$TMP/mine" >> "$TMP/reached"
+  case "$c" in scripts/*) printf '%s\n' "$GLOB_SUITES" >> "$TMP/reached" ;; esac
 done < "$TMP/paths"
 search "$TMP/some" -xF -f "$TMP/reached" "$TMP/suites"
+[ -s "$TMP/some" ] || all "no change reaches a suite"
 answer some "the suites that reach the changed files" "$TMP/some"

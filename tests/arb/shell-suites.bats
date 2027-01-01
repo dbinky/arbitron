@@ -73,6 +73,49 @@ all() {
   some tests/arb/b.bats
 }
 
+@test "documents, Go files and comments are not followed" {
+  # Each names x.sh, and a suite reads each.
+  put scripts/guide.md 'run x.sh'
+  put samples/s/s.go '// x.sh'
+  put scripts/said.sh '  # see x.sh'
+  put tests/arb/b.bats 'cat guide.md s.go; sh said.sh'
+  pick scripts/x.sh
+  some tests/arb/a.bats
+  # They are changes like any other all the same.
+  for f in scripts/guide.md samples/s/s.go scripts/said.sh; do
+    pick "$f"
+    some tests/arb/b.bats
+  done
+}
+
+@test "a change under scripts/ adds the suites that read scripts by glob" {
+  put tests/arb/traps.bats ':'
+  put tests/arb/install-lib.bats ':'
+  printf '%s\n' tests/arb/install-lib.bats tests/arb/traps.bats >> "$T/suites"
+  pick scripts/x.sh
+  some tests/arb/a.bats tests/arb/install-lib.bats tests/arb/traps.bats
+  pick tests/arb/a.bats
+  some tests/arb/a.bats
+  # They do not stand in for a suite of the script's own.
+  pick scripts/z.sh
+  all "scripts/z.sh reaches no suite"
+}
+
+@test "a file that only other gates test adds nothing" {
+  local f
+  for f in tests/deploy/d.bats tests/install/d.bats tests/release/d.bats tests/ops/d.bats tests/canary/d.bats samples/s/s_test.go; do
+    put "$f" ':'
+    pick "$f" scripts/x.sh
+    some tests/arb/a.bats
+    pick "$f"
+    all "no change reaches a suite"
+  done
+  # Other files of tests/ may be used by a directory's name.
+  put tests/ci/f.json ':'
+  pick tests/ci/f.json scripts/x.sh
+  all "tests/ci/f.json reaches no suite"
+}
+
 @test "a script no suite names selects all" {
   pick scripts/z.sh
   all "scripts/z.sh reaches no suite"
@@ -88,6 +131,11 @@ all() {
   put tests/arb/a.bats 'load helpers'
   pick tests/arb/helpers.bash
   all "tests/arb/helpers.bash is shared"
+  # Any other helper is followed like a script.
+  put tests/arb/cases.bash ':'
+  put tests/arb/b.bats 'load cases'
+  pick tests/arb/cases.bash
+  some tests/arb/b.bats
 }
 
 @test "one unmapped path among mapped ones selects all" {
