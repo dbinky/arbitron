@@ -46,7 +46,7 @@ input that can decide whether a gate passes, or what it runs, belongs here.
 | `tools` | SHA-256 per role of the bytes this run executes: `gates.sh`, `trust.sh`, `risk.sh`, `tamper-gate.sh`, `gate-container.sh`, `gate-seccomp.json`, `gate-reaper.sh`, and the shared tamper gate as resolved |
 | `image` | the immutable id of `ARB_GATE_IMAGE`, asked of the engine; the tag alone can move |
 | `gates` | every gate, in order (a part run has no lookup) |
-| `tier`, `race` | the effective tier, and whether the race gate would run on this diff |
+| `tier`, `race` | the effective tier, and whether the race gate would run on this diff: no, on the packages it touches, or on every package |
 | `named_tests` | the caller's names, sorted and unique |
 | `limits` | go test and race time limits, race shard count and minimum, baseline OS, semaphore limit and timeout, container memory and CPUs, engine, module and npm cache paths, locale |
 | `plan` | the approved record of the current run without `plan_sha256`, `plan_hash`, `plan_file`, `run_id` and `recorded_at`, so scope, roots, entry point, `test_defect`, `test_file` and `race` are all in it; and the digest of the approved plan with real task boxes normalized |

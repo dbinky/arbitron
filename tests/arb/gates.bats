@@ -4823,6 +4823,7 @@ S
     else git -C "$WORK" rm -q -r domain/gone; fi
     change "$row"
     RIN='.tier = "R2"' seed
+    [ "$(jq -r .match.race "$(record)")" = all ]
     RIN='.tier = "R2"' is hit "$row"
   done
 }
@@ -4882,6 +4883,42 @@ S
 -E \.go$
 -qE ^(samples/|scripts/|tests/)
 ROWS
+}
+
+@test "a selection that cannot be written ends the gate: a stray generated file never passes" {
+  container_engine
+  local f
+  echo example.com/m/adapter/sqlite/generated >> "$T/pkgs.txt"
+  for f in base head race race-base; do ev adapter/sqlite/generated - pass >> "$T/$f.json"; done
+  printf 'package generated\n\nvar X = 1\n' > "$WORK/adapter/sqlite/generated/other.sql.go"; change
+  export TMPDIR="$T/tmpd"
+  mkdir "$TMPDIR"
+  # sed: just before the stray files are listed, their list cannot be created.
+  cat > "$T/stubs/sed" <<S
+#!/bin/sh
+case "\$2" in *adapter/sqlite/queries/*) for d in "$TMPDIR"/tmp.*; do [ ! -d "\$d/run" ] || ln -s "$T/none/x" "\$d/gen.bad"; done ;; esac
+exec "$T/bin/sed" "\$@"
+S
+  chmod +x "$T/stubs/sed"
+  rg run-0002
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"cannot write what to check"* ]]
+  [ ! -e "$T/trusted/reuse" ]
+}
+
+@test "a package directory that cannot be looked up ends the gate" {
+  container_engine
+  touch_go
+  cat > "$T/stubs/git" <<S
+#!/bin/sh
+case "\$*" in *[\ :]domain/thing) exit 128 ;; esac
+exec "$T/bin/git" "\$@"
+S
+  chmod +x "$T/stubs/git"
+  rg run-0002
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"cannot look for ./domain/thing"* ]]
+  [ ! -e "$T/trusted/reuse" ]
 }
 
 @test "reuse accepts ticked task boxes and no other plan change" {

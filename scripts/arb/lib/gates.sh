@@ -509,11 +509,26 @@ pick() {
   return "$_pk"
 }
 
+# pick_to <file> <grep args...>: pick's matches, if any, in <file>. A file the
+# shell cannot open is checked here, outside pick, which then never ran.
+pick_to() {
+  _pt="$1"; shift
+  { pick "$@" || true; } > "$_pt" || die "cannot write what to check: $_pt"
+}
+
+# has_dir <commit> <dir>: <dir> (./<path> or .) is a directory there. Only a
+# real absence is a no: a git that failed ends the gate.
+has_dir() {
+  [ "$2" != . ] || return 0
+  _hd="$(tg ls-tree "$1" -- "${2#./}")" || die "cannot look for $2 at $1"
+  case "$_hd" in "040000 tree "*) ;; *) return 1 ;; esac
+}
+
 # go_dirs <paths> <files> <dirs>: the Go files of <paths>, and the directories
 # (./<path> or .) they are in.
 go_dirs() {
-  pick -E '\.go$' "$1" > "$2.all" || true
-  pick -vE '(^|/)(testdata|vendor)/' "$2.all" > "$2" || true
+  pick_to "$2.all" -E '\.go$' "$1"
+  pick_to "$2" -vE '(^|/)(testdata|vendor)/' "$2.all"
   awk '{ d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; else d = "./" d; print d }' "$2" > "$3.all"
   sort -u "$3.all" > "$3"
 }
@@ -524,7 +539,7 @@ go_dirs() {
 # newline included, are refused upstream.) No subshell: a signal must reach
 # gates.sh while it waits.
 run_files() {
-  _list="$(cat "$1")" || fail "cannot read the files to check"
+  _list="$(cat "$1")" || { echo "gates: cannot read the files to check" >&2; return 1; }
   shift
   _rf_ifs="$IFS"; set -f
   IFS='
@@ -1351,7 +1366,7 @@ if [ "$MODE" = repeat ]; then
   R_NAME="$(jq -r '.root_tests[0].name' "$TMP/plan.json")"
   # The kind comes from the approved record alone; none means Go.
   R_KIND="$(jq -r '.root_tests[0].kind // "go"' "$TMP/plan.json")"
-  R_WANT="$(jq -r '.race == true' "$TMP/plan.json")"
+  R_WANT="$(jq -r '.race == true' "$TMP/plan.json")" || fail "cannot read race in the approved plan"
   R_RACE=""
   if [ "$R_KIND" = bats ]; then
     [ "$R_WANT" != true ] || refuse "race is for Go tests; the approved root is a bats test"
@@ -1430,7 +1445,7 @@ RACE_ALL=false
 pick -qE '(^|/)go\.(mod|sum)$' "$TMP/paths" && RACE_ALL=true
 : > "$TMP/race.dirs"
 while IFS= read -r d; do
-  if [ "$d" = . ] || [ "$(tg cat-file -t "$H:${d#./}" 2>/dev/null || true)" = tree ]; then
+  if has_dir "$H" "$d"; then
     printf '%s\n' "$d" >> "$TMP/race.dirs"
   else
     RACE_ALL=true
@@ -1519,7 +1534,7 @@ reuse_match() {
   getlist named_tests > "$TMP/named.raw" || return 1
   jq -Rn '[inputs] | unique' "$TMP/named.raw" > "$TMP/reuse.named" || return 1
   _rm_r=false
-  if [ "$TIER" != R1 ] && { [ -s "$TMP/race.dirs" ] || [ "$RACE_ALL" = true ]; }; then _rm_r=true; fi
+  if [ "$TIER" = R1 ]; then :; elif [ "$RACE_ALL" = true ]; then _rm_r='"all"'; elif [ -s "$TMP/race.dirs" ]; then _rm_r=true; fi
   jq -n --arg h "$H" --arg b "$B" --rawfile tools "$TMP/tools" --arg image "$_rm_i" --arg gates "$ALL_GATES" \
     --arg tier "$TIER" --argjson race "$_rm_r" --slurpfile named "$TMP/reuse.named" --arg p "$_rm_p" --slurpfile P "$TMP/plan.json" \
     --arg gt "$GO_TIMEOUT" --arg rt "$RACE_TIMEOUT" --arg rs "$RACE_SHARDS" --arg rm "$RACE_SHARD_MIN" --arg bos "$BASELINE_OS" \
@@ -1915,7 +1930,7 @@ if want race; then
     if [ -z "$RACE_ERR" ] && [ -s "$TMP/race.missing" ]; then
       : > "$TMP/race.atbase"
       while IFS= read -r d; do
-        if [ "$d" = . ] || [ "$(tg cat-file -t "$B:${d#./}" 2>/dev/null || true)" = tree ]; then printf '%s\n' "$d" >> "$TMP/race.atbase"; fi
+        if has_dir "$B" "$d"; then printf '%s\n' "$d" >> "$TMP/race.atbase"; fi
       done < "$TMP/race.missing"
       echo '{"packages":{},"tests":{}}' > "$TMP/race-base.res"
       if [ -s "$TMP/race.atbase" ]; then
@@ -1965,7 +1980,7 @@ if want race; then
       if [ "$rc" -eq 0 ] && new_failures "$TMP/race.bl" "$TMP/race.res" > "$TMP/race.new" && n="$(jlen "$TMP/race.new")" &&
          [ "$n" -gt 0 ]; then
         # Only packages go list names at HEAD; none when it cannot list them.
-        if head_pkgs; then pick -Fxf "$TMP/head.pkgs" "$TMP/race.exp" > "$TMP/race.iso.exp" || true
+        if head_pkgs; then pick_to "$TMP/race.iso.exp" -Fxf "$TMP/head.pkgs" "$TMP/race.exp"
         else : > "$TMP/race.iso.exp"; fi
         isolate "$TMP/race.new" "$TMP/race.res" "$TMP/race.bl" "$TMP/race.iso.exp" race " (race)" -race
         WAIT_RACE=$((WAIT_RACE + ISO_WAIT))
@@ -2132,11 +2147,11 @@ if want scripts; then
     LC_ALL=C tr -cd '[:cntrl:]' < "$TMP/suite.names" > "$TMP/suite.ctl"
     [ ! -s "$TMP/suite.ctl" ] || fails="a test suite path holds a control character;"
     tr '\000' '\n' < "$TMP/suite.z" > "$TMP/suite.files" 2>/dev/null || : > "$TMP/suite.files"
-    pick -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files" > "$TMP/bats.all" || true
+    pick_to "$TMP/bats.all" -E '^samples/(.*/)?[^/]*_test\.bats$|^tests/arb/[^/]*\.bats$' "$TMP/suite.files"
     sort "$TMP/bats.all" > "$TMP/bats"
-    pick -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files" > "$TMP/shtests.all" || true
+    pick_to "$TMP/shtests.all" -E '^samples/(.*/)?[^/]*_test\.sh$' "$TMP/suite.files"
     sort "$TMP/shtests.all" > "$TMP/shtests"
-    pick -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head" > "$TMP/sh" || true
+    pick_to "$TMP/sh" -E '^(samples|scripts|tests)/.*\.sh$' "$TMP/paths.head"
     if [ -z "$fails" ] && [ ! -s "$TMP/bats" ] && [ ! -s "$TMP/shtests" ]; then
       fails="no test suite found for a script change (samples/**/*_test.bats, tests/arb/*.bats or samples/**/*_test.sh): shellcheck alone never passes;"
     fi
@@ -2228,7 +2243,7 @@ fi
 
 # --- sqlc tree -------------------------------------------------------------------
 if want sqlc; then
-  pick -E '^adapter/sqlite/generated/' "$TMP/paths" > "$TMP/gen" || true
+  pick_to "$TMP/gen" -E '^adapter/sqlite/generated/' "$TMP/paths"
   if [ ! -s "$TMP/gen" ]; then
     skip_gate sqlc no_generated_change "nothing under adapter/sqlite/generated/ changed"
   else
@@ -2236,7 +2251,7 @@ if want sqlc; then
     if pick -qE '^adapter/sqlite/(queries|migrations)/' "$TMP/paths"; then
       printf 'adapter/sqlite/generated/models.go\nadapter/sqlite/generated/db.go\n' >> "$TMP/gen.ok"
     fi
-    pick -vxF -f "$TMP/gen.ok" "$TMP/gen" > "$TMP/gen.bad" || true
+    pick_to "$TMP/gen.bad" -vxF -f "$TMP/gen.ok" "$TMP/gen"
     if [ -s "$TMP/gen.bad" ]; then
       set_gate sqlc fail "generated files changed without a matching query or migration change: $(tr '\n' ' ' < "$TMP/gen.bad")"
     else
