@@ -674,15 +674,3 @@ func init() {
 	registerNoFailureCase("notification_unread_count", "REST GET /notifications/unread-count takes no input; its only failure is a repository error that no request can trigger on one surface (unit: TestNotificationUnreadCount)")
 	registerNoFailureCase("notification_mark_read", "REST POST /notifications/mark-read takes no input; its only failure is a repository error that no request can trigger on one surface (unit: TestNotificationMarkRead)")
 }
-
-func TestMCPShapes_Admin(t *testing.T) {
-	runShapeGroup(t,
-		"system_settings_get", "system_settings_update", "system_config",
-		"system_update_queue_config", "system_update_teams_config",
-		"notification_list", "notification_unread_count", "notification_mark_read", "notification_dismiss",
-		"workflow_stats",
-		"token_create", "token_list", "token_revoke",
-		"user_list", "user_set_role",
-		"schedule_create", "schedule_list", "schedule_get", "schedule_update", "schedule_delete", "schedule_run_now",
-	)
-}

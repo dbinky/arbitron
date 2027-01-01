@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -23,22 +22,6 @@ import (
 func init() {
 	registerShapeCases(workflowShapeCases()...)
 	registerShapeCases(workflowWindowShapeCases()...)
-}
-
-// workflowShapeTools are the parity rows re-pointed by phase 5 task 3.
-var workflowShapeTools = []string{
-	"workflow_list", "workflow_get", "workflow_create", "workflow_update", "workflow_delete",
-	"workflow_validate", "workflow_list_files", "workflow_read_file", "workflow_write_file",
-	"workflow_delete_file", "workflow_publish", "workflow_set_visibility", "workflow_copy",
-	"workflow_rename", "workflow_unpublish", "workflow_duplicate", "workflow_archive",
-	"workflow_unarchive", "workflow_transfer_ownership", "workflow_audit",
-	"workflow_group_upsert", "workflow_group_get", "workflow_group_delete",
-	"workflow_layout_retry", "instance_layout_retry",
-}
-
-func TestMCPShapes_Workflows(t *testing.T) {
-	t.Setenv("ARBITRON_LAYOUT_BROWSERPATH", filepath.Join(t.TempDir(), "missing-browser"))
-	runShapeGroup(t, workflowShapeTools...)
 }
 
 // shapeSavedVolatile are the values each stack's revision stamper generates.
