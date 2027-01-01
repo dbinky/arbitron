@@ -54,8 +54,15 @@
 # Structural checks come first and need no evidence; then the evidence must
 # match this HEAD, base, run, runner, plan and root test, with count 20, its
 # counts consistent and all 20 runs complete, else refused (exit 3).
-#   red:  HEAD is the base (else not_at_base), and at least one run failed
-#         (else not_reproduced). stdout adds test_file.
+#   red:  HEAD is the base (else not_at_base), and at least one run failed, or
+#         (Go only, decision 0218) a recent trusted gate recorded the root
+#         test as flaky (else not_reproduced). stdout adds test_file and, when
+#         red, evidence: repeat, or gate_record with gate_record: {run_id, sha}.
+#         The record is <trusted root>/evidence/<run_id>/<sha>/summary.json of
+#         any run and commit: a regular file in real directories, fresh (no
+#         reused_from), from the gate container, written at most 14 days ago,
+#         whose flaky list holds exactly "<module>/<dir> <Name>" (" (race)"
+#         added for a race: true plan). The repeat must still be complete.
 #   kept: red..HEAD changes exactly the record's test_file (nothing:
 #         test_file_unchanged; anything else: outside_test_file, listed in
 #         touched), the root test is still defined in it (else
@@ -144,6 +151,62 @@ repeat_evidence() {
   jq -e '.complete == 20' "$TMP/rep.json" >/dev/null || refuse "insufficient evidence: not all 20 runs of the root test completed"
 }
 
+# gate_record <literal> <now>: {run_id, sha} of one trusted gate summary that
+# lists <literal> in flaky (decision 0218), else null. Nothing is followed
+# below the trusted root, and age and content come from one open file.
+gate_record() {
+  python3 -I -c '
+import json, os, re, stat, sys
+root, want, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def bad(x): raise ValueError(x)
+def pairs(ps):
+    d = {}
+    for k, v in ps:
+        if k in d: raise ValueError("duplicate key")
+        d[k] = v
+    return d
+def opendir(name, fd=None):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+def entries(fd, pattern):
+    return sorted(n for n in os.listdir(fd) if re.fullmatch(pattern, n))
+def qualifies(fd, run, sha):
+    f = os.open("summary.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(f, "rb") as h:
+        st = os.fstat(h.fileno())
+        if not stat.S_ISREG(st.st_mode) or not 0 <= now - st.st_mtime_ns // 10**9 <= 14 * 24 * 60 * 60:
+            return False
+        s = json.loads(h.read().decode("utf-8"), parse_constant=bad, object_pairs_hook=pairs)
+    fl = s.get("flaky")
+    return (s.get("run_id") == run and s.get("head_sha") == sha and s.get("runner") == "container"
+            and "reused_from" not in s and isinstance(fl, list)
+            and all(isinstance(x, str) for x in fl) and want in fl)
+def find():
+    top = opendir(os.path.join(root, "evidence"))
+    for run in entries(top, "[A-Za-z0-9_-]{8,128}"):
+        try:
+            rfd = opendir(run, top)
+            shas = entries(rfd, "[0-9a-f]{40}([0-9a-f]{24})?")
+        except OSError:
+            continue
+        for sha in shas:
+            try:
+                sfd = opendir(sha, rfd)
+                try:
+                    if qualifies(sfd, run, sha):
+                        return {"run_id": run, "sha": sha}
+                finally:
+                    os.close(sfd)
+            except Exception:
+                continue
+        os.close(rfd)
+try:
+    found = find()
+except OSError:
+    found = None
+print(json.dumps(found))
+' "$TR" "$1" "$2"
+}
+
 if [ "$DEFECT" = true ] && [ "$MODE" = red ]; then
   if [ "$ARB_HEAD" != "$INIT_BASE" ]; then
     jq -n --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg f "$TFILE" \
@@ -151,12 +214,26 @@ if [ "$DEFECT" = true ] && [ "$MODE" = red ]; then
     exit 0
   fi
   repeat_evidence "$ARB_HEAD"
-  jq -n --slurpfile e "$TMP/rep.json" --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg f "$TFILE" \
+  GATE=null
+  # Only Go: gates.sh records no Bats isolation flake.
+  if [ "$R_KIND" = go ] && jq -e '.failed == 0' "$TMP/rep.json" >/dev/null; then
+    MOD="$(tg show "$INIT_BASE:go.mod" 2>/dev/null | sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' | head -n 1)"
+    [ -n "$MOD" ] || refuse "no module path in go.mod at $INIT_BASE"
+    WANT="$(jq -r --arg m "$MOD" '.race as $race | .root_tests[0]
+      | (if .dir == "." or .dir == "" then $m else $m + "/" + (.dir | sub("/+$"; "")) end) + " " + .name
+        + (if $race == true then " (race)" else "" end)' "$TMP/plan.json")" || fail "cannot read the approved root test"
+    NOW="$(date +%s)" || fail "cannot read the clock"
+    GATE="$(gate_record "$WANT" "$NOW")" || fail "cannot search the gate records"
+  fi
+  jq -n --argjson g "$GATE" --slurpfile e "$TMP/rep.json" --arg h "$ARB_HEAD" --arg b "$INIT_BASE" --arg f "$TFILE" \
     --arg d "$R_DIR" --arg n "$R_NAME" '
-    [ (if $e[0].failed >= 1 then empty else "not_reproduced" end) ] as $reasons
+    [ (if $e[0].failed >= 1 or $g != null then empty else "not_reproduced" end) ] as $reasons
     | {verdict: (if ($reasons | length) == 0 then "red" else "not_red" end),
        red_sha: $h, base_sha: $b, root_tests: ["\($d) \($n)"], test_file: $f,
-       repeat: {passed: $e[0].passed, failed: $e[0].failed}, reasons: $reasons}' > "$TMP/out"
+       repeat: {passed: $e[0].passed, failed: $e[0].failed}, reasons: $reasons}
+    | if $e[0].failed >= 1 then . + {evidence: "repeat"}
+      elif $g != null then . + {evidence: "gate_record", gate_record: $g}
+      else . end' > "$TMP/out"
   if jq -e '.verdict == "red"' "$TMP/out" >/dev/null; then
     mkdir -p "$RDIR"
     jq --arg r "$INIT_RUN" --arg p "$PLAN_SHA" '. + {run_id: $r, plan_sha256: $p, test_defect: true}' "$TMP/out" > "$RDIR/.$ARB_HEAD.tmp"

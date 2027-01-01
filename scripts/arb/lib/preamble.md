@@ -97,7 +97,10 @@ use it only when no step of your task can move.
   file that defines it. The gates run that one test in two batches of 20
   runs, at the base (at least one must fail) and at the fixed head (all
   must pass), in the gate container under the test semaphore. `race` is for
-  Go only.
+  Go only. For a Go root only, a trusted gate record from the last 14 days
+  that lists the exact test as flaky (failed, then passed alone) also proves
+  the base red when all 20 base runs pass (decision 0218); the base batch must
+  still be complete, and the head must still pass all 20.
 - Never edit the test baseline (`.arbitron/baselines/`). Only `ARB-baseline`
   records baselines.
 - A failure that also fails on the baseline is not yours to fix in this task;

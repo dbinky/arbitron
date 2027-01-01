@@ -361,6 +361,10 @@ func TestBug(t *testing.T) { t.Parallel() }'
   [ "$(j .verdict)" = red ]
   [ "$(j .test_file)" = pkg/a/a_test.go ]
   jq -e '.verdict == "red"' "$T/trusted/evidence/run-0001/repro/$(head_sha).json"
+  jq -e '.evidence == "repeat" and .repeat == {passed: 18, failed: 2} and (has("gate_record") | not)' <<< "$output"
+  gsum
+  red
+  jq -e '.evidence == "repeat" and .repeat == {passed: 18, failed: 2} and (has("gate_record") | not)' <<< "$output"
 }
 
 @test "defect red: twenty passing runs are not reproduced" {
@@ -368,6 +372,8 @@ func TestBug(t *testing.T) { t.Parallel() }'
   red
   [ "$(j .verdict)" = not_red ]
   [ "$(j '.reasons | join(",")')" = not_reproduced ]
+  [ "$(j '[.repeat.passed, .repeat.failed] | join(" ")')" = "20 0" ]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$(head_sha).json" ]
 }
 
 @test "defect red: commits past the base are not red, before any evidence" {
@@ -532,6 +538,212 @@ func TestBugRenamed(t *testing.T) {}'
   LC_ALL=C.UTF-8 kept "$(with_red)"
   [ "$(j .verdict)" = not_kept ]
   [ "$(j '.reasons | join(",")')" = outside_test_file ]
+}
+
+# --- recorded gate flakes (decision 0218) -----------------------------------
+
+# gsum [jq-filter]: a fresh gates.sh summary of another run and an older commit,
+# recording TestBug as failed then passed alone. Sets OLD_RUN, OLD_SHA, GSUM.
+gsum() {
+  OLD_RUN="${OLD_RUN:-run-0099-old}"
+  OLD_SHA="$(git -C "$WORK" rev-parse "$BASE~1")"
+  GSUM="$T/trusted/evidence/$OLD_RUN/$OLD_SHA/summary.json"
+  mkdir -p "$(dirname "$GSUM")"
+  jq -n --arg h "$OLD_SHA" --arg r "$OLD_RUN" '
+    {verdict:"pass", partial:false, base_sha:$h, head_sha:$h, run_id:$r, runner:"container",
+     gates:{"go-tests":{status:"pass"}}, new_failures:[], flaky:["example.com/m/pkg/a TestBug"]}' |
+    jq "${1:-.}" > "$GSUM"
+}
+
+@test "recent trusted gate flake reproduces a Go defect" {
+  defect_setup; rep 20 0; gsum
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/repro-check.sh" --init-key init --slice-key slice red <<< "$(snap)"
+  [ "$status" -eq 0 ]
+  jq -e --arg b "$BASE" --arg r "$OLD_RUN" --arg s "$OLD_SHA" '
+    .verdict == "red" and .reasons == [] and .red_sha == $b and .base_sha == $b
+    and .test_file == "pkg/a/a_test.go" and .root_tests == ["pkg/a TestBug"]
+    and .repeat == {passed: 20, failed: 0} and .evidence == "gate_record"
+    and .gate_record == {run_id: $r, sha: $s}' <<< "$output"
+  jq -e --arg b "$BASE" --arg p "$PSHA" --arg r "$OLD_RUN" --arg s "$OLD_SHA" '
+    .verdict == "red" and .red_sha == $b and .base_sha == $b and .run_id == "run-0001"
+    and .plan_sha256 == $p and .test_defect == true and .evidence == "gate_record"
+    and .gate_record == {run_id: $r, sha: $s}' "$T/trusted/evidence/run-0001/repro/$BASE.json"
+  RED_OUT="$output"
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  rep 20 0
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/repro-check.sh" --init-key init --slice-key slice --red-key repro kept <<< "$(snap | jq -c --argjson r "$RED_OUT" '.repro = $r')"
+  [ "$status" -eq 0 ]
+  [ "$(j .verdict)" = kept ]
+  jq -e --arg b "$BASE" --arg p "$PSHA" '.verdict == "kept" and .red_sha == $b and .base_sha == $b and .plan_sha256 == $p' \
+    "$T/trusted/evidence/run-0001/repro/kept-$(head_sha).json"
+}
+
+# fresh_red: red again, without the last case's red record.
+fresh_red() {
+  rm -f "$T/trusted/evidence/run-0001/repro/$BASE.json"
+  red
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+}
+# proved [run]: red through the gate record of <run> (default OLD_RUN).
+proved() {
+  fresh_red
+  [ "$(j '[.verdict, .evidence, .gate_record.run_id, .gate_record.sha] | join(" ")')" = "red gate_record ${1:-$OLD_RUN} $OLD_SHA" ] ||
+    { echo "$output"; return 1; }
+}
+unproved() {
+  fresh_red
+  [ "$(j '[.verdict, (.reasons | join(",")), (has("evidence") | tostring), (has("gate_record") | tostring)] | join(" ")')" = "not_red not_reproduced false false" ] ||
+    { echo "$output"; return 1; }
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$BASE.json" ]
+}
+
+@test "gate flake evidence expires after fourteen days" {
+  defect_setup; rep 20 0; gsum
+  local now=2000000000 real
+  real="$(command -v date)"
+  stub date '[ "$*" = +%s ] && { echo '"$now"'; exit 0; }; exec '"$real"' "$@"'
+  touch -d "@$now" "$GSUM"; proved
+  touch -d "@$((now - 60))" "$GSUM"; proved
+  touch -d "@$((now - 1209600))" "$GSUM"; proved
+  touch -d "@$((now - 1209601))" "$GSUM"; unproved
+  touch -d "@$((now + 1))" "$GSUM"; unproved
+  # A recent reuse of an expired pass is not a fresh event.
+  touch -d "@$((now - 1209601))" "$GSUM"
+  OLD_RUN=run-0100-reused; gsum '.reused_from = "run-0099-old"'
+  touch -d "@$now" "$GSUM"; unproved
+}
+
+# race_plan <true|false>: the fixture's approval with that race mode.
+race_plan() {
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"}],"test_defect":true,"test_file":"pkg/a/a_test.go","race":'"$1"'}')"
+}
+
+@test "gate flake evidence requires the exact Go root" {
+  defect_setup; rep 20 0
+  local e p=example.com/m/pkg/a
+  for e in "example.com/m/pkg TestBug" "example.com/m/pkg/ab TestBug" "$p/sub TestBug" "x$p TestBug" "pkg/a TestBug" \
+           "$p TestBugExtra" "$p TestOtherTestBug" "$p TestBu" "$p TestBug/subtest" "$p (package)" \
+           "$p TestBug (race)" "$p TestBug x" "$p TestBug " " $p TestBug"; do
+    gsum ".flaky = [\"$e\"]"
+    unproved || { echo "entry: $e"; return 1; }
+  done
+  gsum ".flaky = [] | .new_failures = [\"$p TestBug\"]"; unproved
+  gsum ".flaky = [\"$p TestOther\", \"$p TestBug\"]"; proved
+  gsum '.verdict = "fail" | .partial = true | .gates.build = {status: "fail"}'; proved
+  race_plan false; rep 20 0; gsum; proved
+  race_plan true; rep 20 0 '.race = true'
+  gsum ".flaky = [\"$p TestBug (race)\"]"; proved
+  for e in "$p TestBug" "$p TestBug(race)" "$p TestBug (race) x" "$p TestBug (Race)" "$p (package) (race)"; do
+    gsum ".flaky = [\"$e\"]"
+    unproved || { echo "race entry: $e"; return 1; }
+  done
+}
+
+@test "gate flake evidence is read only from the trusted store" {
+  defect_setup
+  gsum
+  local good="$T/good.json" d="$T/trusted/evidence"
+  cp "$GSUM" "$good"
+  rm -rf "$d/$OLD_RUN"
+  # Evidence-shaped paths in the work tree and the workspace, named on stdin.
+  commit_file "$WORK" "evidence/$OLD_RUN/$OLD_SHA/summary.json" "$(cat "$good")"
+  git -C "$WORK" push -q origin HEAD:main
+  BASE="$(head_sha)"
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":"pkg/a","name":"TestBug"}],"test_defect":true,"test_file":"pkg/a/a_test.go"}')"
+  mkdir -p "$WS/evidence/$OLD_RUN/$OLD_SHA"
+  cp "$good" "$WS/evidence/$OLD_RUN/$OLD_SHA/summary.json"
+  rep 20 0
+  red ". + {evidence: \"gate_record\", gate_record: {run_id: \"$OLD_RUN\", sha: \"$OLD_SHA\"},
+    flaky: [\"example.com/m/pkg/a TestBug\"], summary: \"$WS/evidence/$OLD_RUN/$OLD_SHA/summary.json\"}"
+  [ "$(j .verdict)" = not_red ]
+  unproved
+  # Another subtree of the trusted store, and a temporary summary.
+  mkdir -p "$T/trusted/reuse/$OLD_RUN/$OLD_SHA" "$d/$OLD_RUN/$OLD_SHA"
+  cp "$good" "$T/trusted/reuse/$OLD_RUN/$OLD_SHA/summary.json"
+  cp "$good" "$d/$OLD_RUN/$OLD_SHA/summary.json.tmp.1"
+  unproved
+  # Symlinks out of the store: the file, its SHA directory, its run directory.
+  local out="$T/outside" f="$d/$OLD_RUN/$OLD_SHA/summary.json"
+  mkdir -p "$out/$OLD_SHA"
+  cp "$good" "$out/$OLD_SHA/summary.json"
+  ln -s "$out/$OLD_SHA/summary.json" "$f"; unproved
+  rm -rf "$d/$OLD_RUN"; mkdir -p "$d/$OLD_RUN"; ln -s "$out/$OLD_SHA" "$d/$OLD_RUN/$OLD_SHA"; unproved
+  rm -rf "$d/$OLD_RUN"; ln -s "$out" "$d/$OLD_RUN"; unproved
+  rm "$d/$OLD_RUN"; mkdir -p "$d/$OLD_RUN/$OLD_SHA"
+  # A nonregular summary, then unusable contents.
+  # Held open on fd 9, the FIFO would deliver a whole matching record.
+  mkfifo "$f"; exec 9<> "$f"; cat "$good" >&9; unproved; exec 9>&-; rm "$f"
+  local bad
+  for bad in '{' "$(cat "$good" "$good")" "[$(cat "$good")]" \
+      "$(jq -c '.flaky = .flaky[0]' "$good")" "$(jq -c '.flaky += [1]' "$good")" "$(jq -c 'del(.flaky)' "$good")" \
+      "$(jq -c '.run_id = "run-0098-other"' "$good")" "$(jq -c --arg b "$BASE" '.head_sha = $b' "$good")" \
+      "$(jq -c '.runner = "host"' "$good")" "$(jq -c '.runner = "custom"' "$good")" \
+      "{\"flaky\":[],$(jq -c . "$good" | cut -c2-)" "{\"x\":NaN,$(jq -c . "$good" | cut -c2-)"; do
+    printf '%s\n' "$bad" > "$f"
+    unproved || { echo "summary: $bad"; return 1; }
+  done
+  # A run or commit directory of the wrong form, even when the JSON agrees.
+  rm -rf "$d/$OLD_RUN"
+  mkdir -p "$d/short/$OLD_SHA" "$d/run.0099.old/$OLD_SHA" "$d/$OLD_RUN/${OLD_SHA:0:12}"
+  jq '.run_id = "short"' "$good" > "$d/short/$OLD_SHA/summary.json"
+  jq '.run_id = "run.0099.old"' "$good" > "$d/run.0099.old/$OLD_SHA/summary.json"
+  jq --arg s "${OLD_SHA:0:12}" '.head_sha = $s' "$good" > "$d/$OLD_RUN/${OLD_SHA:0:12}/summary.json"
+  unproved
+  # A valid candidate after unusable ones, and the control for all the above.
+  mkdir -p "$d/run-0000-bad/$OLD_SHA" "$d/$OLD_RUN/$OLD_SHA"
+  echo '{' > "$d/run-0000-bad/$OLD_SHA/summary.json"
+  cp "$good" "$f"; proved
+  # The evidence directory itself: the repeat and plan stay readable through it.
+  mv "$d" "$T/outside-evidence"; ln -s "$T/outside-evidence" "$d"
+  unproved
+}
+
+@test "bats defect cannot reproduce from gate flakes" {
+  bats_fixture; brep 20 0
+  gsum ".flaky = [\"$B_SUITE $B_NAME\", \"example.com/m/$B_SUITE $B_NAME\"]"
+  unproved
+}
+
+@test "gate flake proof retains base repeat and head checks" {
+  defect_setup; gsum
+  red
+  [ "$status" -eq 3 ]
+  local f
+  for f in '.complete = 19 | .passed = 19 | .incomplete = 1' '.head_sha = "x"' '.root.name = "TestOther"'; do
+    rep 20 0 "$f"
+    red
+    [ "$status" -eq 3 ] || { echo "repeat: $f"; return 1; }
+    [ ! -e "$T/trusted/evidence/run-0001/repro/$BASE.json" ]
+  done
+  commit_file "$WORK" pkg/a/other_test.go 'package a'
+  rep 20 0
+  red
+  [ "$(j '[.verdict, (.reasons | join(","))] | join(" ")')" = "not_red not_at_base" ]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$(head_sha).json" ]
+  git -C "$WORK" reset -q --hard "$BASE"
+  rep 20 0
+  proved
+  RED="$BASE"
+  local out="$output"
+  kept_out() { kept ".repro = $out"; }
+  commit_file "$WORK" pkg/a/a_test.go "$FLAKY_FIX"
+  kept_out
+  [ "$status" -eq 3 ]
+  rep 19 1
+  kept_out
+  verdict_is not_kept repeat_not_green
+  rep 20 0 '.complete = 19 | .passed = 19 | .incomplete = 1'
+  kept_out
+  [ "$status" -eq 3 ]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/kept-$(head_sha).json" ]
+  commit_file "$WORK" pkg/a/a.go 'package a // changed'
+  rep 20 0
+  kept_out
+  verdict_is not_kept outside_test_file pkg/a/a.go
+  commit_file "$WORK" pkg/a/a.go 'package a'
+  rep 20 0
+  kept_out
+  verdict_is not_kept outside_test_file pkg/a/a.go
 }
 
 # --- bats test-defect plans (decision 0203) ---------------------------------
