@@ -246,3 +246,45 @@ func TestDispatcherAdoptedStreamRerouteWaitsForRegistration(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatcherAdoptedStreamRegistrationWaitReleased(t *testing.T) {
+	reg := newRegReader(runner.RegistrationPending)
+	oldStream := make(chan engine.ChatChunk, 1)
+	f := newAdoptRegFixture(t, reg, oldStream, streamOf(engine.ChatChunk{Token: "never"}, engine.ChatChunk{Done: true}))
+	job := chatJob(runner.OpStream)
+	job.RegistrationTimeout = 5 * time.Second
+	out, err := f.d.Dispatch(f.ctx, chatReq(f.run, runner.OpStream, runner.AffinityNone), job)
+	require.NoError(t, err)
+	require.NotNil(t, out.Stream)
+	require.Len(t, f.hub.callList(), 1)
+	assert.Empty(t, f.mac2.callList(), "no replacement is offered before the adopted stream fails")
+
+	f.markOldRunnerLost()
+	oldStream <- engine.ChatChunk{Error: runner.WithOutcome(errors.New("lost"), runner.SourceOutcome{Class: runner.OutcomeRunnerLost}), Done: true}
+	close(oldStream)
+
+	queued := f.waitQueued(t)
+	assert.Equal(t, runner.WaitCapacity, queued.Wait.Kind)
+	assert.Contains(t, queued.Wait.Detail, "registration")
+	requeuedGeneration := queued.Generation
+	beforeAttempts := f.pool.attemptsOf(queued.ID)
+	require.NotEmpty(t, beforeAttempts)
+	assert.Equal(t, "runner_lost", beforeAttempts[len(beforeAttempts)-1].Outcome, "precondition: the lost assignment history is retained")
+
+	f.d.ReleaseRegistrationWaits()
+	f.d.ReleaseRegistrationWaits()
+	chunks := collect(t, out.Stream)
+	require.NotEmpty(t, chunks)
+	last := chunks[len(chunks)-1]
+	assert.True(t, last.Done)
+	assert.ErrorIs(t, last.Error, engine.ErrRegistrationWaitReleased, "the adopted pump forwards the release sentinel")
+
+	after := f.pool.jobFor(f.run)
+	assert.Equal(t, runner.JobQueued, after.State, "release leaves the requeued intent waiting for re-entry")
+	assert.Equal(t, requeuedGeneration, after.Generation, "release does not advance the requeued generation")
+	require.NotNil(t, after.Wait)
+	assert.Contains(t, after.Wait.Detail, "registration")
+	assert.Empty(t, f.mac2.callList(), "no replacement runner is called on release")
+	assert.Empty(t, f.pool.abandoned, "release records no new abandonment")
+	assert.Equal(t, beforeAttempts, f.pool.attemptsOf(queued.ID), "the original lost assignment history is unchanged")
+}

@@ -192,6 +192,9 @@ func NewStepDispatcher(d DispatcherDeps) *StepDispatcher {
 	return s
 }
 
+// ReleaseRegistrationWaits is a temporary compile-time stub.
+func (s *StepDispatcher) ReleaseRegistrationWaits() {}
+
 func (s *StepDispatcher) Close() {
 	s.closeOnce.Do(func() { close(s.stop); <-s.wakeDone })
 }

@@ -494,6 +494,202 @@ func TestDispatcherRegistrationWaitBudgets(t *testing.T) {
 	})
 }
 
+func TestDispatcherReleasesRegistrationWaitOnShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state runner.RegistrationState
+	}{
+		{"pending registration", runner.RegistrationPending},
+		{"failing registration", runner.RegistrationFailing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := newRegReader(tc.state)
+			if tc.state == runner.RegistrationFailing {
+				reg.set(runner.RegistrationFailing, "runner registration failed")
+			}
+			r := &scriptedRunner{id: runner.BuiltInRunnerID}
+			f := newRegDispatchFixture(t, reg, []runner.Runner{online(runner.BuiltInRunnerID)}, []runner.Source{anthropicSub(runner.BuiltInRunnerID)},
+				runner.StaticRunnerSet{runner.BuiltInRunnerID: r}, func(d *runner.DispatcherDeps) { d.DefaultTimeout = 30 * time.Second })
+			type waitingDispatch struct {
+				run    uuid.UUID
+				ctx    context.Context
+				job    runner.Job
+				done   chan error
+				cancel context.CancelFunc
+			}
+			waits := make([]*waitingDispatch, 0, 2)
+
+			runProcess := uuid.New()
+			baseProcess, _, _ := stamped(runProcess, 1)
+			ctxProcess, cancelProcess := context.WithCancel(baseProcess)
+			t.Cleanup(cancelProcess)
+			processDone := make(chan error, 1)
+			go func() {
+				_, err := f.d.Dispatch(ctxProcess, processReq(runProcess), runner.StepJob{
+					Op: runner.OpProcess, Process: &engine.ProcessSpec{Kind: engine.ProcessScript, Command: "/bin/true", TimeoutSecs: 0},
+				})
+				processDone <- err
+			}()
+			waits = append(waits, &waitingDispatch{run: runProcess, ctx: ctxProcess, done: processDone, cancel: cancelProcess})
+
+			runChat := uuid.New()
+			baseChat, _, _ := stamped(runChat, 1)
+			ctxChat, cancelChat := context.WithCancel(baseChat)
+			t.Cleanup(cancelChat)
+			chatDone := make(chan error, 1)
+			go func() {
+				_, err := f.d.Dispatch(ctxChat, chatReq(runChat, runner.OpChat, runner.AffinityBuiltIn), chatJob(runner.OpChat))
+				chatDone <- err
+			}()
+			waits = append(waits, &waitingDispatch{run: runChat, ctx: ctxChat, done: chatDone, cancel: cancelChat})
+
+			statusBefore := reg.Status()
+			for _, w := range waits {
+				wait := waitForRegistrationWait(t, f.dispatchFixture, w.run)
+				assert.Equal(t, runner.WaitCapacity, wait.Kind)
+				assert.Contains(t, wait.Detail, "registration")
+				w.job = f.pool.jobFor(w.run)
+				require.Equal(t, runner.JobQueued, w.job.State)
+			}
+			select {
+			case <-reg.first:
+				t.Fatal("registration reader must not be marked ready by release")
+			default:
+			}
+
+			// Release is idempotent and observed by every waiter already in the gate.
+			f.d.ReleaseRegistrationWaits()
+			f.d.ReleaseRegistrationWaits()
+			for _, w := range waits {
+				select {
+				case err := <-w.done:
+					assert.ErrorIs(t, err, engine.ErrRegistrationWaitReleased)
+				case <-time.After(2 * time.Second):
+					t.Fatal("released registration waiter did not return")
+				}
+				after := f.pool.jobFor(w.run)
+				assert.Equal(t, runner.JobQueued, after.State, "release leaves the queued intent intact")
+				assert.Equal(t, w.job.ID, after.ID)
+				assert.Equal(t, w.job.Generation, after.Generation)
+				require.NotNil(t, after.Wait, "release leaves the registration wait detail for re-entry")
+				assert.Contains(t, after.Wait.Detail, "registration")
+				assert.Empty(t, f.pool.attemptsOf(after.ID), "release reserves no slot and records no attempt")
+				assert.NoError(t, w.ctx.Err(), "release cancels no caller context")
+			}
+			assert.Empty(t, r.callList(), "release performs no runner call")
+			assert.Empty(t, f.pool.abandoned, "release never abandons the queued intent")
+			assert.Equal(t, statusBefore, reg.Status(), "release changes no registration status")
+			select {
+			case <-reg.first:
+				t.Fatal("registration reader must still not be ready")
+			default:
+			}
+
+			// A dispatch arriving after release cannot miss the one-way signal.
+			lateRun := uuid.New()
+			lateBase, _, _ := stamped(lateRun, 1)
+			lateCtx, lateCancel := context.WithCancel(lateBase)
+			t.Cleanup(lateCancel)
+			lateDone := make(chan error, 1)
+			go func() {
+				_, err := f.d.Dispatch(lateCtx, chatReq(lateRun, runner.OpChat, runner.AffinityBuiltIn), chatJob(runner.OpChat))
+				lateDone <- err
+			}()
+			select {
+			case err := <-lateDone:
+				assert.ErrorIs(t, err, engine.ErrRegistrationWaitReleased)
+			case <-time.After(2 * time.Second):
+				t.Fatal("late dispatch missed the one-way release signal")
+			}
+			lateJob := f.pool.jobFor(lateRun)
+			assert.Equal(t, runner.JobQueued, lateJob.State)
+			assert.Empty(t, f.pool.attemptsOf(lateJob.ID))
+			assert.Empty(t, r.callList())
+			assert.Empty(t, f.pool.abandoned)
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		gateOnCall int
+	}{
+		{"release before the waiter enters the select", 1},
+		{"release across the readiness recheck into the select", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := newRegReader(runner.RegistrationPending)
+			reg.set(runner.RegistrationFailing, "runner registration failed")
+			r := &scriptedRunner{id: runner.BuiltInRunnerID}
+			f := newRegDispatchFixture(t, reg, []runner.Runner{online(runner.BuiltInRunnerID)}, []runner.Source{anthropicSub(runner.BuiltInRunnerID)},
+				runner.StaticRunnerSet{runner.BuiltInRunnerID: r}, func(d *runner.DispatcherDeps) { d.DefaultTimeout = 30 * time.Second })
+			entered := make(chan struct{})
+			gateRelease := make(chan struct{})
+			var once sync.Once
+			releaseGate := func() { once.Do(func() { close(gateRelease) }) }
+			t.Cleanup(releaseGate)
+			reg.gateMu.Lock()
+			reg.gateOnCall = tc.gateOnCall
+			reg.gateEntered = entered
+			reg.gateRelease = gateRelease
+			reg.gateMu.Unlock()
+
+			run := uuid.New()
+			base, _, _ := stamped(run, 1)
+			ctx, cancel := context.WithCancel(base)
+			t.Cleanup(cancel)
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.d.Dispatch(ctx, chatReq(run, runner.OpChat, runner.AffinityBuiltIn), chatJob(runner.OpChat))
+				done <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("dispatcher never reached the gated registration recheck")
+			}
+			if tc.gateOnCall == 4 {
+				wait := waitForRegistrationWait(t, f.dispatchFixture, run)
+				assert.Contains(t, wait.Detail, "registration")
+			}
+			f.d.ReleaseRegistrationWaits()
+			f.d.ReleaseRegistrationWaits()
+			releaseGate()
+			select {
+			case err := <-done:
+				assert.ErrorIs(t, err, engine.ErrRegistrationWaitReleased)
+			case <-time.After(2 * time.Second):
+				t.Fatal("release across gate entry was lost")
+			}
+			job := f.pool.jobFor(run)
+			assert.Equal(t, runner.JobQueued, job.State)
+			assert.Empty(t, f.pool.attemptsOf(job.ID))
+			assert.Empty(t, r.callList())
+			assert.Empty(t, f.pool.abandoned)
+			assert.NoError(t, ctx.Err())
+		})
+	}
+
+	t.Run("ready first executes normally despite release", func(t *testing.T) {
+		reg := newRegReader(runner.RegistrationReady)
+		reg.set(runner.RegistrationFailing, "later refresh failed")
+		r := &scriptedRunner{id: runner.BuiltInRunnerID}
+		f := newRegDispatchFixture(t, reg, []runner.Runner{online(runner.BuiltInRunnerID)}, []runner.Source{anthropicSub(runner.BuiltInRunnerID)},
+			runner.StaticRunnerSet{runner.BuiltInRunnerID: r}, func(d *runner.DispatcherDeps) { d.DefaultTimeout = 50 * time.Millisecond })
+		f.d.ReleaseRegistrationWaits()
+		f.d.ReleaseRegistrationWaits()
+		run := uuid.New()
+		base, _, _ := stamped(run, 1)
+		ctx, cancel := context.WithCancel(base)
+		t.Cleanup(cancel)
+		out, err := f.d.Dispatch(ctx, chatReq(run, runner.OpChat, runner.AffinityBuiltIn), chatJob(runner.OpChat))
+		require.NoError(t, err)
+		require.NotNil(t, out.Chat)
+		assert.Len(t, r.callList(), 1, "a ready-first boot still executes after release")
+		assert.Equal(t, runner.JobCompleted, f.pool.jobFor(run).State)
+		assert.Empty(t, f.pool.abandoned)
+	})
+}
+
 type regProbeCommits struct{ calls int }
 
 func (c *regProbeCommits) CommitProbe(context.Context, engine.JobFenceRef, runner.ProbeCompletion) error {
