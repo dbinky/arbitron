@@ -1,6 +1,7 @@
 # Pruning pilot 01: `tests/arb/epic-plans.bats`
 
-**Status: done. 26 tests are removed from `epic-plans.bats` (commit `23fef390`). `check` and
+**Status: done. 27 tests are removed from `epic-plans.bats`: 26 in commit `23fef390`, and
+test 18 in commit `c0545f34`, approved by the owner. `check` and
 `faults` both exited 0 at `5807f6db`, the last commit with every test of the batch.**
 
 Rules: decisions [0211](../../../decisions/0211-tests-are-pruned-only-on-evidence.md) and
@@ -14,8 +15,8 @@ added (commit `6ae9d994`).
 | Before | 91 | 245 |
 | Added: merges A, B and J, and four tests of full runs | 7 | 43 |
 | In the batch (`remove.txt`) | 29 | 137 |
-| Removed: the batch without 7, 18 and 38 | 26 | 123 |
-| After the removal | 72 | 165 |
+| Removed: the batch without 7 and 38 | 27 | 130 |
+| After the removal | 71 | 158 |
 
 `plan-strict.bats` is new: 11 tests, 144 cases, kept in `plan-cases.bash`. 29 protected
 tests are left out of the batch.
@@ -29,10 +30,14 @@ repeats `scope_paths` with `.github/` added, so it is about what a slice may wri
 Like 7, it is in `remove.txt` for the evidence runs only, and was not removed. The same
 case is in `plan-strict.bats` ("scope_paths twice").
 
-**Test 18 stays as well.** One of the bodies in "a malformed index is a reject" is a path
-escape (`"../S01"`), so it can be read as a security test, and the owner has not approved
-its removal. Merge B holds the same bodies with the same assertions, so 18 is a duplicate
-until the owner decides. It too is in `remove.txt` for the evidence runs only.
+**Test 18 is removed, with the owner's approval by name, given on 2027-01-01** (decision
+0211). One of the bodies in "a malformed index is a reject" is a path escape (`"../S01"`),
+so it can be read as a security test, and the first removal left it in. Merge B holds its
+seven bodies with the same three checks (exit status 0, verdict `reject`, rule `index`).
+`epic-plans.sh`, `plan-strict.pl`, `slice-check.sh` and `plan-strict.bats` have not changed
+since the evidence runs. `trust.sh`, which `epic-plans.sh` sources, and `helpers.bash` have,
+through other work, and the evidence runs were not repeated after that. Both suites pass
+with the test removed.
 
 ## Evidence
 
@@ -54,18 +59,19 @@ scripts/ops/shell-prune.sh faults --with tests/arb/plan-strict.bats \
 The parser is Perl, which `check` does not trace, so for the moved cases the patches
 alone are the evidence.
 
-The runs judged all 29 tests of `remove.txt` as removed. Keeping three of them can only keep
+The runs judged all 29 tests of `remove.txt` as removed. Keeping two of them can only keep
 more behavior. A script compared the suite before and after the removal commit: exactly the
 26 titles are gone, and the other 72 tests, `setup` and the helpers are unchanged, byte for
-byte.
+byte. The later removal of test 18 deletes that one `@test` block and nothing else in the
+suite; no comment or helper belonged only to it.
 
 ## What the pilot showed
 
 | | Before | After | |
 |---|---|---|---|
-| Tests | 91 | 83: 72 in `epic-plans.bats`, 11 in `plan-strict.bats` | 8 fewer |
-| Full runs of `epic-plans.sh` | 245 | 165 | 80 fewer |
-| Lines of test code | 1,192 | 1,466: 1,048, 98, and 320 in `plan-cases.bash` | 274 more |
+| Tests | 91 | 82: 71 in `epic-plans.bats`, 11 in `plan-strict.bats` | 9 fewer |
+| Full runs of `epic-plans.sh` | 245 | 158 | 87 fewer |
+| Lines of test code | 1,192 | 1,453: 1,035, 98, and 320 in `plan-cases.bash` | 261 more |
 | CPU time, mean of two runs (earlier version, see below) | 286.3 s | 230.0 s | 56.3 s less (20%) |
 | Wall time, mean of two runs (the same) | 271.8 s | 213.3 s | 58.5 s less (22%) |
 
@@ -77,7 +83,8 @@ details reach the report unchanged, and every plan of its tables also goes throu
 fixes, and on a loaded machine. They were not measured again. That round changed the plans,
 one merge and some comparisons, and added no test and no full run. The four runs were
 alternated in one sitting, each serial. "Old" is the suite at `13052701`, "new" both suites of
-that earlier version after the same removal; the scripts they test are the same. Every test
+that earlier version after the removal of the 26, so with test 18 still in; the scripts they
+test are the same. Every test
 passed and none was skipped.
 
 | Run | Suite | CPU time (user + system) | Wall time | Load before, after |
