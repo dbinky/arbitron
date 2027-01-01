@@ -196,5 +196,16 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
       written; searching for those names too would raise the median from 15
       packages to about 24.
 
+    Of the shell suites it picks those that lead to a changed file by name, and
+    only files under `samples/`, `scripts/` and `tests/` count. It cannot see:
+    - a file a suite uses by a directory or a glob, or by a name built in a way
+      other than `<prefix>-$VAR.sh`, when another suite does name that file.
+      (`traps.bats` and `install-lib.bats` read scripts by glob; they run for
+      every change under `scripts/`);
+    - a suite that compares a script with what a document or a comment says of
+      it, and does not name the script;
+    - a suite that reads other files, such as the plugin's or a workflow's, when
+      a script changes with them. Before, any script change ran every suite.
+
     Such a break shows at the full gate before review, which costs a pass. A part
     run is never a pass, so it cannot reach a pull request.

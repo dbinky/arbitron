@@ -12,7 +12,8 @@
 #
 # A file reaches a changed one when its text holds the changed file's base name
 # as a whole word (so also its path), or the name of a file that reaches it. A
-# *.bash file counts by its stem as well: bats loads it so. Only files under
+# *.bash file counts by its stem as well: bats loads it so. So does a name
+# whose part after the last dash is a variable (mutate-$L.sh). Only files under
 # samples/, scripts/ and tests/ are followed, and only changes there count.
 # Files that share a base name all count: a suite too many is only slow. Not
 # followed is what no suite runs: documents, Go files and whole-line comments.
@@ -67,7 +68,11 @@ reach() {
     # The words that stand for a file: its base name, and a *.bash file's stem.
     sed 's|.*/||; p; s/\.bash$//' "$TMP/new" > "$TMP/names"
     (cd "$TMP/text" && search "$TMP/hits" -rlwF -f "$TMP/names" -- "$@") || exit 2
-    search "$TMP/new" -vxF -f "$TMP/seen" "$TMP/hits"
+    # And a name made of a prefix and a variable: mutate-$L.sh for mutate-go.sh.
+    sed -n 's|.*/||; s/[][\\.*^$+?(){}|]/\\&/g; s/-[^-.]*\(\\\.[^-]*\)$/-\\$[^[:space:]]*\1/p' "$TMP/new" > "$TMP/made"
+    (cd "$TMP/text" && search "$TMP/hits.made" -rlE -f "$TMP/made" -- "$@") || exit 2
+    sort -u "$TMP/hits" "$TMP/hits.made" > "$TMP/hits.all" || die "cannot sort the files found"
+    search "$TMP/new" -vxF -f "$TMP/seen" "$TMP/hits.all"
     cat "$TMP/new" >> "$TMP/seen"
   done
 }

@@ -71,6 +71,13 @@ all() {
   # Through a file that bats loads without its extension, too.
   pick scripts/w.sh
   some tests/arb/b.bats
+  # And through a name made of a prefix and a variable, beside one that says it.
+  put scripts/run-it-go.sh ':'
+  put scripts/x.sh 'sh "$HERE/run-it-$1.sh"'
+  put tests/arb/b.bats 'sh run-it-go.sh'
+  put samples/s/c_test.sh 'rm "run-it-$1"; echo sh'
+  pick scripts/run-it-go.sh
+  some tests/arb/a.bats tests/arb/b.bats
 }
 
 @test "documents, Go files and comments are not followed" {

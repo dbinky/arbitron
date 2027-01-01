@@ -131,9 +131,9 @@
 #   scripts        shellcheck on changed *.sh; bats on samples/**/*_test.bats
 #                  and every tests/arb/*.bats (the Makefile's suites); sh on
 #                  samples/**/*_test.sh; when samples/, scripts/ or tests/
-#                  changed. The suites are listed from the commit itself; a
-#                  listing error, or no suite at all, fails (shellcheck alone
-#                  never passes)
+#                  changed (the part gate runs fewer: AFFECTED SUITES). The
+#                  suites are listed from the commit itself; a listing error,
+#                  or no suite at all, fails (shellcheck alone never passes)
 #   format         gofmt -l on the changed Go files
 #   layering       no domain/ package depends on adapter/ or cmd/
 #   sqlc           adapter/sqlite/generated/ changes only in <q>.sql.go for a
@@ -232,6 +232,13 @@
 # no_go_change.
 #   The go-tests detail says what was selected and why, package by package.
 #
+# AFFECTED SUITES (decision 0166, item 2). The scripts gate of the part gate runs
+# only the shell suites that the sibling shell-suites.sh selects: those that
+# reach a changed file under samples/, scripts/ or tests/. shellcheck is
+# unchanged. Every suite runs, as in a full gate, when the selector says all, or
+# gives anything but one whole and consistent answer. The scripts detail says
+# which suites were selected, or why all of them were.
+#
 # RECORD-BASELINE MODE runs the full Go suite on a fresh snapshot of the init
 # base_sha, or of --baseline-sha, which must equal the target branch's tip
 # fetched from repo_url, and writes <trusted root>/baselines/<sha>.json. It
@@ -294,7 +301,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # that run, whatever is installed meanwhile. A library with a .pin file in it is
 # never copied, so a copy never copies again. What a killed gate left goes after
 # two days (no gate node may run that long).
-TOOLS="gates.sh trust.sh risk.sh tamper-gate.sh gate-container.sh gate-seccomp.json gate-reaper.sh"
+TOOLS="gates.sh trust.sh risk.sh tamper-gate.sh gate-container.sh gate-seccomp.json gate-reaper.sh shell-suites.sh"
 # is_pin <dir>: a tool copy made below, which its gate deletes, so a .pin file
 # is not enough: the name must be one given here, directly in the pins directory
 # (the same file, however it is spelled).
@@ -2342,6 +2349,31 @@ if [ "$DASH_SEL" = true ] || [ "$DIST_SEL" = true ]; then
 fi
 
 # --- scripts ---------------------------------------------------------------------
+# select_suites: narrows $TMP/bats and $TMP/shtests to the suites the change
+# reaches (AFFECTED SUITES in the header); SUITE_NOTE says what was selected and
+# why. On any doubt both lists stay whole. Needs $SNAP to be a fresh head.
+SUITE_NOTE=""
+select_suites() {
+  cat "$TMP/bats" "$TMP/shtests" > "$TMP/suites.all" || fail "cannot list the test suites"
+  _ss_n="$(nlines "$TMP/suites.all")"
+  SUITE_NOTE="; selected every suite ($_ss_n), because the selector gave no usable answer"
+  sh "$HERE/shell-suites.sh" "$SNAP" "$TMP/suites.all" "$TMP/paths" > "$TMP/suites.json" 2> "$LOGS/shell-suites.log" || return 0
+  _ss_m="$(jq -r .mode "$TMP/suites.json" 2>> "$LOGS/shell-suites.log")" && _ss_w="$(jq -r '.reason // ""' "$TMP/suites.json")" && [ -n "$_ss_w" ] || return 0
+  case "$_ss_m" in
+    some) ;;
+    all) SUITE_NOTE="; selected every suite ($_ss_n), because $_ss_w"; return 0 ;;
+    *) return 0 ;;
+  esac
+  jq -r '.suites[]' "$TMP/suites.json" > "$TMP/suites.sel" || return 0
+  pick_to "$TMP/bats.sel" -xF -f "$TMP/suites.sel" "$TMP/bats"
+  pick_to "$TMP/shtests.sel" -xF -f "$TMP/suites.sel" "$TMP/shtests"
+  # Every suite it names is one of the list, and named once: else the sums differ.
+  _ss_k="$(jq '.suites | length' "$TMP/suites.json")" && is_count "$_ss_k" && [ "$_ss_k" -gt 0 ] || return 0
+  [ "$(($(nlines "$TMP/bats.sel") + $(nlines "$TMP/shtests.sel")))" -eq "$_ss_k" ] || return 0
+  mv "$TMP/bats.sel" "$TMP/bats" && mv "$TMP/shtests.sel" "$TMP/shtests" || fail "cannot list the selected test suites"
+  SUITE_NOTE="; selected $_ss_k of $_ss_n suites, $_ss_w: $(tr '\n' ' ' < "$TMP/suites.sel" | sed 's/ $//')"
+}
+
 if want scripts; then
   if [ "$SCRIPTS_CHANGED" != true ]; then
     skip_gate scripts no_script_change "samples/, scripts/ and tests/ not changed"
@@ -2367,6 +2399,7 @@ if want scripts; then
     fi
     if [ -z "$fails" ]; then
       fresh "$H" "$SNAP"
+      if is_part; then select_suites; fi
       if [ -s "$TMP/sh" ]; then
         set +e
         run_files "$TMP/sh" shellcheck > "$LOGS/shellcheck.log" 2>&1
@@ -2395,8 +2428,8 @@ if want scripts; then
         [ "$rc" -eq 0 ] || fails="$fails $t: exit $rc;"
       done < "$TMP/shtests"
     fi
-    if [ -n "$fails" ]; then set_gate scripts fail "${fails# }"
-    else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$TMP/bats" | tr -d ' ') suite(s), $(wc -l < "$TMP/shtests" | tr -d ' ') sh test(s)"; fi
+    if [ -n "$fails" ]; then set_gate scripts fail "${fails# }$SUITE_NOTE"
+    else set_gate scripts pass "shellcheck $(wc -l < "$TMP/sh" | tr -d ' ') file(s), bats $(wc -l < "$TMP/bats" | tr -d ' ') suite(s), $(wc -l < "$TMP/shtests" | tr -d ' ') sh test(s)$SUITE_NOTE"; fi
   fi
 fi
 

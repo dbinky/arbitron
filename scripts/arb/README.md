@@ -13,6 +13,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `gates.sh` | every deterministic gate on one commit; writes the evidence |
 | `gate-container.sh` | the throwaway container `gates.sh` runs branch code in, under the seccomp profile `gate-seccomp.json` beside it (a byte copy of `deploy/dev/seccomp-dev.json`; missing means no container) |
 | `gate-reaper.sh` | removes gate containers whose runner is gone (see "Gate containers" below) |
+| `shell-suites.sh` | which shell suites a change can reach, for the per-task gate (see "The per-task gate" below) |
 | `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
 | `mark.sh` | the pass marker |
 | `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
@@ -136,8 +137,20 @@ full gate included, runs as before.
 - **Documents:** files under `docs/` select nothing, but for Go files, `go.mod`,
   `go.sum` and `go.work`. A change of documents alone skips `go-tests` with
   `no_go_change`.
-- **How to tell:** the `go-tests` detail lists what was selected and why; when
-  results are incomplete, also which packages reported.
+- **Shell suites** (`shell-suites.sh`): of the suites the `scripts` gate runs,
+  those that reach a changed file under `samples/`, `scripts/` or `tests/`. A
+  file reaches another when its text holds the other's name (`mutate-$L.sh`
+  counts for `mutate-go.sh`), directly or through other files; documents, Go
+  files and comments are not followed. A change under `scripts/` also runs
+  `traps.bats` and `install-lib.bats`, which read scripts by glob.
+- **Every shell suite runs on any doubt:** a changed path that no suite reaches
+  or that is gone, `tests/arb/helpers.bash`, a script of the gate itself, a
+  symlink, or a selector that fails. A changed file that only other test targets
+  read (`tests/ops`, `tests/deploy`, `tests/install`, `tests/release`,
+  `tests/canary`, Go files in `samples/`) adds nothing.
+- **How to tell:** the `scripts` detail lists the suites selected, or why all
+  ran. The `go-tests` detail lists what was selected and why; when results are
+  incomplete, also which packages reported.
 - **Never a pass:** the verdict is `partial` or `fail`, also when the whole suite
   ran. Only the full gate's evidence can be published.
 
