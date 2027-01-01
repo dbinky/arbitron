@@ -34,7 +34,10 @@
 # not apply, or with which some run (a repeat and its control included) did not
 # finish, ran other tests than it should, or proves nothing. caught_by are the kept
 # tests seen to catch each patch. It can be partial: once a --with test has caught
-# the patch, the main suite is not run.
+# the patch, the main suite is not run. A test that compares a file with a checksum,
+# HEAD's id or a second copy of the file fails for any change to it, and so gets
+# credit it has not earned. Look for such tests in caught_by: the tool cannot tell.
+# No annotated tag may point at HEAD.
 #
 # --jobs N judges up to N patches (1 to 4, default 1) at the same time. A test that
 # fails because of the other jobs looks like a catch if it fails again in the
@@ -498,17 +501,37 @@ identities() {
   done < <(paste "$tmp/files" "$tmp/blobs")
 }
 
-# changed_since: the first script in $tmp/pairs that changed after the time in
+# way <file>: every path the system visits on the way to it, each link and what it
+# leads to included, followed by a tab and the file.
+way() {
+  local todo=$1 at='' part target
+  while [ -n "$todo" ]; do
+    part=${todo%%/*}
+    todo=${todo#"$part"}
+    todo=${todo#/}
+    case $part in
+      '' | .) continue ;;
+      ..) at=${at%/*} && continue ;;
+    esac
+    at+=/$part
+    printf '%s\t%s\n' "$at" "$1"
+    if [ -L "$at" ]; then
+      target=$(readlink "$at") || return 1
+      todo=$target/$todo
+      at=${at%/*}
+      [[ $target != /* ]] || at=
+    fi
+  done
+}
+
+# changed_since: the first script in $tmp/sources that changed after the time in
 # $tmp/begun, or a link or directory on the way to it did. A new entry in a directory
 # sets both its times, but moving the directory sets only that of its status.
 changed_since() {
-  # Each path that leads to a script, and the script.
-  awk -F '\t' '{
-    for (k = 1; k <= 2; k++) {
-      n = split($k, part, "/"); path = ""
-      for (i = 2; i <= n; i++) if (part[i] != "") { path = path "/" part[i]; print path "\t" $1 }
-    }
-  }' "$tmp/pairs" >"$tmp/ways"
+  local src
+  while IFS= read -r src; do
+    way "$src" || return 1
+  done <"$tmp/sources" >"$tmp/ways"
   # shellcheck disable=SC2016 # the inner bash expands it
   cut -f1 "$tmp/ways" | LC_ALL=C sort -u |
     xargs -r -d '\n' bash -c 'find "$@" -maxdepth 0 -printf "%C@\t%T@\t%y\t%p\n"' _ >"$tmp/times" || return 1
@@ -709,7 +732,10 @@ job() {
 }
 
 faults() {
-  local i patch changed report judged=()
+  local i patch changed report tags judged=()
+  # plant could only move such a tag by making it another kind of tag.
+  tags=$({ git show-ref --tags -d || true; } | sed -n "s#^$head refs/tags/\\(.*\\)^{}\$#\\1#p" | joined)
+  [ -z "$tags" ] || die "an annotated tag points at HEAD: $tags; run this from another commit"
   fresh_run
   for patch in "${patches[@]}"; do
     git -C "$clone" apply --cached "$patch" 2>/dev/null || continue

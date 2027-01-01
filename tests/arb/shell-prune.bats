@@ -189,6 +189,13 @@ CASES
   prune faults tests/s.bats "$T/remove" "$T/odd"
   refused "dir.patch is not a readable file"
 
+  # The clone of a fault run could not keep it as it is, which git describe shows.
+  rmdir "$T/odd/dir.patch"
+  git tag -a -m one v1
+  prune faults tests/s.bats "$T/remove" "$T/odd"
+  refused "an annotated tag points at HEAD: v1"
+  git tag -d v1
+
   cd scripts
   run --separate-stderr bash "$PRUNE" check ../tests/s.bats "$T/empty"
   refused "repository root"
@@ -540,7 +547,7 @@ T "by text" {
   local name body
   # Each w runs something else at the path, and as many lines, of pick.sh, which
   # only b, the batch, runs: left there, put back after, or behind a moved
-  # directory or link.
+  # directory or link, the link being the one used or one further on.
   suite '
 T "b" { sh "$BATS_TEST_DIRNAME/../scripts/pick.sh" z; }
 T "c" { sh "$BATS_TEST_DIRNAME/../scripts/twin1.sh"; }'
@@ -553,11 +560,13 @@ left~stub scripts/pick.sh; sh scripts/pick.sh
 back~cp scripts/pick.sh keep; stub scripts/pick.sh; sh scripts/pick.sh; cp keep scripts/pick.sh
 moved~mv scripts away; mkdir scripts; stub scripts/pick.sh; sh scripts/pick.sh; rm -r scripts; mv away scripts
 link~mkdir other; stub other/pick.sh; ln -s other at; sh at/pick.sh; ln -sfn scripts at
+chain~mkdir other; stub other/pick.sh; ln -s other mid; ln -s mid at; sh at/pick.sh; sleep 0.1; ln -sfn scripts mid
+inner~mkdir -p o/other; stub o/other/pick.sh; ln -s o/other at; sh at/pick.sh; sleep 0.1; rm -r o/other; ln -s ../scripts o/other
 CASES
   landed left
   [ "$status" -eq 1 ]
   [ "$(j '.lost_lines | join(" ")')" = "scripts/pick.sh:2 scripts/pick.sh:5" ]
-  for name in back moved link; do
+  for name in back moved link chain inner; do
     echo "case: $name"
     landed "$name"
     refused "changed after a test ran it"
