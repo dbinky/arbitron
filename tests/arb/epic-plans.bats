@@ -1070,7 +1070,7 @@ hide() {
 }
 
 @test "an entry point only an undeclared sibling produces is a reject; declared, it passes" {
-  for entry in Registry runner.Registry; do
+  for entry in runner.Registry Registry; do
     plan S02 '[]' 'adapter/runner/' Dispatcher
     fm S02 "s/^entry_point: Dispatcher\$/entry_point: $entry/"
     [ "$entry" != Registry ] || fm S02 's/driving Dispatcher$/driving Registry/'
@@ -1083,8 +1083,8 @@ hide() {
   done
   no_case_failed
   # The same run again, only S02 corrected: this also proves that a later round
-  # re-checks an unchanged plan (S01), reads the dependencies again though the index
-  # is the same, and can pass.
+  # re-checks an unchanged plan (S01), looks the producer up again though the index
+  # and the entry point are the same (so Registry comes last above), and can pass.
   plan S02 '[S01]' 'adapter/runner/' Dispatcher
   fm S02 's/^entry_point: Dispatcher$/entry_point: Registry/'
   commit declared

@@ -187,7 +187,7 @@ pass.
 
 ## Faults
 
-93 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
+94 patches in `faults/`, each one small mistake. Every one applies, passes a syntax check of the
 patched script, and was tried in a throwaway clone against a few tests only. Every
 test named below was seen to fail; unpatched, they all pass. (For test 7's patches,
 1, 8, 72 and 83 were seen to fail when the batch was chosen, before the new tests
@@ -299,7 +299,7 @@ All in `epic-plans.bats`.
 | `refusal-detail-in-lower-case` | the same | 55 | all plans |
 | `refusals-keyed-by-slice` | the report's violations are an array | 55 | all plans; one refused |
 | `contract-refusals-printed-as-a-string` | that array is not a string holding JSON, for the rule `contract` | 76, 77, 78 | one refused |
-| `refusals-printed-as-a-string` | the same for either rule | 45, 48, 49, 52, 76, 77, 78 | all plans; one refused |
+| `refusals-printed-as-a-string` | the same for either rule | 39, 40, 43, 45, 46, 48, 49, 52, 76, 77, 78 | all plans; one refused |
 | `refusal-remembered-per-slice` | nothing of a refusal is kept for the next round | 41, 48, 49, 52-55, 77 | all plans; one refused |
 | `slice-check-link-read-as-box` | `slice-check.sh` does not read a link as a checkbox | 49 | every allowed form |
 | `slice-check-block-list-not-read` | `slice-check.sh` reads block lists | 54 | every allowed form |
@@ -310,6 +310,7 @@ All in `epic-plans.bats`.
 | `index-grammar-not-enforced` | the index text has the exact grammar | 19 | B |
 | `index-epic-not-compared` | the index names this epic | 18 | B |
 | `dependencies-remembered-by-index` | a round reads the dependencies again, though the index is unchanged | 59 | J |
+| `entry-point-lookup-remembered-by-name` | a round looks the producer up again, though the entry point is unchanged | 59 | J |
 | `every-plan-is-a-dependency` | `slice-check.sh` sees only the dependencies' plans | 59, 60 | J |
 | `qualified-entry-point-not-checked` | a qualified entry point is looked up too | 60 | J |
 
@@ -355,7 +356,7 @@ checks directly. This batch does not use that suite as evidence, so they stay.
 |---|---|---|---|
 | A | 14, 15, 16, 36 | the plans directory must hold exactly the index and the plans it lists | 5: listed plan missing; unlisted plan; `notes.txt`; a subdirectory; no index |
 | B | 18, 19 | an index that is not exactly this epic and its distinct slice ids is a reject | 18: the 7 and 11 bodies as they were |
-| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `Registry` and `runner.Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, with the index unchanged, which passes in the same run |
+| J | 59, 60 | an entry point only an undeclared sibling produces is a reject; declared, it passes | 2 rejects, `runner.Registry` and `Registry`, whose detail for S02 says "entry_point is not produced"; then 59's declared round, with the index and the entry point unchanged, which passes in the same run |
 
 Each case checks exit status 0 and verdict `reject`, A and B also that the rule is
 exactly `index`. That is the stricter set where the old tests differed. A table
