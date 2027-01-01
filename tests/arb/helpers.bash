@@ -27,7 +27,7 @@ isolate_path() {
   for c in sh bash dash env cat sed awk gawk mawk grep tr date mkdir rm rmdir mktemp dirname basename \
            sort uniq wc head tail cut git jq find diff cp mv ls touch chmod comm tee xargs \
            sleep printf test expr od flock readlink realpath stat cmp ln true false id kill ps \
-           uname nproc seq sha256sum shasum perl setsid mkfifo timeout; do
+           uname nproc seq sha256sum shasum perl python3 setsid mkfifo timeout; do
     p="$(command -v "$c" 2>/dev/null)" || continue
     case "$p" in /*) ln -sf "$p" "$T/bin/$c" ;; esac
   done
@@ -71,15 +71,41 @@ commit_file() {
 # sha256_of <file>: its SHA-256 (hex).
 sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
-# approve_plan <plan.md> <base> <record-json>: writes the record of run-0001
-# under $ARB_TRUSTED_ROOT as slice-check.sh does for a pass (the copy and the
+# approve_plan <plan.md> <base> <record-json> [run]: writes the record of
+# <run> (default run-0001) under $ARB_TRUSTED_ROOT as slice-check.sh does for a pass (the copy and the
 # verdict, with <record-json> merged in); prints the plan's SHA-256.
 approve_plan() {
-  local h d="$ARB_TRUSTED_ROOT/evidence/run-0001/plan"
+  local h r="${4:-run-0001}"
+  local d="$ARB_TRUSTED_ROOT/evidence/$r/plan"
   h="$(sha256_of "$1")"
   mkdir -p "$d"
   cp "$1" "$d/$h.md"
-  printf '%s' "$3" | jq --arg h "$h" --arg b "$2" \
-    '{verdict: "pass"} + . + {plan_sha256: $h, run_id: "run-0001", base_sha: $b}' > "$d/$h.json"
+  printf '%s' "$3" | jq --arg h "$h" --arg b "$2" --arg r "$r" \
+    '{verdict: "pass"} + . + {plan_sha256: $h, run_id: $r, base_sha: $b}' > "$d/$h.json"
   printf '%s' "$h"
 }
+
+# container_engine: the default container runner over a stub docker, for gate
+# reuse (only that runner may publish or return a reusable pass). docker
+# answers `image inspect` with the id in $T/image.id and runs a command in its
+# -w directory on the host, so every `docker run` in $T/stub.log is gate work
+# that really happened. While $T/probe exists, the first `docker run` writes
+# $T/probed and ends the gate instead: a cheap "this was not a reuse".
+container_engine() {
+  unset ARB_GATE_RUNNER
+  export ARB_GATE_IMAGE=arb-gate:test
+  printf 'sha256:%064d\n' 1 > "$T/image.id"
+  stub docker 'case "$1" in
+  image) cat "'"$T"'/image.id" ;;
+  run) if [ -e "'"$T"'/probe" ]; then
+         : > "'"$T"'/probed"; kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d " ")"; sleep 5; exit 1
+       fi
+       shift; w=""
+       while [ $# -gt 0 ]; do
+         case "$1" in --cidfile) printf c0ffee > "$2"; shift ;; -w) w="$2"; shift ;; sha256:*|arb-gate:test) shift; break ;; esac; shift
+       done
+       [ ! -x "'"$T"'/runhook" ] || "'"$T"'/runhook" "$@"
+       cd "$w" && exec "$@" ;;
+esac'
+}
+container_runs() { calls docker | grep -c '^run ' || true; }

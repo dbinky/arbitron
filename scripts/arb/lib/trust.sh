@@ -27,6 +27,10 @@
 #                                     copy) and its verdict on that copy
 #     evidence/<run_id>/<sha>/        gate evidence (gates.sh), read by
 #                                     finalize-pr.sh
+#     reuse/<sha>/<key>.json          full passes of that commit, for a run
+#                                     that asks for the same (gates.sh REUSE)
+#     pins/                           the library copies running full gates
+#                                     execute (gates.sh PINNED TOOLS)
 #
 # Every host git command runs in that repo through tg (or tgn for the network:
 # the operator's global config, for credentials, but never the system's nor
@@ -42,11 +46,19 @@ arb_names() {
   _out="$1"; shift
   tg diff -z --name-only "$@" > "$_out.z" || { ARB_ERR="cannot list changed paths"; return 1; }
   # Counted byte-wise: a line-oriented grep never sees a newline in a name.
-  if [ "$(tr -d '\000' < "$_out.z" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -ne 0 ]; then
+  tr -d '\000' < "$_out.z" > "$_out.txt" && LC_ALL=C tr -cd '[:cntrl:]' < "$_out.txt" > "$_out.ctl" ||
+    { ARB_ERR="cannot read the changed paths"; return 1; }
+  if [ -s "$_out.ctl" ]; then
     ARB_ERR="a changed path holds a control character; rename it"; return 2
   fi
   tr '\000' '\n' < "$_out.z" > "$_out"
 }
+
+# A caller's git variables that change what a local git command answers are
+# dropped. GIT_CONFIG_* stays: it may carry the authentication tgn needs.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
+  GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_DIFF_OPTS GIT_EXTERNAL_DIFF GIT_ATTR_SOURCE
 
 # arb_evidence_lock: an exclusive lock (fd 6) on this run's evidence,
 # held until the script exits. Gate runs, the judge recorder and finalize all
@@ -296,7 +308,9 @@ _bats_root_block() {
   # before parsing, so the suite it runs is not the text checked here.
   tg show "$2:$3" > "$1" 2>/dev/null || return 1
   [ "$(wc -c < "$1")" = "$(tr -d '\000' < "$1" | wc -c)" ] || return 1
-  ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$1" || return 1
+  # 1 alone is "none": a grep that failed answers nothing.
+  _bg=0; LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$1" || _bg=$?
+  [ "$_bg" -eq 1 ] || return 1
   ARB_N="$4" awk '
     BEGIN { n = ENVIRON["ARB_N"]; d = "@test \"" n "\"" }
     # A hand-written test_* function could replace the function bats
@@ -346,7 +360,8 @@ arb_load_plan() {
   [ -f "$_pr.md" ] && [ -f "$_pr.json" ] || { ARB_ERR="no slice-check record of plan $PLAN_SHA in this run"; return 1; }
   cp "$_pr.md" "$2/plan.md" && cp "$_pr.json" "$2/plan.json" || { ARB_ERR="cannot read the plan record $PLAN_SHA"; return 1; }
   [ "$(arb_sha256 < "$2/plan.md")" = "$PLAN_SHA" ] || { ARB_ERR="the recorded plan copy does not hash to $PLAN_SHA"; return 1; }
-  jq -e --arg h "$PLAN_SHA" --arg run "$INIT_RUN" --arg b "$INIT_BASE" \
+  command -v python3 >/dev/null 2>&1 || { ARB_ERR="python3 is missing: the plan record cannot be read"; return 1; }
+  arb_strict_json "$2/plan.json" && jq -e --arg h "$PLAN_SHA" --arg run "$INIT_RUN" --arg b "$INIT_BASE" \
     '.verdict == "pass" and .plan_sha256 == $h and .run_id == $run and .base_sha == $b' "$2/plan.json" >/dev/null 2>&1 ||
     { ARB_ERR="plan $PLAN_SHA was not approved (slice-check pass) for this run and base"; return 1; }
   return 0

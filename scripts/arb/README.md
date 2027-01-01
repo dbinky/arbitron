@@ -92,6 +92,29 @@ The header of `lib/trust.sh` has the full statement. In short:
 - **Branch code runs on snapshots.** Each gate gets a fresh copy of one
   commit, run in the gate container. Evidence and baselines stay outside it.
 
+## Reusing a pass
+
+A full gate run that asks for exactly what an earlier full run passed gets that
+pass instead of running the suites again (decision 0166, item 1). This is the
+usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
+
+- **What must match:** both commits, the bytes of every gate script (the shared
+  tamper gate included), the container image's id, the effective tier, the named
+  tests, every limit, the approved plan apart from ticked task boxes, and the
+  parts of the baseline a pass depends on.
+- **Who writes it:** only `gates.sh`, from its own completed container run with
+  verdict `pass`, to `<trusted root>/reuse/<head>/`. A part (`--only`) run never
+  stores or takes one. Any doubt means a normal run, and stderr says why
+  (`gates: no reuse: ...`).
+- **How to tell:** the summary has `reused_from`, the run that did the work. The
+  suite logs are in that run's evidence. A run that gates the same commit again
+  and is given its own pass no longer has them.
+- **What is not carried over:** judge rulings and `--repeat` evidence. A run
+  with `judge_required` needs its own ruling, as after a fresh gate.
+- **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/`.
+  A damaged record there is never used and never replaced, so the same check
+  runs in full every time until the directory is deleted.
+
 ## Go test time limits
 
 `gates.sh` gives every `go test` one `-timeout`: `ARB_RACE_TEST_TIMEOUT`

@@ -92,6 +92,14 @@ replace() {
 
 # --- Happy path
 
+@test "the operator's own git configuration does not reach the shared gate" {
+  printf '[diff]\n\torderFile = %s/none\n' "$T" > "$T/gitconfig"
+  replace pkg/a.go 'return 1' 'return 2'
+  GIT_CONFIG_GLOBAL="$T/gitconfig" gate
+  [ "$status" -eq 0 ]
+  [ "$(j .clean)" = true ]
+}
+
 @test "an in-scope source change is clean" {
   replace pkg/a.go 'return 1' 'return 2'
   gate
