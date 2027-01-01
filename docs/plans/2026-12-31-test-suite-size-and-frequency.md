@@ -432,8 +432,10 @@ that `plan-strict.pl` refuses a plan. So the pilot moves those cases down a leve
   runs only the batch, then the `--with` suites, and the rest of the main suite only
   if no kept test has caught the patch yet. It can run several patches at once.
 - [ ] **9b. The move.** `tests/arb/plan-strict.bats` drives `plan-strict.pl` directly,
-  with a table for each kind of refusal. `epic-plans.bats` keeps full runs that prove
-  a refusal of each rule is reported and stops `slice-check` from running. Protected
+  with a table for each kind of refusal. `epic-plans.bats` sends the
+  same tables through the full script in a few batched runs, which prove that each plan
+  reaches the reader as committed and is reported as read, and that a refusal stops
+  `slice-check` from running. Protected
   tests stay where they are. Merges A, B and J, and the removal of test 7, go ahead.
 
 - [ ] For the pilot, send that report to the owner. **Do not start Task 10, 11 or 12
