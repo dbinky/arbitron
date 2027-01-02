@@ -698,6 +698,70 @@ race_plan() {
   unproved
 }
 
+@test "gate flake lookup stops when a dependency fails" {
+  defect_setup; rep 20 0; gsum
+  local real
+  real="$(command -v date)"
+  stub date '[ "$*" = +%s ] && exit 1; exec '"$real"' "$@"'
+  red
+  [ "$status" -eq 1 ] && [ -z "$output" ] && [[ "$stderr" == *"cannot read the clock"* ]] || { echo "clock: $status $output $stderr"; return 1; }
+  rm "$T/stubs/date"
+  # Only the lookup's python3 fails; trust.sh's own still runs.
+  real="$(command -v python3)"
+  stub python3 'case "$*" in *def\ qualifies*) exit 1 ;; esac; exec '"$real"' "$@"'
+  red
+  [ "$status" -eq 1 ] && [ -z "$output" ] && [[ "$stderr" == *"cannot search the gate records"* ]] || { echo "python: $status $output $stderr"; return 1; }
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$BASE.json" ]
+  rm "$T/stubs/python3"
+  proved
+}
+
+@test "gate flake lookup refuses a base without a module path" {
+  commit_file "$WORK" go.mod '// no module line'
+  defect_setup; rep 20 0; gsum
+  red
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"no module path in go.mod"* ]]
+  [ ! -e "$T/trusted/evidence/run-0001/repro/$BASE.json" ]
+}
+
+@test "gate flake evidence skips candidates it cannot inspect" {
+  defect_setup; rep 20 0; gsum
+  local d="$T/trusted/evidence" good="$T/good.json" f="$GSUM" deep
+  cp "$GSUM" "$good"
+  deep="$(printf '%100000s' '' | tr ' ' '[')"
+  local bad
+  for bad in '' 'null' '"flaky"' "$deep" "$(jq -c '.flaky = null' "$good")" \
+      "$(jq -c '.flaky = {"example.com/m/pkg/a TestBug": true}' "$good")" \
+      "$(jq -c '.flaky = "example.com/m/pkg/a TestBug"' "$good")" \
+      "$(jq -c 'del(.runner)' "$good")" "$(jq -c 'del(.run_id)' "$good")" "$(jq -c '.reused_from = null' "$good")"; do
+    printf '%s' "$bad" > "$f"
+    unproved || { echo "summary: ${bad:0:200}"; return 1; }
+  done
+  { printf '{"x":"\377",'; jq -c . "$good" | cut -c2-; } > "$f"; unproved
+  # A directory as the summary, and no summary at all.
+  rm "$f"; unproved
+  mkdir "$f"; unproved
+  rmdir "$f"
+  # A run that is a file and a commit that is a file sit before a good one.
+  : > "$d/run-0000-file"
+  mkdir -p "$d/run-0001-shas"
+  : > "$d/run-0001-shas/$OLD_SHA"
+  unproved
+  cp "$good" "$f"; proved
+}
+
+@test "gate flake evidence matches a root-package test by the module path" {
+  commit_file "$WORK" a_test.go "$ROOTSRC"
+  defect_setup
+  PSHA="$(approve_plan "$T/plan.md" "$BASE" '{"root_tests":[{"dir":".","name":"TestBug"}],"test_defect":true,"test_file":"a_test.go"}')"
+  rep 20 0 '.root.dir = "."'
+  gsum '.flaky = ["example.com/m/. TestBug", "example.com/m/ TestBug", "example.com/m/pkg/a TestBug"]'
+  unproved
+  gsum '.flaky = ["example.com/m TestBug"]'
+  proved
+}
+
 @test "bats defect cannot reproduce from gate flakes" {
   bats_fixture; brep 20 0
   gsum ".flaky = [\"$B_SUITE $B_NAME\", \"example.com/m/$B_SUITE $B_NAME\"]"
