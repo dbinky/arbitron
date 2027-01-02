@@ -59,7 +59,8 @@ T "last" { [ -f scripts/pick.sh ]; }'
 teardown() {
   local p
   for p in "${others[@]}"; do kill "$p" 2>/dev/null || true; done
-  [ ! -f "$T/pids" ] || while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$T/pids"
+  [ ! -f "$T/pids" ] || while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$T/pids" || return
+  clean_test_tmp
 }
 
 # suite <body> [path]: commit <body> as tests/s.bats, or as this file.

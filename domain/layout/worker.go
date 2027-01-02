@@ -86,6 +86,10 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	life, cancel := context.WithCancel(context.Background())
 	return &Worker{cfg: cfg, life: life, cancel: cancel, slots: make(chan struct{}, cfg.Concurrency), hints: make(map[string]struct{}), wake: make(chan struct{}, 1)}, nil
 }
+
+// PollInterval is how often the dispatcher sweeps without a notification.
+func (w *Worker) PollInterval() time.Duration { return w.cfg.PollInterval }
+
 func workerIO(ctx context.Context, fn func(context.Context) error) error {
 	bounded, cancel := context.WithTimeout(ctx, workerIOTimeout)
 	defer cancel()

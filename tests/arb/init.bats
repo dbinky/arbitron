@@ -39,6 +39,9 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .head_sha)" = "$MAIN1" ]
   [ "$(j '.merged_target | type')" = boolean ]
   [ "$(j .merged_target)" = false ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$MAIN1" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(j .work_dir)" = "$WS/work" ]
   [ "$(j .target)" = main ]
   [ "$(git -C "$WS/work" symbolic-ref --short HEAD)" = arb/feat-x ]
@@ -104,6 +107,9 @@ push_from_seed() { git -C "$T/seed" push -q "$T/origin.git" "$@"; }
   [ "$(j .head_sha)" = "$head" ]
   [ "$(j .base_sha)" = "$MAIN1" ]
   [ "$(j .merged_target)" = false ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
 }
 
@@ -602,6 +608,9 @@ untouched() {
   [ "$(cat "$WS/work/later.txt")" = advanced ]
   [ "$(j .base_sha)" = "$tip" ]
   [ "$(j .head_sha)" = "$head" ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$old" ]
+  [ "$(j .pre_merge_head)" != "$head" ]
   [ "$(git -C "$WS/work" log -1 --format='%an|%ae|%cn|%ce')" = "$IDENTITY" ]
 }
 
@@ -618,6 +627,9 @@ untouched() {
     [ "$(j '.merged_target | type')" = boolean ]
     [ "$(j .merged_target)" = false ]
     [ "$(j .head_sha)" = "$old" ]
+    [ "$(j '.pre_merge_head | type')" = string ]
+    [ "$(j .pre_merge_head)" = "$old" ]
+    [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
     [ "$(j .base_sha)" = "$MAIN1" ]
     [ "$(git -C "$WS/work" rev-parse HEAD)" = "$old" ]
     [ "$(cat "$WS/work/work.txt")" = w1 ]
@@ -787,6 +799,9 @@ refused_case() {
 
   resume_logged
   merged_ok
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$OLD" ]
+  [ "$(j .pre_merge_head)" != "$(j .head_sha)" ]
   fetched_only_in_trusted
   [ "$(cat "$WS/work/later.txt")" = advanced ]
   head="$(git -C "$WS/work" rev-parse HEAD)"
@@ -794,6 +809,9 @@ refused_case() {
   [ "$status" -eq 0 ]
   [ "$(j .merged_target)" = false ]
   [ "$(j .head_sha)" = "$head" ]
+  [ "$(j '.pre_merge_head | type')" = string ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(j .pre_merge_head)" = "$(j .head_sha)" ]
   [ "$(git -C "$WS/work" rev-parse HEAD)" = "$head" ]
 
   # Settings that must not change the merge or run anything.
@@ -2492,4 +2510,37 @@ unnamed() {
     rm -f "$T/stubs/git"
     halted "HEAD is detached"
   done
+}
+
+# --- pre_merge_head
+
+@test "pre_merge_head is the unpushed local head, whatever the caller or environment claim" {
+  stale_reuse
+  commit_file "$WS/work" local.txt mine
+  local head spoof
+  head="$(git -C "$WS/work" rev-parse HEAD)"
+  [ "$head" != "$(git -C "$T/origin.git" rev-parse main)" ]
+  [ "$head" != "$OLD" ]
+  spoof="$TIP"
+  PRE_HEAD="$spoof" pre_merge_head="$spoof" init_lib \
+    "$(snap | jq -c --arg s "$spoof" '. + {pre_merge_head:$s, PRE_HEAD:$s, head_sha:$s}')"
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$head $TIP" ]
+}
+
+@test "a retry after a failed merge reports the head from before the merge" {
+  stale_reuse
+  local real
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' checkout '*) exit 1 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "the work tree cannot be updated"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(j .pre_merge_head)" = "$OLD" ]
+  [ "$(j .head_sha)" != "$OLD" ]
 }

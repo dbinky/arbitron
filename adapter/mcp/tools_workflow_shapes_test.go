@@ -289,7 +289,7 @@ func TestWorkflowListTools_InvalidWindowIsCoded(t *testing.T) {
 	requireToolErrorCode(t, callTool(t, srv, "workflow_list", map[string]any{"limit": -1}), want)
 	requireToolErrorCode(t, callTool(t, srv, "workflow_list_files", map[string]any{"name": "wf", "limit": -1}), want)
 	// Invalid library windows use the same parser; valid windows are exercised
-	// with both nonempty scopes in TestMCPShapes_Workflows.
+	// with both nonempty scopes in TestParityFixtures (cmd/arbitron).
 	requireToolErrorCode(t, callTool(t, srv, "workflow_list_files", map[string]any{"name": "@lib", "limit": -1}), want)
 	requireToolErrorCode(t, callToolAdmin(t, srv, "workflow_audit", map[string]any{"name": "wf", "limit": 0}), want)
 	requireToolErrorCode(t, callTool(t, srv, "workflow_group_get", map[string]any{"name": "wf", "offset": -1}), want)

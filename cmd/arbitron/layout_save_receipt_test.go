@@ -39,7 +39,7 @@ func TestLayoutSaveReceiptFailureSurvivesOverwriteAndDelete(t *testing.T) {
 			repo := filesystem.NewWorkflowRepo(root)
 			pubs := adaptsqlite.NewPublishedWorkflowRepo(db)
 			registry := adaptsqlite.NewWorkflowIdentityRepo(db)
-			ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, pubs, registry, layoutE2EDiscardLogger())
+			ls, err := newLayoutStack(layoutE2EConfig(root, 3), db, repo, pubs, registry, layoutE2EDiscardLogger(), 0)
 			require.NoError(t, err)
 			t.Cleanup(ls.stop)
 			// Keep background polling stopped so every recovery boundary is observable.

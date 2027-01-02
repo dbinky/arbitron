@@ -2,6 +2,11 @@
 
 bats_require_minimum_version 1.5.0
 
+# Empties a passed test's directory. Samples ship without tests/, so only in
+# the repository.
+CLEAN_TMP="$BATS_TEST_DIRNAME/../../tests/arb/clean-tmp.bash"
+[ ! -f "$CLEAN_TMP" ] || . "$CLEAN_TMP"
+
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/manifest-append.sh"
   READ="$BATS_TEST_DIRNAME/manifest-read.sh"

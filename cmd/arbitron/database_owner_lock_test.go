@@ -185,12 +185,14 @@ func TestDatabaseOwnerLock_Root(t *testing.T) {
 }
 
 // TestOwnerLock_UnownedPeerOnlyInTests scans the package's non-test .go files:
-// the unownedTestPeer seam may appear exactly once as its declaration and once
-// as the single check that reads it, and nowhere else.
+// each test-only ModelDependencies field (the unownedTestPeer seam and the
+// layout poll interval) may appear exactly once as its declaration and once as
+// the single line that reads it, and nowhere else.
 func TestOwnerLock_UnownedPeerOnlyInTests(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
-	declarations, reads := 0, 0
+	fields := map[string]string{"unownedTestPeer": "bool", "layoutPollInterval": "time.Duration"}
+	declarations, reads := map[string]int{}, map[string]int{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
@@ -198,21 +200,22 @@ func TestOwnerLock_UnownedPeerOnlyInTests(t *testing.T) {
 		data, err := os.ReadFile(entry.Name())
 		require.NoError(t, err)
 		for _, line := range strings.Split(string(data), "\n") {
-			if !strings.Contains(line, "unownedTestPeer") {
-				continue
-			}
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if strings.Contains(line, "unownedTestPeer bool") {
-				declarations++
-				continue
+			for field, typ := range fields {
+				if strings.Contains(line, field+" "+typ) {
+					declarations[field]++
+				} else if strings.Contains(line, field) {
+					reads[field]++
+				}
 			}
-			reads++
 		}
 	}
-	require.Equal(t, 1, declarations, "unownedTestPeer needs exactly one declaration in a non-test file")
-	require.Equal(t, 1, reads, "exactly one non-test check may read unownedTestPeer")
+	for field := range fields {
+		require.Equal(t, 1, declarations[field], "%s needs exactly one declaration in a non-test file", field)
+		require.Equal(t, 1, reads[field], "exactly one non-test line may read %s", field)
+	}
 }
 
 // TestDatabaseOwnerLock_RefusedPathForms covers bad database spellings

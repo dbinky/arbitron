@@ -25,13 +25,6 @@ import (
 	"github.com/arbitron/arbitron/domain/provider"
 )
 
-var interactiveShapeTools = []string{
-	"interactive_send_message",
-	"interactive_get_history",
-	"interactive_end_session",
-	"interactive_abandon_session",
-}
-
 var (
 	shapeChatRun     = uuid.MustParse("00000000-0000-0000-0000-0000000006a1")
 	shapeChatExec    = uuid.MustParse("00000000-0000-0000-0000-0000000006a2")
@@ -149,10 +142,6 @@ func init() {
 	)
 	registerDedicatedSuccess("interactive_send_message", runInteractiveSendTurnEquality)
 	registerDedicatedSuccess("interactive_abandon_session", runInteractiveAbandonGroupEquality)
-}
-
-func TestMCPShapes_Interactive(t *testing.T) {
-	runShapeGroup(t, interactiveShapeTools...)
 }
 
 // --- Fake model upstream (OpenRouter SSE protocol) ---

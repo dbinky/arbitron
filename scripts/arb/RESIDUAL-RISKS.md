@@ -180,3 +180,32 @@ why. The trust model is in `lib/trust.sh` and in `README.md`.
     noticed. That test then runs only in the catch-all, where a TestMain
     that stops early (`-failfast`) could skip it unseen. Closing this needs
     Go's own parser for the declarations.
+23. **The per-task gate can miss a break; the full gate does not.** It picks Go
+    packages by imports, and by what test files name (decision 0166, item 2).
+    It cannot see:
+    - a test that reads a file under `docs/`. The decision exempts `docs/`, and
+      some tests do read there (`adapter/apiparity`, `test/lunaroute` and
+      `samples`, for example);
+    - a test that reaches other Go code without naming it: by a path built from
+      pieces (`filepath.Join("..", "alone")`), by a bare directory name below its
+      own (`"alone"`), by walking directories, or through a helper outside its
+      test files;
+    - a test that inspects another package's tests (`go list -deps -test`, or
+      reading its `_test.go` files), when the change reaches that package only
+      through those tests. No test in the repository did so when this was
+      written; searching for those names too would raise the median from 15
+      packages to about 24.
+
+    Of the shell suites it picks those that lead to a changed file by name, and
+    only files under `samples/`, `scripts/` and `tests/` count. It cannot see:
+    - a file a suite uses by a directory or a glob, or by a name built in a way
+      other than `<prefix>-$VAR.sh` (quoted or not), when another suite does name that file.
+      (`traps.bats` and `install-lib.bats` read scripts by glob; they run for
+      every change under `scripts/`);
+    - a suite that compares a script with what a document or a comment says of
+      it, and does not name the script;
+    - a suite that reads other files, such as the plugin's or a workflow's, when
+      a script changes with them. Before, any script change ran every suite.
+
+    Such a break shows at the full gate before review, which costs a pass. A part
+    run is never a pass, so it cannot reach a pull request.

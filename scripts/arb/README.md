@@ -13,6 +13,7 @@ the run owner's private `@lib/arb/` and installs the trusted tools (below).
 | `gates.sh` | every deterministic gate on one commit; writes the evidence |
 | `gate-container.sh` | the throwaway container `gates.sh` runs branch code in, under the seccomp profile `gate-seccomp.json` beside it (a byte copy of `deploy/dev/seccomp-dev.json`; missing means no container) |
 | `gate-reaper.sh` | removes gate containers whose runner is gone (see "Gate containers" below) |
+| `shell-suites.sh` | which shell suites a change can reach, for the per-task gate (see "The per-task gate" below) |
 | `finalize-pr.sh` | pushes the evidenced commit and opens or updates the PR |
 | `mark.sh` | the pass marker |
 | `plan-progress.sh` | the next open task of the approved plan at HEAD; refuses a plan edited beyond its boxes |
@@ -109,11 +110,56 @@ usual case when `ARB-review` gates the commit `ARB-slice` has just passed.
 - **How to tell:** the summary has `reused_from`, the run that did the work. The
   suite logs are in that run's evidence. A run that gates the same commit again
   and is given its own pass no longer has them.
+- **After an update of the library:** a full run needs every gate script beside
+  `gates.sh`. While one is missing (`shell-suites.sh`, in a library from before
+  it), full runs work but neither store nor take a pass, and per-task runs run
+  every shell suite. Running `install-lib.sh` ends both.
 - **What is not carried over:** judge rulings and `--repeat` evidence. A run
   with `judge_required` needs its own ruling, as after a fresh gate.
 - **To force a fresh run** of a commit, delete `<trusted root>/reuse/<head>/`.
   A damaged record there is never used and never replaced, so the same check
   runs in full every time until the directory is deleted.
+
+## The per-task gate
+
+ARB-slice gates each task with every gate but wiring (`gates-part`). That call,
+known by its exact arguments (a slice key and that `--only` list), tests only
+what the task can have changed (decision 0166, item 2). Every other call, the
+full gate included, runs as before.
+
+- **Go tests:** the packages of the changed Go files, every package that depends
+  on one of them (its tests count), and every package with a test file that
+  names a changed file, or a package whose code the change reaches. Judging,
+  re-runs and the baseline are those of the full gate.
+- **No race suite.** The `race` gate is skipped with the reason `part_gate`: it
+  is left to the full gate.
+- **The whole suite runs on any doubt:** a changed path that is not a Go file of
+  a listed package (`go.mod`, `go.sum`, a top-level `*.md`, any file tests may
+  read), anything in `testdata`, `scripts/`, `samples/` or `deploy/`, an
+  embedded file, a package that is gone at the head, a symlink or submodule in
+  the tree, a named test, or a package list that failed or does not add up.
+- **Documents:** files under `docs/` select nothing, but for Go files, `go.mod`,
+  `go.sum` and `go.work`. A change of documents alone skips `go-tests` with
+  `no_go_change`.
+- **Shell suites** (`shell-suites.sh`): of the suites the `scripts` gate runs,
+  those that reach a changed file under `samples/`, `scripts/` or `tests/`. A
+  file reaches another when its text holds the other's name (`mutate-$L.sh`
+  counts for `mutate-go.sh`), directly or through other files; documents, Go
+  files and comments are not followed. A change under `scripts/` also runs
+  `traps.bats` and `install-lib.bats`, which read scripts by glob.
+- **Every shell suite runs on any doubt:** a changed path that no suite reaches
+  or that is gone, `tests/arb/helpers.bash`, a file bats loads by itself
+  (`setup_suite.bash`, `load.bash`), a script of the gate itself, a symlink, a
+  changed path that is not UTF-8, a suite whose name has other characters than
+  `A-Za-z0-9._/-`, or a selector that fails or is not installed. A changed file
+  that only other test targets read (`tests/ops`, `tests/deploy`,
+  `tests/install`, `tests/release`, `tests/canary`, Go files in `samples/`) adds
+  nothing.
+- **How to tell:** the `scripts` detail lists the suites selected, or why all
+  ran. The `go-tests` detail lists what was selected and why; when results are
+  incomplete, also which packages reported.
+- **Never a pass:** the verdict is `partial` or `fail`, also when the whole suite
+  ran. Only the full gate's evidence can be published.
 
 ## Go test time limits
 

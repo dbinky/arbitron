@@ -30,6 +30,11 @@ type ModelDependencies struct {
 	// stack). It suppresses the owner lock; no non-test code sets it, which
 	// TestOwnerLock_UnownedPeerOnlyInTests enforces.
 	unownedTestPeer bool
+
+	// layoutPollInterval shortens the layout worker's periodic sweep in tests
+	// that wait for it. Zero keeps layout.NewWorker's production default, which
+	// TestLayoutE2E_ProductionPollInterval pins.
+	layoutPollInterval time.Duration
 }
 
 // checkSweepRoots is asked, before a stack that deletes workspaces starts,

@@ -10,7 +10,7 @@
 #
 # stdout (one JSON object):
 #   {work_dir, src_dir, branch, target, slug, base_sha, head_sha, resumed,
-#    reused_worktree, merged_target, workspace, repo_url, run_id}
+#    reused_worktree, merged_target, pre_merge_head, workspace, repo_url, run_id}
 # This output is TRUSTED by later nodes (trust.sh): gates.sh and
 # finalize-pr.sh read it by the key their --init-key argument names. run_id is
 # the git blob id of the workspace path.
@@ -57,6 +57,8 @@
 # base_sha is always the merge-base of the branch and the target (§3): after a
 # merge that is the merged target tip. head_sha is the head after init, and
 # merged_target is true only when this invocation made a merge commit.
+# pre_merge_head is the work branch head found before any merge by this
+# invocation; it equals head_sha when merged_target is false.
 #
 # Exit 2: bad input (nothing printed), or a trusted root inside the
 # workspace. Exit 1, the decision request path: a dirty or detached work tree,
@@ -599,6 +601,7 @@ fi
 
 jq -n --arg work "$WORK" --arg src "$SRC" --arg br "$BRANCH" --arg t "$TARGET" --arg slug "$SLUG" \
   --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --argjson resumed "$RESUMED" --argjson reused "$REUSED" --argjson merged "$MERGED" \
+  --arg pre "$PRE_HEAD" \
   --arg ws "$WS" --arg url "$REPO_URL" --arg run "$RUN_ID" \
   '{work_dir:$work, src_dir:$src, branch:$br, target:$t, slug:$slug, base_sha:$base, head_sha:$head,
-    resumed:$resumed, reused_worktree:$reused, merged_target:$merged, workspace:$ws, repo_url:$url, run_id:$run}'
+    resumed:$resumed, reused_worktree:$reused, merged_target:$merged, pre_merge_head:$pre, workspace:$ws, repo_url:$url, run_id:$run}'

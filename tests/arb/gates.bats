@@ -4688,7 +4688,7 @@ is() {
   is hit "nothing changed"
   local f
   for f in "$T"/lib/gates.sh "$T"/lib/trust.sh "$T"/lib/risk.sh "$T"/lib/tamper-gate.sh "$T"/lib/gate-container.sh \
-           "$T"/lib/gate-reaper.sh "$T"/lib/gate-seccomp.json "$SHARED" "$T/image.id"; do
+           "$T"/lib/gate-reaper.sh "$T"/lib/gate-seccomp.json "$T"/lib/shell-suites.sh "$SHARED" "$T/image.id"; do
     cp "$f" "$T/keep"
     if [ "$f" = "$T/image.id" ]; then printf 'sha256:%064d\n' 2 > "$f"; else printf '\n' >> "$f"; fi
     is miss "$f"
@@ -5376,4 +5376,528 @@ S
   gates . --only tamper
   [ "$(gs tamper)" = fail ]
   [[ "$(gd tamper)" == *"python3 is missing"* ]]
+}
+
+# --- The part gate tests the packages a change reaches (decision 0166, item 2)
+
+PART_ARGS="--init-key init --slice-key slice --only build,go-tests,race,dashboard,embedded-dist,scripts,format,layering,sqlc,secrets,tamper"
+
+# gofile <path> <package> [<imported lib>...]: a Go file of the fixture module.
+gofile() {
+  local i
+  mkdir -p "$WORK/$(dirname "$1")"
+  { printf 'package %s\n\n' "$2"; for i in "${@:3}"; do printf 'import _ "example.com/m/lib/%s"\n' "$i"; done; } > "$WORK/$1"
+}
+
+# part_fixture: a base with the packages lib/{base <- leaf <- direct <- trans},
+# lib/xtest (only its external test imports leaf, spelled so that the package
+# graph alone can tell), lib/above (its test imports
+# xtest, which no change of leaf reaches) and lib/alone, and its whole valid
+# baseline. The go stub lists with the real go; its go test reports one
+# passing test for each package it was given (TestAlone for lib/alone, else TestP). $BREAK "<base|head> <graph|list>
+# <how>" spoils one listing; $FAILS fails that package's test (its re-run too
+# with $STILL set); $MISSING loses that package's result; $EXTRA adds one.
+part_fixture() {
+  REALGO="$(PATH="$ORIG_PATH" command -v go)" || { echo "the real go is needed to list packages"; return 1; }
+  export REALGO T
+  SCOPE='["lib/", "docs/", "README.md", "samples/", "scripts/", "deploy/", "go.mod"]'
+  gofile lib/base/base.go base
+  gofile lib/leaf/leaf.go leaf base
+  gofile lib/leaf/more.go leaf
+  gofile lib/direct/direct.go direct leaf
+  gofile lib/trans/trans.go trans direct
+  gofile lib/xtest/xtest.go xtest
+  { printf 'package xtest_test\n\nimport (\n\t"testing"\n\n\t_ "example.com/m/lib\\x2fleaf"\n)\n\nfunc TestP(t *testing.T) {}\n'; } > "$WORK/lib/xtest/x_test.go"
+  gofile lib/above/above.go above
+  gofile lib/above/above_test.go above xtest
+  gofile lib/alone/alone.go alone
+  change; set_base
+  stub go '
+export GOFLAGS=-mod=readonly GOPROXY=off GOTOOLCHAIN=local GOCACHE="$T/gocache" GOENV=off
+case "$PWD" in *snap-base*) at=base ;; *) at=head ;; esac
+case "$1" in
+list)
+  case "$2" in -deps) k=graph ;; *) k=list ;; esac
+  case "${BREAK:-}" in "$at $k "*) how="${BREAK##* }" ;; *) how="" ;; esac
+  o="$T/list.$$"
+  "$REALGO" "$@" > "$o" || exit
+  case "$how" in
+    "") cat "$o" ;;
+    fail) cat "$o"; exit 1 ;;
+    once) cat "$o"; [ -e "$T/once" ] || { : > "$T/once"; exit 1; } ;;
+    short) head -n 1 "$o" ;;
+    torn) head -c 2000 "$o" ;;
+    empty) ;;
+    noimport) jq "if (.ImportPath | startswith(\"example.com/m/lib/xtest_test \")) then .Imports = [\"example.com/m/lib/lost\"] else . end" "$o" ;;
+    nodep) jq "select(.ImportPath != \"example.com/m/lib/base\")" "$o" ;;
+    nopkg) jq "select(.ImportPath | startswith(\"example.com/m/lib/trans\") | not)" "$o" ;;
+    notest) jq "select(.ImportPath | endswith(\"lib/xtest.test\") | not)" "$o" ;;
+    notdeps) jq "if (.ImportPath | endswith(\"lib/xtest.test\")) then .Imports = [] else . end" "$o" ;;
+    error) jq "if .ImportPath == \"example.com/m/lib/trans\" then .Incomplete = true else . end" "$o" ;;
+    moved) jq "if .ImportPath == \"example.com/m/lib/trans\" then .Dir += \"x\" else . end" "$o" ;;
+    twice) cat "$o" "$o" ;;
+    *) echo "unknown BREAK" >&2; exit 1 ;;
+  esac
+  rm -f "$o" ;;
+test)
+  pk=""; re=""; rc=0
+  for a in "$@"; do case "$a" in ./...) pk="$("$REALGO" list ./...)" ;; example.com/*) pk="$pk $a" ;; -run) re=1 ;; esac; done
+  for p in $pk ${EXTRA:+"$EXTRA"}; do
+    [ "$p" != "${MISSING:-}" ] || continue
+    r=pass; t=TestP; case "$p" in */lib/alone) t=TestAlone ;; esac
+    if [ "$p" = "${FAILS:-}" ] && [ -z "$re" -o -n "${STILL:-}" ]; then r=fail; rc=1; fi
+    printf "{\"Action\":\"run\",\"Package\":\"%s\",\"Test\":\"%s\"}\n{\"Action\":\"%s\",\"Package\":\"%s\",\"Test\":\"%s\"}\n{\"Action\":\"%s\",\"Package\":\"%s\"}\n" "$p" "$t" "$r" "$p" "$t" "$r" "$p"
+  done
+  exit "$rc" ;;
+esac'
+  whole_baseline
+}
+
+# whole_baseline: a valid baseline of the base, every package in it passing.
+whole_baseline() {
+  ALL="$(listed)"
+  mkdir -p "$T/trusted/baselines"
+  printf '%s\n' "$ALL" | jq -Rn --arg b "$BASE" '[inputs] as $p | {version: 1, sha: $b, os: "linux",
+    packages: ($p | map({key: ., value: "pass"}) | from_entries), tests: ($p | map({key: ., value: {TestP: "pass"}}) | from_entries)}' \
+    > "$T/trusted/baselines/$BASE.json"
+}
+
+# listed: the packages of the work tree.
+listed() { (cd "$WORK" && GOFLAGS=-mod=readonly GOPROXY=off GOTOOLCHAIN=local "$REALGO" list ./... | sort); }
+
+# part [<jq on stdin's JSON>]: the per-task gate, with an empty stub log.
+part() {
+  : > "$T/stub.log"
+  # shellcheck disable=SC2086 # the arguments as ARB-slice gives them
+  run_lib gates.sh "$(snap | jq -c "${1:-.}")" $PART_ARGS --shared-gate "$SHARED"
+}
+
+# from_base <shell>: a commit on the base, made by <shell> in the work tree.
+from_base() { git -C "$WORK" checkout -q -f --detach "$BASE"; (cd "$WORK" && eval "$1"); change; }
+
+# suite: the packages go test was given, in short; reran: of the re-runs.
+suite() { calls go | grep '^test' | grep -v -- ' -run ' | sed 's/^test -json -timeout 30m -count=1 //; s|example.com/m/||g'; }
+
+# whole <case> <why> [<packages>]: the part gate ran the whole suite, and says
+# why and what.
+whole() {
+  local all="${3-$(listed)}"
+  echo "$1: ran '$(suite)': $status $(gd go-tests) $stderr"
+  [ "$(suite)" = ./... ]
+  [[ "$(gd go-tests)" == *"selected the whole suite (./...), because $2"*": ${all//$'\n'/ }"?(";"*) ]]
+}
+
+@test "part gate runs changed packages and their reverse dependencies" {
+  part_fixture
+  printf '\nvar V = 2\n' >> "$WORK/lib/leaf/leaf.go"
+  change
+  : > "$T/stub.log"
+  snap > "$T/in.json"
+  # shellcheck disable=SC2086 # the arguments as ARB-slice gives them
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" $PART_ARGS --shared-gate "$SHARED" < "$T/in.json"
+  [ "$status" -eq 0 ]
+  [ "$(calls go | grep '^test')" = "test -json -timeout 30m -count=1 example.com/m/lib/direct example.com/m/lib/leaf example.com/m/lib/trans example.com/m/lib/xtest" ]
+  [ "$(j .verdict)" = partial ]
+  [ "$(gs go-tests)" = pass ]
+  [ "$(j .gates.race.reason)" = part_gate ]
+  [[ "$(gd go-tests)" == *"selected 4 of $(wc -l <<< "$ALL") packages, those the changed Go files reach: example.com/m/lib/direct example.com/m/lib/leaf example.com/m/lib/trans example.com/m/lib/xtest" ]]
+  [ "$(jq -S . "$(evidence)/summary.json")" = "$(jq -S . <<< "$output")" ]
+}
+
+@test "part gate follows new, deleted and named packages" {
+  part_fixture
+  local row want how
+  # Packages that import nothing, whose tests name lib/alone each in a way of
+  # its own: a file of it, the package in a command, its directory, its path in
+  # a program's text, the file above. And some naming a package at the top.
+  while IFS='|' read -r row want; do
+    gofile "lib/$row/a.go" "${row##*/}"
+    printf "package ${row##*/}\n\n$want\n" > "$WORK/lib/$row/a_test.go"
+  done <<'ROWS'
+file|func src() string {\n\treturn "../alone/alone.go"\n}
+cmd|const cmd = "go build " +\n\t"./lib/alone"
+glob|const src = "../alone/*.go"
+text|const src = `\nimport (\n\t"example.com/m/lib/alone"\n)\n`
+alone/sub|const src = "../extra.go"
+up|const dir = "../../top"
+upfile|const src = "top/top.go"
+uppath|const pkg = "example.com/m/top"
+upglob|const src = "top/*.go"
+helps|const pkg = "example.com/m/lib/_helper"
+reach|const pkg = "example.com/m/lib/trans"
+ROWS
+  gofile top/top.go top
+  # go lists lib/_helper as a dependency only, never in ./...
+  gofile lib/_helper/h.go helper
+  gofile lib/client/c.go client _helper
+  # The external test of lib/cycle uses a package that imports lib/cycle, which
+  # go builds again for it, with the internal test.
+  gofile lib/cycle/c.go cycle
+  gofile lib/cycle/c_test.go cycle
+  gofile lib/user/u.go user cycle
+  gofile lib/cycle/x_test.go cycle_test 'cycle"; import _ "example.com/m/lib\x2fuser'
+  change; set_base; whole_baseline
+  while IFS='|' read -r row want how; do
+    from_base "$how"
+    part
+    echo "$row: $(gd go-tests) $stderr"
+    [ "$(suite)" = "$want" ]
+  done <<'ROWS'
+a new package|lib/fresh|mkdir lib/fresh && echo 'package fresh' > lib/fresh/f.go
+a deleted file|lib/direct lib/leaf lib/reach lib/trans lib/xtest|git rm -q lib/leaf/more.go
+a dependency gone at the head only|lib/base lib/direct lib/leaf lib/reach lib/trans lib/xtest|echo 'package leaf' > lib/leaf/leaf.go && echo 'var V = 1' >> lib/base/base.go
+a package tests name|lib/alone lib/alone/sub lib/cmd lib/file lib/glob lib/text|echo 'package alone' > lib/alone/extra.go
+a package used by the test of one it imports|lib/cycle lib/user|echo 'var V = 1' >> lib/user/u.go
+a package at the top|lib/up lib/upfile lib/upglob lib/uppath top|echo 'var V = 1' >> top/top.go
+a package ./... leaves out|lib/client lib/helps|echo 'var V = 1' >> lib/_helper/h.go
+such a package, deleted|lib/client lib/helps|git rm -q -r lib/_helper && echo 'package client' > lib/client/c.go
+ROWS
+}
+
+@test "part gate judges the selected packages as the whole suite is judged" {
+  part_fixture
+  from_base "echo 'var V = 2' >> lib/leaf/leaf.go"
+  # An importer without a result: incomplete, and nothing is run again.
+  MISSING=example.com/m/lib/trans part
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *"no result for expected package(s): example.com/m/lib/trans"*"selected 4 of"*"results came from: example.com/m/lib/direct example.com/m/lib/leaf example.com/m/lib/xtest" ]]
+  [ -z "$(reruns)" ]
+  # A new failure is run again alone.
+  FAILS=example.com/m/lib/trans part
+  [ "$(gs go-tests)" = pass ]
+  [ "$(nflaky)" = 1 ]
+  FAILS=example.com/m/lib/trans STILL=1 part
+  [ "$(j .verdict)" = fail ]
+  [[ "$(gd go-tests)" == *"2 new failure(s)"*"example.com/m/lib/trans TestP"* ]]
+  [ "$(reruns | wc -l)" = 3 ]
+  # A result of a package that was not selected.
+  EXTRA=example.com/m/lib/alone part
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == *"a package that was not selected"* ]]
+}
+
+@test "part gate runs the whole suite for a path the package graph cannot place" {
+  part_fixture
+  local row why how
+  mkdir -p "$WORK/lib/emb/sub" "$WORK/docs/a" "$WORK/docs/demo"
+  printf 'package emb\n\nimport _ "embed"\n\n//go:embed sub/t.go\nvar S string\n' > "$WORK/lib/emb/e.go"
+  echo 'package sub' > "$WORK/lib/emb/sub/t.go"
+  echo data > "$WORK/lib/leaf/data.txt"
+  printf 'package root\n\nimport _ "embed"\n\n//go:embed docs/a/*.md\nvar S embed.FS\n' > "$WORK/root.go"
+  sed -i 's/import _/import/' "$WORK/root.go"
+  echo one > "$WORK/docs/a/one.md"
+  echo two > "$WORK/docs/a/two.md"
+  echo 'module example.com/demo' > "$WORK/docs/demo/go.mod"
+  echo 'package demo' > "$WORK/docs/demo/d.go"
+  echo hello > "$WORK/README.md"
+  change; set_base; whole_baseline
+  # Every case also changes a Go file, which alone would be narrowed.
+  while IFS='|' read -r row why how; do
+    from_base "echo 'var V = 2' >> lib/leaf/leaf.go; $how"
+    part
+    whole "$row" "$why"
+  done <<'ROWS'
+go.mod|go.mod is not a Go file|echo '// more' >> go.mod
+go.sum|go.sum is not a Go file|: > go.sum; echo >> go.sum
+a Go file in testdata|lib/alone/testdata/x/x.go is in testdata|mkdir -p lib/alone/testdata/x; echo 'package x' > lib/alone/testdata/x/x.go
+a file beside Go files|lib/leaf/data.txt is not a Go file|echo more >> lib/leaf/data.txt
+such a file, deleted, its package too|lib/leaf/data.txt is not a Go file|git rm -q -r -f lib/leaf lib/xtest lib/direct lib/trans
+scripts/|scripts/arb/lib/gates.sh is in scripts/|mkdir -p scripts/arb/lib; echo : > scripts/arb/lib/gates.sh
+a Go file in samples/|samples/s/s.go is in scripts/, samples/|echo 'package s' > samples/s/s.go
+deploy/|deploy/x is in scripts/, samples/ or deploy/|mkdir deploy; echo x > deploy/x
+another file|dashboard/src/a.ts is not a Go file|echo >> dashboard/src/a.ts
+a Go file go does not list|lib/_old/x.go is in no package of the head|mkdir lib/_old; echo 'package x' > lib/_old/x.go
+a Go file under docs/ that go does not list|docs/_x/x.go is in no package of the head|mkdir -p docs/_x; echo 'package x' > docs/_x/x.go
+an embedded Go file|lib/emb/sub/t.go is embedded|echo '// more' >> lib/emb/sub/t.go
+an embedded document, added|docs/a/three.md is embedded|echo three > docs/a/three.md
+an embedded document, deleted|docs/a/two.md is embedded|git rm -q docs/a/two.md
+a top-level Markdown file|README.md is not a Go file|echo more >> README.md
+a module under docs/ that joins this one|docs/demo/go.mod is not a Go file|git rm -q docs/demo/go.mod
+a workspace file under docs/|docs/w/go.work is not a Go file|mkdir -p docs/w; echo 'go 1.25' > docs/w/go.work
+a package path of odd characters|a package path is not a plain import path|mkdir lib/a+b; echo 'package ab' > lib/a+b/x.go
+a symlink in the tree|a tree holds a symlink|ln -s alone.go lib/alone/link.go
+a removed package|a package of the base is gone at the head: example.com/m/lib/alone|git rm -q -r lib/alone
+ROWS
+  from_base "echo 'var V = 2' >> lib/leaf/leaf.go"
+  # Only a package outside the narrow set has the test; its failure counts.
+  FAILS=example.com/m/lib/alone STILL=1 part '.named_tests = ["TestAlone"]'
+  whole "a named test" "a named test is judged across every package"
+  [ "$(gs go-tests)" = fail ]
+  # Nothing changed at all.
+  git -C "$WORK" checkout -q -f --detach "$BASE"
+  part
+  whole "no change" "no path changed"
+}
+
+@test "part gate runs the whole suite when a package listing cannot be trusted" {
+  part_fixture
+  from_base "echo 'var V = 2' >> lib/leaf/leaf.go"
+  local why
+  export BREAK
+  while IFS='|' read -r BREAK why; do
+    part
+    whole "$BREAK" "$why"
+    [ "$(gs go-tests)" = pass ]
+  done <<'ROWS'
+base graph fail|the packages of the base or the head cannot be listed
+head graph fail|the packages of the base or the head cannot be listed
+head list once|the packages of the base or the head cannot be listed
+base list fail|the packages of the base or the head cannot be listed
+head graph torn|the changed Go files cannot be mapped to packages
+base graph empty|the package graph of the base is empty
+head graph nodep|the package graph of the head lacks an import
+head graph noimport|the package graph of the head lacks an import
+head graph nopkg|the package graph and the package list of the head disagree
+base list short|the package graph and the package list of the base disagree
+head graph notest|the package graph of the head lacks the tests of a package
+base graph notdeps|the package graph of the base lacks the tests of a package
+head graph error|the package graph of the head has errors
+head graph moved|a package of the head is not where its import path says
+head graph twice|the package graph of the head is empty or names a package twice
+ROWS
+  # git fails at one of its steps.
+  BREAK=""
+  cat > "$T/stubs/git" <<S
+#!/bin/sh
+case " \$* " in *"\$CUT"*) exit 128 ;; esac
+exec "$T/bin/git" "\$@"
+S
+  chmod +x "$T/stubs/git"
+  export CUT
+  while IFS='|' read -r CUT why; do
+    part
+    whole "git$CUT" "$why"
+  done <<ROWS
+ --diff-filter=a |the changed paths cannot be read
+ ls-tree -r $BASE |the changed paths cannot be read
+ ls-tree -r $(head_sha) |the changed paths cannot be read
+ grep -l -w |the tests that name an affected package cannot be listed
+ROWS
+  rm "$T/stubs/git"
+  # The whole suite's own list fails as well: it runs, and cannot pass.
+  BREAK="head list fail" part
+  whole "no list at all" "the packages of the base or the head cannot be listed" "its packages cannot be listed"
+  [ "$(gs go-tests)" = fail ]
+  [[ "$(gd go-tests)" == "go list ./...: exit 1"*"results came from: example.com/m/"* ]]
+}
+
+@test "part gate never tests fewer packages than it selected" {
+  part_fixture
+  from_base "echo 'var V = 2' >> lib/leaf/leaf.go"
+  # $CUT: how jq loses packages, and says nothing of it.
+  cat > "$T/stubs/jq" <<S
+#!/bin/sh
+case "\$CUT \$*" in
+  "no line -r .pkgs[] "*) exit 0 ;;
+  "one line -r .pkgs[] "*) "$T/bin/jq" "\$@" | head -n 1 ;;
+  "no package --rawfile by "*) "$T/bin/jq" "\$@" | "$T/bin/jq" '.pkgs = []' ;;
+  *) exec "$T/bin/jq" "\$@" ;;
+esac
+S
+  chmod +x "$T/stubs/jq"
+  export CUT
+  for CUT in "no line" "one line" "no package"; do
+    part
+    whole "$CUT" "the selected packages cannot be read"
+  done
+  # The list shrinks after it was checked: the gate ends.
+  rm "$T/stubs/jq"
+  export TMPDIR="$T/tmpd"
+  mkdir "$TMPDIR"
+  cat > "$T/stubs/cp" <<S
+#!/bin/sh
+case "\$2" in */baseline.view) echo example.com/m/lib/leaf > "\${2%/*}/sel.pkgs" ;; esac
+exec "$T/bin/cp" "\$@"
+S
+  chmod +x "$T/stubs/cp"
+  part
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"cannot read the packages to test"* ]]
+}
+
+@test "part gate runs no Go test for documents alone" {
+  part_fixture
+  rm "$T/trusted/baselines/$BASE.json"
+  from_base "mkdir -p docs/samples/testdata; echo '- [x] step' > docs/samples/testdata/plan.json"
+  part
+  [ "$(j '.gates["go-tests"] | .status + " " + .reason')" = "skipped no_go_change" ]
+  [[ "$(gd go-tests)" == "no Go package ran"* ]]
+  [ -z "$(calls go | grep '^test')" ]
+  [ ! -e "$T/trusted/baselines/$BASE.json" ]
+  [ "$(j .verdict)" = partial ]
+  # With a Go change beside them, they add nothing to its packages.
+  from_base "mkdir docs; echo hi > docs/x.md; echo 'var V = 1' >> lib/alone/alone.go"
+  part
+  [ "$(suite)" = "$(printf '%s\n' ./... lib/alone)" ]
+}
+
+@test "only the per-task gate's exact arguments narrow the Go tests" {
+  part_fixture
+  from_base "echo 'var V = 2' >> lib/alone/alone.go"
+  # They are the ones ARB-slice's manifest gives.
+  # shellcheck disable=SC2086 # one line per argument
+  [ "$(jq -c '.nodes[] | select(.id == "gates-part") | .config.args' "$BATS_TEST_DIRNAME/../../docs/state/orchestrator/arbitron-export/ARB-slice/workflow.json")" = \
+    "$(printf '%s\n' $PART_ARGS | jq -Rnc '[inputs]')" ]
+  local a
+  while IFS= read -r a; do
+    : > "$T/stub.log"
+    # shellcheck disable=SC2086 # the arguments of each row
+    run_lib gates.sh "$(snap | jq -c '.tier = "R2"')" --init-key init --shared-gate "$SHARED" $a
+    [ "$(calls go | grep '^test' | grep -v -- -race)" = "test -json -timeout 30m -count=1 ./..." ] || { echo "$a: $(calls go)"; false; }
+    [[ "$(gd go-tests)" != *selected* ]]
+  done <<ROWS
+--slice-key slice
+--slice-key slice --only build,go-tests
+--slice-key slice --only ${PART_ARGS##* },wiring
+${PART_ARGS#*slice-key slice }
+ROWS
+}
+
+# shell_fixture: three suites at the base; only a.bats names scripts/x.sh, which
+# then changes.
+shell_fixture() {
+  mkdir -p "$WORK/tests/arb" "$WORK/scripts"
+  echo 'run sh scripts/x.sh' > "$WORK/tests/arb/a.bats"
+  echo 'run true' > "$WORK/tests/arb/b.bats"
+  echo 'echo ok' > "$WORK/samples/s/c_test.sh"
+  echo 'echo one' > "$WORK/scripts/x.sh"
+  change; set_base
+  echo 'echo two' > "$WORK/scripts/x.sh"
+  change
+  stub sh 'exec "'"$T"'/bin/sh" "$@"'
+}
+
+# suites_run: the shell suites that ran, bats and sh.
+suites_run() {
+  local r
+  r="$(calls bats | grep -a '^tests/arb/'; calls sh | grep -a '^samples/.*_test\.sh$')"
+  printf '%s' "${r//$'\n'/ }"
+}
+
+@test "part gate runs only the shell suites a change reaches" {
+  shell_fixture
+  : > "$T/stub.log"
+  snap > "$T/in.json"
+  # shellcheck disable=SC2086 # the arguments as ARB-slice gives them
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" $PART_ARGS --shared-gate "$SHARED" < "$T/in.json"
+  echo "$(suites_run): $(gd scripts) $stderr"
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  [ "$(gs scripts)" = pass ]
+  [[ "$(gd scripts)" == *"bats 1 suite(s), 0 sh test(s); selected 1 of 3 suites, the suites that reach the changed files: tests/arb/a.bats" ]]
+  [ "$(j .verdict)" = partial ]
+  # Any other call runs every suite, and says nothing of a selection.
+  : > "$T/stub.log"
+  gates
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  [[ "$(gd scripts)" != *selected* ]]
+  # A selected suite that fails is a failure, and the detail says what ran.
+  BATS_RC=1 part
+  [ "$(gs scripts)" = fail ]
+  [[ "$(gd scripts)" == *"bats tests/arb/a.bats"*"selected 1 of 3 suites"* ]]
+  # A script that is gone may be used by any of them.
+  git -C "$WORK" rm -q scripts/x.sh; change
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  [[ "$(gd scripts)" == *"selected every suite (3), because scripts/x.sh is gone at the head" ]]
+  # A change that only an sh suite reaches: no bats suite runs.
+  set_base
+  echo 'echo more' >> "$WORK/samples/s/c_test.sh"; change
+  part
+  [ "$(suites_run)" = samples/s/c_test.sh ]
+  [[ "$(gd scripts)" == *"bats 0 suite(s), 1 sh test(s); selected 1 of 3 suites"* ]]
+}
+
+@test "part gate runs every shell suite when the selector fails" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  local row body
+  while IFS='|' read -r row body; do
+    printf '%s\n' "$body" > "$LIB/shell-suites.sh"
+    part
+    echo "$row: $(suites_run): $(gd scripts) $stderr"
+    [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+    [ "$(gs scripts)" = pass ]
+    [[ "$(gd scripts)" == *"selected every suite, because the selector gave no usable answer" ]]
+  done <<'ROWS'
+exit 1|exit 1
+an answer, then exit 1|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; exit 1
+no answer|:
+not JSON|echo some
+two modes|echo '{"mode":"all","mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
+suites by name|echo '{"mode":"some","reason":"r","suites":{"x":"tests/arb/a.bats"}}'
+a name of two lines|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats\nx"]}'
+a list that cannot be written|mkdir "${2%/*}/bats.sel"; echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
+two answers|for i in 1 2; do echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; done
+no suite|echo '{"mode":"some","reason":"r","suites":[]}'
+a suite that is not one|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/z.bats"]}'
+a suite twice|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/a.bats"]}'
+all, but not all|echo '{"mode":"all","reason":"r","suites":["tests/arb/a.bats"]}'
+half a character|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/\udcff.bats"]}'
+another mode|echo '{"mode":"few","reason":"r","suites":["tests/arb/a.bats"]}'
+no reason|echo '{"mode":"some","suites":["tests/arb/a.bats"]}'
+ROWS
+  # A good answer, but the lists made of it cannot be counted, or lose a line.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/a.bats\"]}'" > "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  local wc
+  for wc in 'exit 1' 'echo 0; exit' 'echo 08; exit'; do
+    stub wc 'case "$(readlink /proc/self/fd/0)" in *.sel|*.got) '"$wc"' ;; esac; exec "'"$T"'/bin/wc" "$@"'
+    part
+    echo "wc: $wc: $status $(suites_run): $(gd scripts) $stderr"
+    [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  done
+  rm "$T/stubs/wc"
+  # Or the names cannot be checked.
+  stub grep 'case "$1" in -qvxE) exit 2 ;; esac; exec "'"$T"'/bin/grep" "$@"'
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  rm "$T/stubs/grep" "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  # A suite whose name is not plain: jq reads the first two and the answer's
+  # \udcff all as one name, and the third is refused by the same rule.
+  local name
+  for name in $'\xef\xbf\xbd|\\udcff' $'\xff|\\udcff' 'a b|a b'; do
+    printf '%s\n' "printf %s '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/${name#*|}.bats\"]}'" > "$LIB/shell-suites.sh"
+    echo 'run true' > "$WORK/tests/arb/${name%|*}.bats"; change
+    LC_ALL=C part
+    echo "$name: $(suites_run): $(gd scripts) $stderr"
+    [ "$(calls bats | grep -ac '^tests/arb/')" -eq 3 ]
+    [[ "$(suites_run)" == *"tests/arb/${name%|*}.bats"* ]]
+    [[ "$(gd scripts)" == *"selected every suite, because the name of one is not plain" ]]
+    rm "$WORK/tests/arb/${name%|*}.bats"
+  done
+}
+
+@test "part gate uses the selector it started with" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Installed while the gate runs: one that leaves the failing suite out.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/b.bats\"]}'" > "$T/new.sh"
+  GO_BUILD_HOOK="cp '$T/new.sh' '$LIB/shell-suites.sh'" part
+  cmp "$T/new.sh" "$LIB/shell-suites.sh"
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  # Installed while the gate copies it: what it has is not the selector.
+  stub cp '"'"$T"'/bin/cp" "$@" || exit 1
+case "$2" in */tmp.*/shell-suites.sh) "'"$T"'/bin/cp" "'"$T"'/new.sh" "$2" ;; esac'
+  cp "$BATS_TEST_DIRNAME/../../scripts/arb/lib/shell-suites.sh" "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+}
+
+@test "part gate reports a selection of any length" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Longer than one argument of a command may be (128 KiB).
+  cat > "$LIB/shell-suites.sh" <<'S'
+printf '{"mode":"some","reason":"%s","suites":["tests/arb/a.bats"]}' "$(head -c 140000 /dev/zero | tr '\0' r)"
+S
+  part
+  [ "$status" -eq 0 ]
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  [[ "$(gd scripts)" == *"rrr: tests/arb/a.bats" ]]
 }

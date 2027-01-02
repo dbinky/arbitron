@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	adaptsqlite "github.com/arbitron/arbitron/adapter/sqlite"
@@ -272,35 +273,40 @@ func TestFileReader_SwapDirectoriesNeverResolveOrdinaryFiles(t *testing.T) {
 }
 
 func TestFileReader_HeldDestinationLockTimesOutWithoutBytes(t *testing.T) {
-	reader, repo, _ := settledReaderFixture(t, "shared")
-	repo.SetReadSettler(readSettlerFunc(func(context.Context, workflow.Scope, string) error {
-		t.Error("settlement cannot run before the destination lock is acquired")
-		return nil
-	}))
-	// A separate repository instance exercises the same filesystem lock used
-	// by a surviving peer, rather than only the reader's in-memory gate.
-	peer := NewWorkflowRepo(repo.basePath)
-	locked, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- peer.WithMutations(context.Background(), []workflow.MutationTarget{{Scope: workflow.Shared(), Name: "wf"}}, func(context.Context) error {
-			close(locked)
-			<-release
+	// The bubble clock runs the real limit: the reader polls the real flock on
+	// timers while the peer holds it and blocks on a channel.
+	synctest.Test(t, func(t *testing.T) {
+		reader, repo, _ := settledReaderFixture(t, "shared")
+		repo.SetReadSettler(readSettlerFunc(func(context.Context, workflow.Scope, string) error {
+			t.Error("settlement cannot run before the destination lock is acquired")
 			return nil
+		}))
+		// A separate repository instance exercises the same filesystem lock used
+		// by a surviving peer, rather than only the reader's in-memory gate.
+		peer := NewWorkflowRepo(repo.basePath)
+		locked, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- peer.WithMutations(context.Background(), []workflow.MutationTarget{{Scope: workflow.Shared(), Name: "wf"}}, func(context.Context) error {
+				close(locked)
+				<-release
+				return nil
+			})
+		}()
+		t.Cleanup(func() {
+			close(release)
+			require.NoError(t, <-done)
 		})
-	}()
-	t.Cleanup(func() {
-		close(release)
-		require.NoError(t, <-done)
+		select {
+		case <-locked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("peer failed to acquire destination lock")
+		}
+		started := time.Now()
+		data, err := reader.ReadFile(uuid.Nil, "wf", "workflow.json")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, data, "a lock timeout must never fall back to visible bytes")
+		require.Less(t, time.Since(started), 35*time.Second, "the raw-read timeout must bound the lock wait")
+		require.Equal(t, 30*time.Second, time.Since(started), "the lock wait must last the whole raw-read timeout")
 	})
-	select {
-	case <-locked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("peer failed to acquire destination lock")
-	}
-	started := time.Now()
-	data, err := reader.ReadFile(uuid.Nil, "wf", "workflow.json")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Nil(t, data, "a lock timeout must never fall back to visible bytes")
-	require.Less(t, time.Since(started), 35*time.Second, "the raw-read timeout must bound the lock wait")
 }
