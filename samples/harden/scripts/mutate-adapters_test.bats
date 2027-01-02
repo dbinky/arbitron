@@ -8,6 +8,11 @@ bats_require_minimum_version 1.5.0
 # symlink farm of plain utilities, so no real mutation tool can leak in. The
 # last test runs the real gremlins when it is installed.
 
+# Empties a passed test's directory. Samples ship without tests/, so only in
+# the repository.
+CLEAN_TMP="$BATS_TEST_DIRNAME/../../../tests/arb/clean-tmp.bash"
+[ ! -f "$CLEAN_TMP" ] || . "$CLEAN_TMP"
+
 setup() {
   D="$BATS_TEST_DIRNAME"
   T="$BATS_TEST_TMPDIR"
