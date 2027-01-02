@@ -2,6 +2,8 @@
 # Tests for scripts/ops/promote-prod.sh, the first version (build-only, never
 # acts on prod). Design: docs/designs/2026-12-09-promote-prod.md.
 
+load ../arb/clean-tmp
+
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../../scripts/ops/promote-prod.sh"
   export PROMOTE_ROOT="$BATS_TEST_TMPDIR/promotions"
@@ -1165,7 +1167,7 @@ SH
 teardown() {
   local f
   for f in "$BATS_TEST_TMPDIR"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
-  true
+  clean_test_tmp
 }
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }

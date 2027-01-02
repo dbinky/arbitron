@@ -4688,7 +4688,7 @@ is() {
   is hit "nothing changed"
   local f
   for f in "$T"/lib/gates.sh "$T"/lib/trust.sh "$T"/lib/risk.sh "$T"/lib/tamper-gate.sh "$T"/lib/gate-container.sh \
-           "$T"/lib/gate-reaper.sh "$T"/lib/gate-seccomp.json "$SHARED" "$T/image.id"; do
+           "$T"/lib/gate-reaper.sh "$T"/lib/gate-seccomp.json "$T"/lib/shell-suites.sh "$SHARED" "$T/image.id"; do
     cp "$f" "$T/keep"
     if [ "$f" = "$T/image.id" ]; then printf 'sha256:%064d\n' 2 > "$f"; else printf '\n' >> "$f"; fi
     is miss "$f"
@@ -5751,4 +5751,153 @@ S
 --slice-key slice --only ${PART_ARGS##* },wiring
 ${PART_ARGS#*slice-key slice }
 ROWS
+}
+
+# shell_fixture: three suites at the base; only a.bats names scripts/x.sh, which
+# then changes.
+shell_fixture() {
+  mkdir -p "$WORK/tests/arb" "$WORK/scripts"
+  echo 'run sh scripts/x.sh' > "$WORK/tests/arb/a.bats"
+  echo 'run true' > "$WORK/tests/arb/b.bats"
+  echo 'echo ok' > "$WORK/samples/s/c_test.sh"
+  echo 'echo one' > "$WORK/scripts/x.sh"
+  change; set_base
+  echo 'echo two' > "$WORK/scripts/x.sh"
+  change
+  stub sh 'exec "'"$T"'/bin/sh" "$@"'
+}
+
+# suites_run: the shell suites that ran, bats and sh.
+suites_run() {
+  local r
+  r="$(calls bats | grep -a '^tests/arb/'; calls sh | grep -a '^samples/.*_test\.sh$')"
+  printf '%s' "${r//$'\n'/ }"
+}
+
+@test "part gate runs only the shell suites a change reaches" {
+  shell_fixture
+  : > "$T/stub.log"
+  snap > "$T/in.json"
+  # shellcheck disable=SC2086 # the arguments as ARB-slice gives them
+  run --separate-stderr sh "$BATS_TEST_DIRNAME/../../scripts/arb/lib/gates.sh" $PART_ARGS --shared-gate "$SHARED" < "$T/in.json"
+  echo "$(suites_run): $(gd scripts) $stderr"
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  [ "$(gs scripts)" = pass ]
+  [[ "$(gd scripts)" == *"bats 1 suite(s), 0 sh test(s); selected 1 of 3 suites, the suites that reach the changed files: tests/arb/a.bats" ]]
+  [ "$(j .verdict)" = partial ]
+  # Any other call runs every suite, and says nothing of a selection.
+  : > "$T/stub.log"
+  gates
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  [[ "$(gd scripts)" != *selected* ]]
+  # A selected suite that fails is a failure, and the detail says what ran.
+  BATS_RC=1 part
+  [ "$(gs scripts)" = fail ]
+  [[ "$(gd scripts)" == *"bats tests/arb/a.bats"*"selected 1 of 3 suites"* ]]
+  # A script that is gone may be used by any of them.
+  git -C "$WORK" rm -q scripts/x.sh; change
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  [[ "$(gd scripts)" == *"selected every suite (3), because scripts/x.sh is gone at the head" ]]
+  # A change that only an sh suite reaches: no bats suite runs.
+  set_base
+  echo 'echo more' >> "$WORK/samples/s/c_test.sh"; change
+  part
+  [ "$(suites_run)" = samples/s/c_test.sh ]
+  [[ "$(gd scripts)" == *"bats 0 suite(s), 1 sh test(s); selected 1 of 3 suites"* ]]
+}
+
+@test "part gate runs every shell suite when the selector fails" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  local row body
+  while IFS='|' read -r row body; do
+    printf '%s\n' "$body" > "$LIB/shell-suites.sh"
+    part
+    echo "$row: $(suites_run): $(gd scripts) $stderr"
+    [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+    [ "$(gs scripts)" = pass ]
+    [[ "$(gd scripts)" == *"selected every suite, because the selector gave no usable answer" ]]
+  done <<'ROWS'
+exit 1|exit 1
+an answer, then exit 1|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; exit 1
+no answer|:
+not JSON|echo some
+two modes|echo '{"mode":"all","mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
+suites by name|echo '{"mode":"some","reason":"r","suites":{"x":"tests/arb/a.bats"}}'
+a name of two lines|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats\nx"]}'
+a list that cannot be written|mkdir "${2%/*}/bats.sel"; echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'
+two answers|for i in 1 2; do echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats"]}'; done
+no suite|echo '{"mode":"some","reason":"r","suites":[]}'
+a suite that is not one|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/z.bats"]}'
+a suite twice|echo '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/a.bats"]}'
+all, but not all|echo '{"mode":"all","reason":"r","suites":["tests/arb/a.bats"]}'
+half a character|printf %s '{"mode":"some","reason":"r","suites":["tests/arb/a.bats","tests/arb/\udcff.bats"]}'
+another mode|echo '{"mode":"few","reason":"r","suites":["tests/arb/a.bats"]}'
+no reason|echo '{"mode":"some","suites":["tests/arb/a.bats"]}'
+ROWS
+  # A good answer, but the lists made of it cannot be counted, or lose a line.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/a.bats\"]}'" > "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  local wc
+  for wc in 'exit 1' 'echo 0; exit' 'echo 08; exit'; do
+    stub wc 'case "$(readlink /proc/self/fd/0)" in *.sel|*.got) '"$wc"' ;; esac; exec "'"$T"'/bin/wc" "$@"'
+    part
+    echo "wc: $wc: $status $(suites_run): $(gd scripts) $stderr"
+    [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  done
+  rm "$T/stubs/wc"
+  # Or the names cannot be checked.
+  stub grep 'case "$1" in -qvxE) exit 2 ;; esac; exec "'"$T"'/bin/grep" "$@"'
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  rm "$T/stubs/grep" "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+  # A suite whose name is not plain: jq reads the first two and the answer's
+  # \udcff all as one name, and the third is refused by the same rule.
+  local name
+  for name in $'\xef\xbf\xbd|\\udcff' $'\xff|\\udcff' 'a b|a b'; do
+    printf '%s\n' "printf %s '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/${name#*|}.bats\"]}'" > "$LIB/shell-suites.sh"
+    echo 'run true' > "$WORK/tests/arb/${name%|*}.bats"; change
+    LC_ALL=C part
+    echo "$name: $(suites_run): $(gd scripts) $stderr"
+    [ "$(calls bats | grep -ac '^tests/arb/')" -eq 3 ]
+    [[ "$(suites_run)" == *"tests/arb/${name%|*}.bats"* ]]
+    [[ "$(gd scripts)" == *"selected every suite, because the name of one is not plain" ]]
+    rm "$WORK/tests/arb/${name%|*}.bats"
+  done
+}
+
+@test "part gate uses the selector it started with" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Installed while the gate runs: one that leaves the failing suite out.
+  echo "echo '{\"mode\":\"some\",\"reason\":\"r\",\"suites\":[\"tests/arb/b.bats\"]}'" > "$T/new.sh"
+  GO_BUILD_HOOK="cp '$T/new.sh' '$LIB/shell-suites.sh'" part
+  cmp "$T/new.sh" "$LIB/shell-suites.sh"
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  # Installed while the gate copies it: what it has is not the selector.
+  stub cp '"'"$T"'/bin/cp" "$@" || exit 1
+case "$2" in */tmp.*/shell-suites.sh) "'"$T"'/bin/cp" "'"$T"'/new.sh" "$2" ;; esac'
+  cp "$BATS_TEST_DIRNAME/../../scripts/arb/lib/shell-suites.sh" "$LIB/shell-suites.sh"
+  part
+  [ "$(suites_run)" = "tests/arb/a.bats tests/arb/b.bats samples/s/c_test.sh" ]
+}
+
+@test "part gate reports a selection of any length" {
+  shell_fixture
+  cp -R "$LIB" "$T/lib"
+  LIB="$T/lib"
+  # Longer than one argument of a command may be (128 KiB).
+  cat > "$LIB/shell-suites.sh" <<'S'
+printf '{"mode":"some","reason":"%s","suites":["tests/arb/a.bats"]}' "$(head -c 140000 /dev/zero | tr '\0' r)"
+S
+  part
+  [ "$status" -eq 0 ]
+  [ "$(suites_run)" = tests/arb/a.bats ]
+  [[ "$(gd scripts)" == *"rrr: tests/arb/a.bats" ]]
 }

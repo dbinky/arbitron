@@ -1,5 +1,8 @@
 # Shared checks for plugin skill files (plugin/skills/*/SKILL.md).
 
+# Empties a passed test's directory (a default teardown).
+. "${BASH_SOURCE[0]%/*}/clean-tmp.bash"
+
 # skill_front_matter <file> <key>: print the value of <key> from the YAML
 # front matter between the first two --- lines. Fails if the front matter or
 # the key is missing.
