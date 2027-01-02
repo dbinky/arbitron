@@ -41,6 +41,10 @@ func (s StepIdentity) Valid() bool {
 // no (valid) identity on its context: there is never a silent unplaced run.
 var ErrMissingStepIdentity = errors.New("engine: dispatched operation has no step identity")
 
+// ErrRegistrationWaitReleased reports that shutdown released a dispatch waiting
+// for this boot's first successful runner registration.
+var ErrRegistrationWaitReleased = errors.New("engine: registration wait released for shutdown")
+
 type stepIdentityKey struct{}
 
 // ContextWithStepIdentity attaches id to ctx (precedent: ContextWithInstanceID).

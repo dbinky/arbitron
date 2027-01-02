@@ -118,7 +118,8 @@ func TestUsabilityClaudeRestrictionsRoot(t *testing.T) {
 				_, _, err := ds.profileSvc.Create(ctx, provider.Profile{Alias: "worker", Kind: route.kind, Backend: route.backend, Model: model, AllowedTools: []string{"Read"}})
 				require.NoError(t, err)
 				setAnnouncementDestination(t, ctx, ds, "https://teams.example.test/claude?token=private-setting")
-				require.NoError(t, ds.Start(ctx))
+				settleRunnerInventoryForTest(t, ds)
+				require.NoError(t, startLifecycleRoot(ctx, ds))
 				rootTicker(t, intervals)
 				if initial != "exact" {
 					assert.Empty(t, receiver.cards(model))

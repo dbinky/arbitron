@@ -230,14 +230,45 @@ var (
 	svHidRun = uuid.New()
 )
 
+type svRegistration struct {
+	mu        sync.Mutex
+	attemptMu sync.Mutex
+	status    RegistrationStatus
+	first     chan struct{}
+}
+
+func newSVRegistration(status RegistrationStatus) *svRegistration {
+	return &svRegistration{status: status, first: make(chan struct{})}
+}
+
+func (r *svRegistration) Status() RegistrationStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
+}
+
+func (r *svRegistration) FirstSuccess() <-chan struct{} { return r.first }
+
+func (r *svRegistration) set(status RegistrationStatus) {
+	r.mu.Lock()
+	r.status = status
+	r.mu.Unlock()
+}
+
+func (r *svRegistration) blockAttempt() func() {
+	r.attemptMu.Lock()
+	return r.attemptMu.Unlock
+}
+
 type svFixture struct {
-	reg      *svRegistry
-	ledger   *svLedger
-	events   *svEventLog
-	audit    *svAudit
-	prober   *svProber
-	notifier *PoolNotifier
-	svc      *Service
+	reg          *svRegistry
+	ledger       *svLedger
+	events       *svEventLog
+	audit        *svAudit
+	prober       *svProber
+	notifier     *PoolNotifier
+	registration *svRegistration
+	svc          *Service
 }
 
 func newSVFixture(t *testing.T) *svFixture {
@@ -268,9 +299,11 @@ func newSVFixture(t *testing.T) *svFixture {
 		Registry: f.reg, Probers: map[CredentialKind]SourceProber{CredAnthropicSubscription: f.prober},
 		Confirm: svNoConfirm{}, Alerts: svNoAlerts{}, Events: rec, Notifier: f.notifier, Clock: now, Interval: time.Minute,
 	})
+	f.registration = newSVRegistration(RegistrationStatus{State: RegistrationPending, Since: now()})
 	f.svc = NewService(ServiceDeps{
 		Registry: f.reg, Ledger: f.ledger, Events: f.events, Recorder: rec, Audit: f.audit,
 		Visibility: svVisibility{svVisRun: true}, Monitor: mon, Notifier: f.notifier, Clock: now,
+		Registration: f.registration,
 	})
 	return f
 }
@@ -281,10 +314,11 @@ func svCtx(role identity.Role) context.Context {
 
 func TestService_ListAnyAuthenticatedUser(t *testing.T) {
 	f := newSVFixture(t)
-	views, err := f.svc.List(svCtx(identity.RoleUser))
+	list, err := f.svc.List(svCtx(identity.RoleUser))
 	require.NoError(t, err)
-	require.Len(t, views, 1)
-	v := views[0]
+	require.Len(t, list.Runners, 1)
+	assert.Equal(t, RegistrationPending, list.Registration.State)
+	v := list.Runners[0]
 	assert.Equal(t, BuiltInRunnerID, v.Runner.ID)
 	assert.Equal(t, 2, v.SlotsUsed)
 	assert.Equal(t, 1, v.Queued, "only slot waits served by this runner count as queued here")
@@ -435,5 +469,78 @@ func TestNewService_PanicsOnMissingDeps(t *testing.T) {
 		d := ok
 		mut(&d)
 		assert.Panics(t, func() { NewService(d) }, name)
+	}
+}
+
+func TestServiceRegistrationStatus(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }
+
+	t.Run("empty inventory and authentication", func(t *testing.T) {
+		f := newSVFixture(t)
+		f.reg.runners = map[RunnerID]Runner{}
+		f.reg.sources = map[SourceID]Source{}
+		f.reg.slots = map[RunnerID]int{}
+		since := now()
+		f.registration.set(RegistrationStatus{State: RegistrationPending, Since: since})
+
+		list, err := f.svc.List(svCtx(identity.RoleUser))
+		require.NoError(t, err)
+		assert.Empty(t, list.Runners)
+		assert.Equal(t, RegistrationStatus{State: RegistrationPending, Since: since}, list.Registration)
+
+		_, err = f.svc.List(context.Background())
+		assert.ErrorIs(t, err, identity.ErrUnauthenticated)
+		_, err = f.svc.Get(context.Background(), BuiltInRunnerID)
+		assert.ErrorIs(t, err, identity.ErrUnauthenticated)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status RegistrationStatus
+	}{
+		{"pending", RegistrationStatus{State: RegistrationPending, Since: now()}},
+		{"failing", RegistrationStatus{State: RegistrationFailing, LastError: "could not register the built-in runner", Since: now()}},
+		{"ready", RegistrationStatus{State: RegistrationReady, Since: now()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSVFixture(t)
+			f.reg.runners["laptop"] = Runner{ID: "laptop", Name: "laptop", Liveness: LivenessOffline}
+			f.registration.set(tc.status)
+
+			// A blocked registration attempt is independent of short-lived reads.
+			unblock := f.registration.blockAttempt()
+			defer unblock()
+			ctx, cancel := context.WithTimeout(svCtx(identity.RoleUser), 200*time.Millisecond)
+			defer cancel()
+			list, err := f.svc.List(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.status, list.Registration)
+			require.Len(t, list.Runners, 2)
+			assert.Equal(t, BuiltInRunnerID, list.Runners[0].Runner.ID, "built-in remains first")
+			assert.Equal(t, RunnerID("laptop"), list.Runners[1].Runner.ID)
+
+			detail, err := f.svc.Get(ctx, BuiltInRunnerID)
+			require.NoError(t, err)
+			require.NotNil(t, detail.Registration)
+			assert.Equal(t, tc.status, *detail.Registration)
+			// Hidden assignment assertions are unchanged.
+			require.Len(t, detail.Assignments, 2)
+			assert.True(t, detail.Assignments[1].Hidden)
+
+			remote, err := f.svc.Get(ctx, "laptop")
+			require.NoError(t, err)
+			assert.Nil(t, remote.Registration, "registration belongs to the built-in runner")
+
+			_, err = f.svc.Get(ctx, "missing-remote")
+			require.ErrorIs(t, err, ErrRunnerNotFound)
+			var regErr *RunnerRegistrationError
+			assert.False(t, errors.As(err, &regErr), "an unrelated missing remote runner does not carry registration")
+
+			delete(f.reg.runners, BuiltInRunnerID)
+			_, err = f.svc.Get(ctx, BuiltInRunnerID)
+			require.ErrorIs(t, err, ErrRunnerNotFound)
+			require.True(t, errors.As(err, &regErr))
+			assert.Equal(t, tc.status, regErr.Status)
+		})
 	}
 }

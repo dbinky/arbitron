@@ -91,8 +91,10 @@ func (c *DispatchConfirmer) Confirm(ctx context.Context, s runner.Source) error 
 	if err := os.MkdirAll(c.workDir, 0o700); err != nil {
 		return fmt.Errorf("probe: confirmation work dir: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	caller := ctx
+	dispatchCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	ctx = runner.WithOperationCaller(dispatchCtx, caller)
 	id := engine.StepIdentity{
 		RunID: uuid.NewSHA1(confirmNamespace, []byte(s.ID)), NodeID: "probe:" + string(s.ID),
 		InvocationID: uuid.New(), OperationID: "probe/confirm", Kind: engine.OperationProbe, Attempt: 1,
@@ -103,7 +105,8 @@ func (c *DispatchConfirmer) Confirm(ctx context.Context, s runner.Source) error 
 		Op: runner.OpConfirm, Affinity: runner.AffinityNone, RunID: id.RunID,
 		PinnedRunner: s.RunnerID, RequiredSource: s.ID, RequireExecutedModel: true,
 	}
-	out, err := d.Dispatch(ctx, req, runner.StepJob{Op: runner.OpConfirm, Binding: b, Confirmation: &runner.ConfirmationRequest{WorkDir: c.workDir}})
+	out, err := d.Dispatch(ctx, req, runner.StepJob{Op: runner.OpConfirm, Binding: b, Confirmation: &runner.ConfirmationRequest{WorkDir: c.workDir},
+		RegistrationTimeout: c.timeout, OperationTimeout: c.timeout})
 	if err != nil {
 		return err
 	}

@@ -102,9 +102,9 @@ func TestServiceDrain_AdminOnlyAuditedAndShownOnRunnerGet(t *testing.T) {
 	assert.Equal(t, []string{audit.ActionRunnerDrain + " mac-1", audit.ActionRunnerDrain + " mac-1"}, aud.got,
 		"every call is audited; refused calls are not")
 
-	views, err := svc.List(asRole(identity.RoleUser))
+	list, err := svc.List(asRole(identity.RoleUser))
 	require.NoError(t, err)
-	for _, v := range views {
+	for _, v := range list.Runners {
 		if v.Runner.ID == "mac-1" {
 			require.NotNil(t, v.Drain)
 			assert.True(t, v.Drain.Complete)
@@ -131,9 +131,9 @@ func TestServiceDrain_BlockersHideRunsTheCallerCannotView(t *testing.T) {
 	require.NotNil(t, detail.Drain)
 	require.Len(t, detail.Drain.Blocked, 1)
 	assert.Nil(t, detail.Drain.Blocked[0].RunID)
-	views, err := svc.List(asRole(identity.RoleUser))
+	list, err := svc.List(asRole(identity.RoleUser))
 	require.NoError(t, err)
-	for _, view := range views {
+	for _, view := range list.Runners {
 		if view.Runner.ID == "mac-1" {
 			require.NotNil(t, view.Drain)
 			require.Len(t, view.Drain.Blocked, 1)

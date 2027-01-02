@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"errors"
+
 	gomcp "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/arbitron/arbitron/adapter/apimap"
+	"github.com/arbitron/arbitron/domain/runner"
 )
 
 // providerToolError is the single failure path of the connection, discovery,
@@ -13,6 +16,9 @@ import (
 // never logged: provider chains can carry credential URLs and api keys, so
 // this deliberately does not reuse ToolError or classifiedToolError.
 func providerToolError(err error, message string) *gomcp.CallToolResult {
+	if errors.Is(err, runner.ErrRunnerInventoryNotReady) {
+		return ToolErrorCode("UNAVAILABLE", "runner inventory not ready")
+	}
 	class := apimap.Classify(err)
 	if class.Status >= 500 {
 		return ToolErrorCode(class.Code, sanitizedInternalMessage)

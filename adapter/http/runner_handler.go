@@ -15,7 +15,7 @@ import (
 
 // RunnerService is the pool service surface (*runner.Service satisfies it).
 type RunnerService interface {
-	List(ctx context.Context) ([]runner.RunnerView, error)
+	List(ctx context.Context) (runner.RunnerList, error)
 	Get(ctx context.Context, id runner.RunnerID) (runner.RunnerDetail, error)
 	Events(ctx context.Context, limit int) ([]runner.PoolEvent, error)
 	Update(ctx context.Context, id runner.RunnerID, p runner.RunnerConfigPatch) (runner.Runner, error)
@@ -44,16 +44,19 @@ type updateRunnerRequest struct {
 }
 
 func (h *RunnerHandler) List(w http.ResponseWriter, r *http.Request) {
-	views, err := h.svc.List(r.Context())
+	list, err := h.svc.List(r.Context())
 	if err != nil {
 		writeRunnerError(w, err)
 		return
 	}
-	out := make([]runnerViewResponse, 0, len(views))
-	for _, v := range views {
+	out := make([]runnerViewResponse, 0, len(list.Runners))
+	for _, v := range list.Runners {
 		out = append(out, toRunnerViewResponse(v))
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"runners": out})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"runners":      out,
+		"registration": toRunnerRegistrationResponse(list.Registration),
+	})
 }
 
 func (h *RunnerHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +177,18 @@ func runnerParam(w http.ResponseWriter, r *http.Request, name string) (string, b
 }
 
 func writeRunnerError(w http.ResponseWriter, err error) {
+	var regErr *runner.RunnerRegistrationError
+	if errors.As(err, &regErr) {
+		WriteJSON(w, http.StatusNotFound, map[string]any{
+			"error":        "runner not found",
+			"code":         "NOT_FOUND",
+			"registration": toRunnerRegistrationResponse(regErr.Status),
+		})
+		return
+	}
 	switch {
+	case errors.Is(err, runner.ErrRunnerInventoryNotReady):
+		writeInventoryNotReady(w)
 	case errors.Is(err, identity.ErrUnauthenticated):
 		WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 	case errors.Is(err, identity.ErrForbidden):

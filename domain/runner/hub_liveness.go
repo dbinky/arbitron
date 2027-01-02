@@ -33,6 +33,9 @@ func (h *Hub) Start(ctx context.Context) {
 // online/suspect remote runner by the age of its last contact. Socket state
 // is irrelevant: only heartbeat/message gaps count.
 func (h *Hub) Tick(ctx context.Context) error {
+	if h.tickDone != nil {
+		defer h.tickDone()
+	}
 	now := h.now()
 	h.expireOffers(ctx, now)
 	runners, err := h.reg.ListRunners(ctx)

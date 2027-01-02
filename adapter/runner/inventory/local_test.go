@@ -80,3 +80,17 @@ func TestDetectLocal_ConnectionListErrorFails(t *testing.T) {
 	_, err = DetectLocal(context.Background(), Config{})
 	assert.ErrorIs(t, err, ErrNoConnectionLister)
 }
+
+func TestDetectLocal_ConnectionListErrorDistinctFromHarnessFailure(t *testing.T) {
+	r := binRunner{byBin: map[string][]string{"/opt/claude": {"2.1.330 (Claude Code)"}}}
+	in, err := DetectLocal(context.Background(), Config{
+		ClaudeBinary: "/opt/claude", Runner: r,
+		Connections: lister{err: errors.New("db")},
+		LookPath:    func(string) (string, error) { return "", errors.New("not found") },
+	})
+	var listErr *ConnectionListError
+	require.ErrorAs(t, err, &listErr)
+	assert.ErrorContains(t, err, "db")
+	require.NotNil(t, in.ClaudeCLI, "partial harness facts are returned with the connection-list failure")
+	assert.Equal(t, "2.1.330", in.ClaudeCLI.Version)
+}

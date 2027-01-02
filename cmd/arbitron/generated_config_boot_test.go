@@ -42,7 +42,8 @@ func bootRoot(t *testing.T, configPath string) *domainStack {
 	ds, err := initDomainWithModelDependencies(context.Background(), configPath, offlineModelDependencies())
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
-	require.NoError(t, ds.Start(context.Background()))
+	settleRunnerInventoryForTest(t, ds)
+	require.NoError(t, startLifecycleRoot(context.Background(), ds))
 	return ds
 }
 
@@ -103,7 +104,8 @@ func TestGeneratedDefaultConfigBootsAndRepairsPendingSeedRoot(t *testing.T) {
 	ds, err := initDomainWithModelDependencies(context.Background(), configPath, (&shippedCatalog{}).deps())
 	require.NoError(t, err)
 	t.Cleanup(func() { ds.Close(context.Background()) })
-	require.NoError(t, ds.Start(context.Background()))
+	settleRunnerInventoryForTest(t, ds)
+	require.NoError(t, startLifecycleRoot(context.Background(), ds))
 	generated, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	require.Contains(t, string(generated), `alias: "default-chat"`, "the boot used the generated config")

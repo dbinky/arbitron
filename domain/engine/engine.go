@@ -1379,6 +1379,13 @@ func (e *Engine) run(ctx context.Context, instanceID uuid.UUID) {
 		e.clearWalkerNode(ctx)
 
 		if execErr != nil {
+			if errors.Is(execErr, ErrRegistrationWaitReleased) {
+				// Shutdown released a registration wait. Leave the visit open and
+				// the run at this node for restart recovery; the persisted running
+				// admission still occupies capacity, so do not notify it free.
+				capacityFreed = true
+				return
+			}
 			var persistenceErr *stepPersistenceError
 			if errors.As(execErr, &persistenceErr) {
 				slog.Error("step persistence failed", "instanceID", instanceID, "nodeID", currentNodeID, "error", execErr)
@@ -1762,6 +1769,13 @@ func (e *Engine) executeWithRetry(ctx context.Context, instanceID uuid.UUID, nod
 		}
 		result, err := executor.Execute(attemptCtx, attemptNode, vars, wf.Name)
 		completedAt := time.Now()
+
+		if errors.Is(err, ErrRegistrationWaitReleased) {
+			// The registration wait was released for shutdown: leave the open
+			// visit for crash recovery without a failure execution, retry journal
+			// entry, completion receipt or diagnostic trace.
+			return nil, nil, inv.ID, nil, err
+		}
 
 		var nextTimeout int
 		timedOut := isNodeTimeout(ctx, attemptNode, err)

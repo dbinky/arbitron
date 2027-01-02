@@ -245,18 +245,25 @@ type domainStack struct {
 	memoryRunnerDir string
 	lifecycleMu     sync.Mutex
 	lifecycleCancel context.CancelFunc
+	lifecycleCtx    context.Context
 	startDone       chan struct{}
-	startErr        error
-	closed          bool
-	closeOnce       sync.Once
-	background      sync.WaitGroup
-	startWork       func(context.Context) error
+	readiness       *readinessState
+	readyStarted    bool
+	// admitOnMCPInitialized is set only by the standalone stdio entrypoint:
+	// its initialized notification admits the shared workers. In serve mode
+	// HTTP listener readiness is the admission boundary.
+	admitOnMCPInitialized bool
+	startErr              error
+	closed                bool
+	closeOnce             sync.Once
+	background            sync.WaitGroup
+	startWork             func(context.Context) error
 	// noAutomaticDiscovery is the stdio MCP entrypoint policy
 	// (disableAutomaticDiscovery): no refresh loop is registered.
 	noAutomaticDiscovery bool
-	// awaitInitialDiscovery makes Start also wait for the background loop's
-	// first cycle. Test seam only (defaultAwaitInitialDiscovery); never set in
-	// production.
+	// awaitInitialDiscovery is the test synchronization seam
+	// (defaultAwaitInitialDiscovery). Production Start and readiness never wait;
+	// test helpers await the immediate pass after explicit readiness admission.
 	awaitInitialDiscovery bool
 	modelStateCrypto      provider.Crypto
 	// modelFingerprint is the keyed (HMAC) fingerprint closure the execution
@@ -448,6 +455,9 @@ func (ds *domainStack) close(ctx context.Context) {
 	}
 	if ds.queueMgr != nil {
 		ds.queueMgr.Stop()
+	}
+	if ds.runners != nil && ds.runners.dispatcher != nil {
+		ds.runners.dispatcher.ReleaseRegistrationWaits()
 	}
 	if ds.eng != nil {
 		ds.eng.Shutdown()
@@ -696,6 +706,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 
 	for _, warning := range cfg.LoadWarnings {
 		logger.Warn(warning)
+	}
+	// Stack-owned transport admission, created before any dependency that
+	// consults it. It stays closed until the explicit transport boundary.
+	readiness := newReadinessState()
+	runnerClock := modelDeps.RunnerNow
+	if runnerClock == nil {
+		runnerClock = time.Now
 	}
 
 	// 2a. Take the database owner lock (DBLOCK-S1): a second arbitron process
@@ -1155,11 +1172,10 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		RunnerVersion: buildinfo.Version,
 		WorkspaceRoot: wsRoot,
 		Logger:        logger,
+		Clock:         runnerClock,
 	})
-	if err := sourceSync.Sync(ctx); err != nil {
-		return nil, fmt.Errorf("registering the built-in runner: %w", err)
-	}
-	connSvc := provider.NewConnectionService(newSyncingConnStore(connStore, sourceSync.Sync), profileRepo)
+	registration := newRunnerRegistrationWithClock(sourceSync.Sync, readiness, runnerClock)
+	connSvc := provider.NewConnectionService(newSyncingConnStore(connStore, registration.resync), profileRepo)
 
 	// 8e. Build the connection-existence checker for workflow validation over the
 	// loaded profiles + the connection store. It confirms a profile's non-empty
@@ -1245,7 +1261,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	builtinFactoryDeps.ClaudeChatConfig, builtinFactoryDeps.ClaudeAgentConfig = builtinChatCfg, builtinAgentCfg
 	builtinFactoryDeps.Runner = builtinExec
 	builtinFactory := providersadapter.NewFactory(builtinFactoryDeps)
-	modelDiscovery := provider.NewModelDiscoveryService(connStore, probeFactory, capabilityRules)
+	modelDiscovery := provider.NewModelDiscoveryService(admissionConnectionStore{ConnectionStore: connStore, admitted: readiness.Ready}, probeFactory, capabilityRules)
 
 	// 9r. Remote runners (Phase 1). The pool is assembled before the
 	// executors: its source alerts need the notification store and external
@@ -1354,8 +1370,13 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// The executing machine's process port; only the built-in runner calls it.
 	localProcess := process.NewSupervisedLocalProcessRunner(builtinSup)
 	runnerPool, err := newRunnerStack(runnerStackDeps{
-		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: sourceSync.Sync,
-		Factory: providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
+		Config: cfg.Runners, DB: db, Bus: bus, Registry: runnerRegistry, RefreshInventory: registration.syncOnce,
+		InventoryTicker: modelDeps.RunnerTicker,
+		MonitorTicker:   modelDeps.RunnerHealthTicker,
+		HubTickDone:     modelDeps.HubTickDone,
+		TransportReady:  readiness.Ready,
+		Registration:    registration,
+		Factory:         providerFactory, Streams: interactiveStreamSel, DefaultAgentBackend: cfg.LLM.DefaultAgentBackend,
 		BuiltinFactory: builtinFactory, BuiltinStreams: builtinStreamSel, Supervisor: builtinSup,
 		Process: localProcess, Homes: homeRepo, Leases: leases,
 		Probers: map[runner.CredentialKind]runner.SourceProber{
@@ -1364,17 +1385,19 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 			runner.CredLunaRoute:             runnerprobe.NewLunaRouteProber(connStore, probeFactory),
 		},
 		Confirmer:    runnerprobe.NewDispatchConfirmer(profileRepo, filepath.Join(wsRoot, ".runner-confirm"), 2*time.Minute),
+		LLMTimeout:   time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
 		ProbeCommits: adaptsqlite.NewProbeCommitRepo(db),
 		Alerts:       adaptnotif.NewSourceAlerts(notifRepo, externalNotifier, logger, time.Now),
 		Audit:        auditSvc,
 		Instances:    instanceRepo,
 		ServerRoot:   wsMgr.BasePath(), Logger: logger,
 		RequiredModels: profileClaudeModels{profiles: profileRepo, resolver: profileResolver},
-		Clock:          time.Now,
+		Clock:          runnerClock,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("building runner pool: %w", err)
 	}
+	runnerPool.registration = registration
 
 	// 9. Create all node executors and build the executor map. Model and
 	// process steps run through the runner pool's routed ports.
@@ -1439,7 +1462,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		Status: runnerPool.projector, Notifier: runnerPool.notifier,
 		Workspaces: wsMgr, Capabilities: capabilityRules, Clock: time.Now,
 		Supervisor: builtinSup, Sessions: sessionInventory, Audit: auditSvc,
-		BootID: bootID, Leases: leases,
+		BootID: bootID, Leases: leases, DrainTickDone: modelDeps.DrainTickDone,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wiring workspace mobility: %w", err)
@@ -1713,6 +1736,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		ProbeDir: probeDir, DB: db,
 		ProbeTimeout:   time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
 		FetchTransport: modelDeps.FetchTransport, Clock: modelDeps.Now, NewTicker: modelDeps.NewTicker,
+		RefreshAdmission: readiness.Ready, DiscoveryAdmission: readiness.Ready,
 	}
 	if modelDeps.AnnouncementTransport != nil {
 		// Replace HTTP I/O only; the URL guard keeps wrapping the transport.
@@ -1880,7 +1904,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	// the production os/exec probe (codex.Readiness); a 0 TTL uses the package
 	// default. Constructing it here (not per request) is what gives the cache its
 	// request-spanning lifetime.
-	backendHealthChecker := backendhealth.NewChecker(nil, 0, nil)
+	backendHealthChecker := backendhealth.NewChecker(modelDeps.Runner, 0, modelDeps.Now, readiness.Ready)
 
 	graphState := engine.NewGraphStateReader(eng, nodeExecRepo, groupRunRepo, instanceRepo)
 	// Share a bounded ancestry cache; authorize every forwarded source anew.
@@ -1958,6 +1982,7 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 		authMW:                authMW,
 		authHandler:           authHandler,
 		backendHealth:         backendHealthChecker,
+		readiness:             readiness,
 		graphState:            graphState,
 		awaitInitialDiscovery: defaultAwaitInitialDiscovery,
 		subtreeEvents:         subtreeEvents,
@@ -2012,30 +2037,68 @@ func initDomainWithModelDependencies(ctx context.Context, configPath string, mod
 	return ds, nil
 }
 
-func runServe(cmd *cobra.Command, _ []string) error {
-	ctx := cmd.Context()
+// serveRuntimeOptions carries test-only seams through the production serve
+// path. runServe leaves them nil; the counts and listener hooks are exercised
+// in-process by the startup root tests.
+type serveRuntimeOptions struct {
+	beforeServe func(context.Context)
+	onStack     func(*domainStack)
+	stdioIn     *os.File
+	stdioOut    *os.File
+}
 
-	configPath, err := configPathFromCmd(cmd)
-	if err != nil {
-		return err
-	}
-	ds, err := initDomain(ctx, configPath)
-	if err != nil {
+func runServe(cmd *cobra.Command, _ []string) error {
+	ds, canceled, err := assembleServeStack(cmd, ModelDependencies{})
+	if err != nil || canceled {
 		return err
 	}
 	defer ds.Close(context.Background())
-	if err := ds.Start(ctx); err != nil {
-		// Shutdown requested while starting (signal or service stop) is a clean
-		// exit, the same as one requested while serving.
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			return nil
-		}
+	mcpSrv := newMCPServer(ds)
+	return serveStack(cmd, ds, mcpSrv, serveRuntimeOptions{})
+}
+
+func runServeWith(cmd *cobra.Command, modelDeps ModelDependencies, opts serveRuntimeOptions) error {
+	ds, canceled, err := assembleServeStack(cmd, modelDeps)
+	if err != nil || canceled {
 		return err
 	}
-
-	// 15. Create the MCP server (mounted at /mcp on the HTTP router) and
-	// the full API router with embedded dashboard.
+	defer ds.Close(context.Background())
+	if opts.onStack != nil {
+		opts.onStack(ds)
+	}
 	mcpSrv := newMCPServer(ds)
+	return serveStack(cmd, ds, mcpSrv, opts)
+}
+
+// assembleServeStack builds and starts the serving stack. A cancellation while
+// starting is a clean exit; the stack is closed on every failed or cancelled
+// start before it is returned.
+func assembleServeStack(cmd *cobra.Command, modelDeps ModelDependencies) (*domainStack, bool, error) {
+	ctx := cmd.Context()
+	configPath, err := configPathFromCmd(cmd)
+	if err != nil {
+		return nil, false, err
+	}
+	ds, err := initDomainWithModelDependencies(ctx, configPath, modelDeps)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := ds.Start(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			ds.Close(context.Background())
+			return nil, true, nil
+		}
+		ds.Close(context.Background())
+		return nil, false, err
+	}
+	return ds, false, nil
+}
+
+// serveStack runs the stopped serving lifecycle around an already started
+// stack and its MCP server: router, optional stdio transport, TLS/listener
+// readiness admission, and graceful shutdown.
+func serveStack(cmd *cobra.Command, ds *domainStack, mcpSrv *adaptmcp.Server, opts serveRuntimeOptions) error {
+	ctx := cmd.Context()
 
 	routerDeps := ds.httpDeps()
 	routerDeps.DashboardHandler = dashboard.Handler()
@@ -2098,7 +2161,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 				ds.logger.Error("MCP stdio identity unavailable", "error", err)
 				return
 			}
-			if err := mcpSrv.ServeStdio(stdioCtx); err != nil && mcpCtx.Err() == nil {
+			if opts.stdioIn != nil && opts.stdioOut != nil {
+				err = mcpSrv.Listen(stdioCtx, opts.stdioIn, opts.stdioOut)
+			} else {
+				err = mcpSrv.ServeStdio(stdioCtx)
+			}
+			if err != nil && mcpCtx.Err() == nil {
 				ds.logger.Error("MCP stdio server error", "error", err)
 			}
 		}()
@@ -2128,7 +2196,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// passed-in context is the serve context; on Windows under the SCM it is
 	// cancelled when a Stop/Shutdown control request arrives.
 	serveFn := func(serveCtx context.Context) error {
-		return serveHTTP(serveCtx, ds.logger, srv, challengeSrv, stop)
+		return serveHTTPWithOptions(serveCtx, ds.logger, srv, challengeSrv, stop, serveHTTPOptions{
+			beforeServe: opts.beforeServe,
+			onReady: func() {
+				ds.startReadyWorkers(ds.lifecycleContext())
+			},
+		})
 	}
 
 	// On Windows, when started by the Service Control Manager, dispatch through
@@ -2172,7 +2245,31 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 func newMCPServer(ds *domainStack) *adaptmcp.Server {
 	srv := adaptmcp.NewServerWithDeps("arbitron", buildinfo.Version, ds.mcpDeps())
 	adaptmcp.RegisterAllTools(srv)
+	// The standalone stdio initialized notification is its readiness boundary.
+	// Serve mode leaves admitOnMCPInitialized false and admits on HTTP listener
+	// readiness instead. The callback only signals admission; workers run under
+	// the root lifecycle context, not this notification's context.
+	srv.OnInitialized(func() {
+		if ds != nil && ds.admitOnMCPInitialized {
+			ds.startReadyWorkers(ds.lifecycleContext())
+		}
+	})
 	return srv
+}
+
+// admissionConnectionStore exposes a readiness-checked Get delegate to model
+// discovery only. The normal connection store stays passive for startup,
+// registry, validation and every other read.
+type admissionConnectionStore struct {
+	provider.ConnectionStore
+	admitted func() bool
+}
+
+func (s admissionConnectionStore) Get(ctx context.Context, name string) (provider.Connection, error) {
+	if s.admitted != nil && !s.admitted() {
+		return provider.Connection{}, runner.ErrRunnerInventoryNotReady
+	}
+	return s.ConnectionStore.Get(ctx, name)
 }
 
 // startMCPStack is the stdio MCP initialization: the stack is built, the
@@ -2186,6 +2283,7 @@ func startMCPStack(ctx context.Context, configPath string, deps ModelDependencie
 		return nil, err
 	}
 	ds.disableAutomaticDiscovery()
+	ds.admitOnMCPInitialized = true
 	if err := ds.Start(ctx); err != nil {
 		ds.Close(context.Background())
 		return nil, err

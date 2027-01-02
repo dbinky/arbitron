@@ -34,6 +34,9 @@ type Checker struct {
 	runner claudecli.CommandRunner
 	ttl    time.Duration
 	now    func() time.Time
+	// admitted is the optional one-way transport-readiness predicate. Nil (or
+	// no predicate supplied) preserves the historical always-admitted behavior.
+	admitted func() bool
 
 	mu        sync.RWMutex
 	verdict   []config.RedactedBackend
@@ -45,14 +48,18 @@ type Checker struct {
 // (nil falls back to the shared production os/exec runner via codex.Readiness).
 // ttl is the cache lifetime (<=0 uses defaultTTL). now is the clock (nil uses
 // time.Now); it is injectable so the TTL behavior is hermetically testable.
-func NewChecker(runner claudecli.CommandRunner, ttl time.Duration, now func() time.Time) *Checker {
+func NewChecker(runner claudecli.CommandRunner, ttl time.Duration, now func() time.Time, admission ...func() bool) *Checker {
 	if ttl <= 0 {
 		ttl = defaultTTL
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Checker{runner: runner, ttl: ttl, now: now}
+	var admitted func() bool
+	if len(admission) > 0 {
+		admitted = admission[0]
+	}
+	return &Checker{runner: runner, ttl: ttl, now: now, admitted: admitted}
 }
 
 // Backends returns the backend-scoped health entries, served from the TTL cache.
@@ -62,6 +69,12 @@ func NewChecker(runner claudecli.CommandRunner, ttl time.Duration, now func() ti
 // It is BEST-EFFORT, identical to the package-level Backends: a probe that
 // genuinely faults drops the entry rather than breaking the whole read.
 func (c *Checker) Backends(ctx context.Context) []config.RedactedBackend {
+	// Transport admission is checked before reading or populating the TTL
+	// cache: while closed, return the complete unchecked entry set with no
+	// probing, no lock and no wait on registration. Never cache this result.
+	if c.admitted != nil && !c.admitted() {
+		return UncheckedBackends()
+	}
 	// Fast path: a valid cached verdict under a read lock (read-heavy workload).
 	c.mu.RLock()
 	if c.populated && c.now().Before(c.expiresAt) {
