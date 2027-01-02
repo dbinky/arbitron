@@ -17,7 +17,7 @@ setup() {
 # their names as written; "T <name>" starts a test.
 inner() {
   { printf 'load "$HELPERS"\n'; sed 's/^T /@test /'; } > "$BATS_TEST_TMPDIR/s.bats"
-  run env -u BATS_TEST_NAME_PREFIX -u BATS_NO_PARALLELIZE_ACROSS_FILES TMPDIR="$BATS_TEST_TMPDIR/run" bats --jobs 1 "$@" "$BATS_TEST_TMPDIR/s.bats"
+  run env -u BATS_TEST_NAME_PREFIX -u BATS_NO_PARALLELIZE_ACROSS_FILES -u BATS_TEST_TIMEOUT TMPDIR="$BATS_TEST_TMPDIR/run" bats --jobs 1 "$@" "$BATS_TEST_TMPDIR/s.bats"
 }
 
 @test "a passed test's files are gone during the run, unless bats was told to keep them; a failed, interrupted or timed-out test's stay" {
