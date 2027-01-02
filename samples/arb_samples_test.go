@@ -357,6 +357,7 @@ func TestARBSamples_Root(t *testing.T) {
 			"tamper-gate.sh":    `sh "$HERE/tamper-gate.sh" in gates.sh`,
 			"gate-container.sh": `RUNNER="$HERE/gate-container.sh" in gates.sh`,
 			"gate-reaper.sh":    `sh "$HERE/gate-reaper.sh" in gates.sh`,
+			"shell-suites.sh":   `sh "$HERE/shell-suites.sh" in gates.sh`,
 			"gate-seccomp.json": `SECCOMP="$HERE/gate-seccomp.json" in gate-container.sh`,
 		}
 		got := map[string]bool{}
