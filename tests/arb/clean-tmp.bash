@@ -2,7 +2,7 @@
 # take hundreds of thousands of inodes. helpers.bash and plugin_skill.bash load
 # this file, so that a suite empties a test's directory as soon as it passes (or
 # skips). A suite with a teardown of its own calls clean_test_tmp as its last
-# line.
+# line. A few large suites of tests/ops and samples/ load this file too.
 
 # clean_test_tmp: delete what is inside this test's directory. It keeps the
 # files of a failed test (BATS_TEST_COMPLETED is empty then) and of a run with
