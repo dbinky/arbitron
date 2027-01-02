@@ -333,3 +333,116 @@ has() {
     'redaction-check.sh --require-denylist --denylist "$denylist" --files'
   has "$text" 'redaction-check.sh --require-denylist --denylist "$denylist" --diff <base> --head <head> -- <ledger-path>'
 }
+
+# fake_library: a project with two bundled sources, a stub arb that serves the
+# files under $served, and $verify set to the skill's own verification block.
+fake_library() {
+  verify="$(section "Project lib" | awk '/^```/ { if (in_sh && block ~ /for f in /) printf "%s", block; in_sh = ($0 == "```sh"); block = ""; next } in_sh { block = block $0 "\n" }')"
+  [ -n "$verify" ]
+  served="$BATS_TEST_TMPDIR/served"
+  mkdir -p "$BATS_TEST_TMPDIR/bin" "$served/arb" "$BATS_TEST_TMPDIR/src/scripts/arb/lib"
+  cat > "$BATS_TEST_TMPDIR/bin/arb" <<'STUB'
+#!/bin/sh
+# arb workflow files read @lib <path> --scope private
+[ -f "$SERVED/$5" ] || exit 1
+jq -Rs '{content: .}' "$SERVED/$5"
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/arb"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH" SERVED="$served"
+  cd "$BATS_TEST_TMPDIR/src"
+  for n in a.sh b.sh; do
+    printf 'echo %s\n' "$n" > "scripts/arb/lib/$n"
+    cp "scripts/arb/lib/$n" "$served/arb/$n"
+  done
+}
+
+@test "the adopt library verification passes when every installed file matches" {
+  fake_library
+  run bash -c "$verify"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"missing or different"* ]]
+}
+
+@test "the adopt library verification fails on a missing installed file" {
+  fake_library
+  rm "$served/arb/a.sh"
+  run bash -c "$verify"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"missing or different: scripts/arb/lib/a.sh"* ]]
+}
+
+@test "the adopt library verification fails on a different installed file" {
+  fake_library
+  # Only a trailing newline differs, in the last file.
+  printf 'echo b.sh\n\n' > "$served/arb/b.sh"
+  run bash -c "$verify"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"missing or different: scripts/arb/lib/b.sh"* ]]
+}
+
+@test "the adopt library verification fails outside an Arbitron checkout" {
+  fake_library
+  rm -r scripts
+  run bash -c "$verify"
+  echo "$output"
+  [ "$status" -ne 0 ]
+}
+
+@test "the adopt redaction scans fail when the chosen denylist is missing" {
+  diff_scan="$(grep -E '^scripts/ops/redaction-check.sh .*--diff ' plugin/skills/adopt/SKILL.md)"
+  [ -n "$diff_scan" ]
+  adopted_project
+  git init -q
+  echo "ordinary prose" > docs/decisions/0001.md
+  git add -A
+  git -c user.name=t -c user.email=t@example.com commit -qm base
+  # An override that names no file must not fall back to the default list.
+  export ARB_REDACT_DENYLIST="$BATS_TEST_TMPDIR/absent"
+  eval "$select_denylist"
+  export denylist
+  diff_scan="${diff_scan//<base>/HEAD}"
+  diff_scan="${diff_scan//<head>/HEAD}"
+  diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
+  for command in "$scan" "$diff_scan"; do
+    run bash -c "$command"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"redaction-check: clean"* ]]
+  done
+}
+
+@test "the adopt outgoing scan fails when the publication base does not exist" {
+  diff_scan="$(grep -E '^scripts/ops/redaction-check.sh .*--diff ' plugin/skills/adopt/SKILL.md)"
+  [ -n "$diff_scan" ]
+  adopted_project
+  unset ARB_REDACT_DENYLIST
+  eval "$select_denylist"
+  export denylist
+  git init -q
+  git -c user.name=t -c user.email=t@example.com commit -qm base --allow-empty
+  diff_scan="${diff_scan//<base>/no-such-ref}"
+  diff_scan="${diff_scan//<head>/HEAD}"
+  diff_scan="${diff_scan//<ledger-path>.../docs\/decisions}"
+  run bash -c "$diff_scan"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"redaction-check: clean"* ]]
+}
+
+@test "the adopt denylist preparation keeps existing entries and fails when it cannot write" {
+  prepare="$(grep -E '^mkdir -p "\$\(dirname "\$denylist"\)"' plugin/skills/adopt/SKILL.md)"
+  [ -n "$prepare" ]
+  export denylist="$BATS_TEST_TMPDIR/new dir/list"
+  bash -euc "$prepare"
+  [ -f "$denylist" ]
+  echo "kept" > "$denylist"
+  bash -euc "$prepare"
+  [ "$(cat "$denylist")" = "kept" ]
+  # The parent of the list is a file.
+  export denylist="$BATS_TEST_TMPDIR/new dir/list/under"
+  run bash -c "$prepare"
+  [ "$status" -ne 0 ]
+}

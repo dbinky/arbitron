@@ -106,10 +106,10 @@ Read every bundled file that way, as `arb/<file>`, and compare the returned
 `content` with its source. This fails on a missing or different file:
 
 ```sh
-for f in scripts/arb/lib/*; do
+(for f in scripts/arb/lib/*; do
   arb workflow files read @lib "arb/${f##*/}" --scope private |
-    jq -j .content | cmp - "$f" || { echo "missing or different: $f"; break; }
-done
+    jq -j .content | cmp - "$f" || { echo "missing or different: $f"; exit 1; }
+done)
 ```
 
 If the install or the verification fails, stop: write nothing further.
