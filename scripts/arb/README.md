@@ -179,6 +179,18 @@ batches of 20 runs of that test alone, in the gate container under the test
 semaphore: at the base at least one run must fail, and at the fixed head all 20
 must pass.
 
+For a Go root only, a flake that shows under suite load also counts (decision
+0218). When the base batch is complete and all 20 runs pass, `repro-check.sh`
+still judges the base red if a trusted gate recorded that exact test as flaky
+(failed, then passed alone) within the last 14 days. The record is a gate
+`summary.json` under the trusted root, of any run and commit, written by the
+gate container and not reused; its `flaky` entry is `<module>/<dir> <Name>`,
+with ` (race)` added for a `race: true` plan. The red verdict says which proof
+it used (`evidence: "repeat"` or `"gate_record"`). Everything else is
+unchanged: both batches must still run and be complete, the base must be the
+base, and the fixed head must pass 20 of 20. A Bats root still needs a failing
+base run.
+
 A Bats root follows the ordinary Bats rules: a plain title, a path
 `entry_point`, and both the entry point and the suite inside `scope_paths`. The
 suite must be a regular file that declares the exact title once at the base; at
