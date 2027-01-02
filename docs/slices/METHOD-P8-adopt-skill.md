@@ -53,7 +53,7 @@ This slice runs only after the 0120 gate change is merged and live.
 
 ## Task 1: Test and write the skill and its files
 
-- [ ] In a new `tests/ops/redaction-check-self.bats`, add
+- [x] In a new `tests/ops/redaction-check-self.bats`, add
   `@test "the redaction check accepts its own source" {` which changes to
   the repository root (`$BATS_TEST_DIRNAME/../..`), points
   `ARB_REDACT_DENYLIST` at an empty file in `BATS_TEST_TMPDIR`, runs
@@ -61,7 +61,7 @@ This slice runs only after the 0120 gate change is merged and live.
   and asserts exit 0 and the clean verdict. Run this test alone before
   changing the source and confirm it fails with the three findings (two
   `ip`, one `home-path`).
-- [ ] In the same new ops suite add
+- [x] In the same new ops suite add
   `@test "the reworded redaction check detects exactly what the base did" {`.
   Extract the old script with
   `git show f8c42cb81b1f7cd2391aca3ae2ab0310b565c7e2:scripts/ops/redaction-check.sh`
@@ -104,7 +104,7 @@ This slice runs only after the 0120 gate change is merged and live.
   fixture values out of diagnostics and committed files; scan the new test
   file with the base script and require exit 0. Run the equivalence test
   before the edit and confirm it passes, establishing the reference corpus.
-- [ ] Reword only the three offending lines in `scripts/ops/redaction-check.sh`.
+- [x] Reword only the three offending lines in `scripts/ops/redaction-check.sh`.
   In the two comments near the IPv6 single-hextet check, describe the
   link-local and leading-double-colon examples in words, retaining the
   explanation of the digit and position conditions. In the `home-path`
@@ -112,11 +112,11 @@ This slice runs only after the 0120 gate change is merged and live.
   `[/]` (or `\x2f`) so the source contains no literal superuser home path.
   Keep the same match, boundaries, alternatives, exclusions and categories.
   Leave every other pattern and all script behavior intact.
-- [ ] Run `bats tests/ops/redaction-check-self.bats` and
+- [x] Run `bats tests/ops/redaction-check-self.bats` and
   `bats tests/ops/redaction-check.bats`; the new self-scan and equivalence
   tests pass and the existing suite passes with all its tests unchanged.
 
-- [ ] Add the root test `tests/arb/plugin-skill-adopt.bats:the adopt skill file loads and names the seven setup steps the template and the redaction check`
+- [x] Add the root test `tests/arb/plugin-skill-adopt.bats:the adopt skill file loads and names the seven setup steps the template and the redaction check`
   in a new file `tests/arb/plugin-skill-adopt.bats`, which `load`s
   `plugin_skill` and `cd`s to the repository root (`$BATS_TEST_DIRNAME/../..`):
   `@test "the adopt skill file loads and names the seven setup steps the template and the redaction check" {`
@@ -128,7 +128,7 @@ This slice runs only after the 0120 gate change is merged and live.
   `assert_has` for `methodology-template.md`, `redaction-check.sh`,
   `arb workflow list`, `arb connection list` and `arb profile list`;
   `assert_no_mcp_tool "$f"`.
-- [ ] In the same file, add
+- [x] In the same file, add
   `@test "the adopt template has one section for each section of the extensions page" {`
   (the `## ` headings of `plugin/skills/adopt/methodology-template.md`, in
   order, equal those of `docs/method/extensions.md`, and the template links
@@ -137,26 +137,26 @@ This slice runs only after the 0120 gate change is merged and live.
   (`cmp plugin/skills/adopt/redaction-check.sh scripts/ops/redaction-check.sh`
   succeeds and the copy is executable; on a `cmp` failure the diagnostic
   says to re-copy `scripts/ops/redaction-check.sh` into the plugin).
-- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` and confirm all three
+- [x] Run `bats tests/arb/plugin-skill-adopt.bats` and confirm all three
   tests fail.
 
-- [ ] Write `plugin/skills/adopt/methodology-template.md`: a title line, a
+- [x] Write `plugin/skills/adopt/methodology-template.md`: a title line, a
   sentence saying it defers to the method, then one `##` section per heading
   of `docs/method/extensions.md`, in order, each a short prompt for what the
   project writes there and a link to that section.
-- [ ] Copy the reworded `scripts/ops/redaction-check.sh` to
+- [x] Copy the reworded `scripts/ops/redaction-check.sh` to
   `plugin/skills/adopt/redaction-check.sh` byte for byte and keep it
   executable. The `cmp` test remains the drift guard for the portable copy.
   Run the pinned base checker over the reworded source, the portable copy
   and the new ops test file with the test denylist and require exit 0.
-- [ ] Write `plugin/skills/adopt/SKILL.md`: when to use it (a repository
+- [x] Write `plugin/skills/adopt/SKILL.md`: when to use it (a repository
   starting the method); the seven steps as `##` sections in the order above,
   with the commands each step runs; and the rule that it says what it will
   change on a server before changing it.
-- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` and
+- [x] Run `bats tests/arb/plugin-skill-adopt.bats` and
   `go test ./samples/ -count=1`; both pass.
 
-- [ ] Extend `tests/arb/plugin-skill-adopt.bats` with five tests which load
+- [x] Extend `tests/arb/plugin-skill-adopt.bats` with five tests which load
   `plugin/skills/adopt/SKILL.md` and check the contract below. Check the
   setup instructions in the relevant sections (and the single-host scope
   before the first `##` section), using fixed-string assertions and line
@@ -191,9 +191,9 @@ This slice runs only after the 0120 gate change is merged and live.
     lookup order, and the instruction to write the list at the selected
     path outside the checkout before scanning. Require both scan commands
     below, each with `--denylist "$denylist"` on the command itself.
-- [ ] Run the five new bats tests against the skill from the existing steps
+- [x] Run the five new bats tests against the skill from the existing steps
   and confirm each fails before making the refinements below.
-- [ ] At the top of `plugin/skills/adopt/SKILL.md`, before the seven setup
+- [x] At the top of `plugin/skills/adopt/SKILL.md`, before the seven setup
   sections, state the single-host scope: the Arbitron server, `arb` CLI,
   project checkout and agent doers are all on the same machine, with `arb`
   pointed at that server. Remote or multi-host adoption is out of scope;
@@ -206,7 +206,7 @@ This slice runs only after the 0120 gate change is merged and live.
   the same run-owner identity for the installer and all `arb` operations.
   All installations, checks and denylist work take place on this host;
   do not continue after a failed install or verification.
-- [ ] In Project lib, first run the bundled installer from the Arbitron
+- [x] In Project lib, first run the bundled installer from the Arbitron
   source checkout, `scripts/arb/install-lib.sh --base-url "$ARB_SERVER"`,
   so the trusted tools and API address are set up and the bundled library
   is installed into the run owner's private `@lib/arb/`. Verify the
@@ -222,7 +222,7 @@ This slice runs only after the 0120 gate change is merged and live.
   the project namespace must be distinct from `arb`. Use the run owner's
   private library throughout, never a shared-scope write or an effective
   read that could silently find a shared file.
-- [ ] In Starter workflows, name every adopted copy of an `ARB-*` sample
+- [x] In Starter workflows, name every adopted copy of an `ARB-*` sample
   `ARB-<project>-<role>` (for example `ARB-myproj-fix`), keeping `ARB-` at
   the start so the two-family rule (0086, `domain/provider/arb_family_snapshot.go`)
   and admission accounting (`scripts/arb/lib/arb-admission.sh`) still apply;
@@ -241,7 +241,7 @@ This slice runs only after the 0120 gate change is merged and live.
   and then run `arb workflow validate <name>` on that copy. Report and
   resolve validation findings as applicable, including re-validation
   after the Connections and profiles step for profiles still not runnable.
-- [ ] In Redaction check, prepare the project denylist on that same host,
+- [x] In Redaction check, prepare the project denylist on that same host,
   at the default location the checker will read: `$ARB_REDACT_DENYLIST`
   if set, otherwise `/etc/arbitron/redaction-denylist` if readable, otherwise
   `$HOME/.arbitron/redaction-denylist`, following the script's lookup order.
@@ -258,6 +258,6 @@ This slice runs only after the 0120 gate change is merged and live.
   project checkout, and require both scans to pass before publishing.
   The ledger's rule to scan PR text before publication also applies
   (with the same explicit denylist).
-- [ ] Run `bats tests/arb/plugin-skill-adopt.bats` (the five new tests and
+- [x] Run `bats tests/arb/plugin-skill-adopt.bats` (the five new tests and
   all three existing ones, including the unchanged root test name) and
   `go test ./samples/ -count=1`; both pass.
