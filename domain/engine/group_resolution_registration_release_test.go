@@ -34,6 +34,7 @@ type groupResolutionReleaseFixture struct {
 	sink       *mockExecutor
 	waitTrace  uuid.UUID
 	parentNode string
+	owner      uuid.UUID
 }
 
 func newGroupResolutionReleaseFixture(t *testing.T) *groupResolutionReleaseFixture {
@@ -104,7 +105,6 @@ func newGroupResolutionReleaseFixture(t *testing.T) *groupResolutionReleaseFixtu
 	eng.SetRetryProgressStore(commitRepo)
 	eng.SetGroupSupport(engine.GroupSupportResultsAndFiles)
 	eng.SetSpawnLinks(instances)
-	t.Cleanup(eng.Shutdown)
 
 	ids := fixedIdentityResolver{}
 	launcher := engine.NewGroupLauncher(f.groups, eng, eng, nil, nil, ids, eng, f.bus)
@@ -120,7 +120,7 @@ func newGroupResolutionReleaseFixture(t *testing.T) *groupResolutionReleaseFixtu
 		gatherFixture: f, db: db, instances: instances, nodes: nodes,
 		invRepo: invRepo, leases: leases, eng: eng, x: x, gatherer: gatherer, bridge: bridge, qm: qm,
 		agent: agent, notifier: notifier, sink: sink, waitTrace: waitTrace,
-		parentNode: nodeID,
+		parentNode: nodeID, owner: owner,
 	}
 }
 
@@ -225,7 +225,7 @@ func TestGroupResolutionRegistrationWaitReleasedLeavesParentRunning(t *testing.T
 				if joinedOK {
 					return
 				}
-				_ = fx.eng.Cancel(ctxAs(fx.parent.OwnerID), fx.parent.ID)
+				_ = fx.eng.Cancel(ctxAs(fx.owner), fx.parent.ID)
 				select {
 				case <-startJoin():
 				case <-time.After(5 * time.Second):
