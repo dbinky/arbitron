@@ -43,7 +43,7 @@ are changed together. The generated copy and source land in the same task.
 
 ## Task 1. Emit pre_merge_head on every successful init
 
-- [ ] Extend the existing root test `tests/arb/init.bats:resume merges the new target commits into the work branch`
+- [x] Extend the existing root test `tests/arb/init.bats:resume merges the new target commits into the work branch`
   in its single plain `@test` block with the same title and closing brace
   at column zero. Keep the existing divergent, non-conflicting local seed
   and bare origin fixture, saved branch head `old`, target tip `tip`, and
@@ -73,7 +73,7 @@ are changed together. The generated copy and source land in the same task.
   anchored title against the unchanged script. Observe each failing at
   the missing field assertion before editing the script. Keep all existing
   tests and their timeouts.
-- [ ] In `scripts/arb/lib/init.sh`, reuse the existing `PRE_HEAD="$HEAD_SHA"`
+- [x] In `scripts/arb/lib/init.sh`, reuse the existing `PRE_HEAD="$HEAD_SHA"`
   assignment where both init paths converge, before the conditional call
   to `merge_target`. Pass `PRE_HEAD` to the final `jq -n` as a string via
   `--arg` and add `pre_merge_head` to that JSON object. Document it next to
@@ -83,17 +83,17 @@ are changed together. The generated copy and source land in the same task.
   codes and stderr/empty-stdout failure paths. The additional field uses
   the pinned pre-merge commit already held by init; it needs no Git call,
   additional input, or persistent record.
-- [ ] Run `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`
+- [x] Run `bats --tap --filter '^resume merges the new target commits into the work branch$' tests/arb/init.bats`
   and require exactly one passing result. Run `bats tests/arb/init.bats`
   and `shellcheck scripts/arb/lib/init.sh`; require both green (0143).
   Record any baseline failure with a `NOTE:` line and preserve the
   existing tests, baselines and gate requirements.
-- [ ] Run `make arb-samples` from the repository root. Require the only
+- [x] Run `make arb-samples` from the repository root. Require the only
   generated diff to be `samples/_lib/arb/init.sh` and require
   `cmp scripts/arb/lib/init.sh samples/_lib/arb/init.sh` to succeed. Run
   `go test ./samples -run '^TestARBSamples_Root/drift$' -count=1` and
   require a pass. Commit the regenerated copy with its source under 0206.
-- [ ] Tick the completed plan steps and commit the task green. Verify
+- [x] Tick the completed plan steps and commit the task green. Verify
   that the task's committed diff is confined to the four declared
   scope paths. Leave whole-repository and race suites to the normal
   gate nodes (0196); require the normal ARB-slice gates, including wiring,
