@@ -17,29 +17,34 @@ setup() {
 # their names as written; "T <name>" starts a test.
 inner() {
   { printf 'load "$HELPERS"\n'; sed 's/^T /@test /'; } > "$BATS_TEST_TMPDIR/s.bats"
-  run env -u BATS_TEST_NAME_PREFIX TMPDIR="$BATS_TEST_TMPDIR/run" bats --jobs 1 "$@" "$BATS_TEST_TMPDIR/s.bats"
+  run env -u BATS_TEST_NAME_PREFIX -u BATS_NO_PARALLELIZE_ACROSS_FILES TMPDIR="$BATS_TEST_TMPDIR/run" bats --jobs 1 "$@" "$BATS_TEST_TMPDIR/s.bats"
 }
 
 @test "a passed test's files are gone during the run, unless bats was told to keep them; a failed, interrupted or timed-out test's stay" {
-  # The last two set what bats sets on an interrupt and on a timeout, once the
-  # body has finished.
+  # Tests 3 and 4 set what bats sets on an interrupt and on a timeout, once the
+  # body has finished; test 5 has a time limit, whose watchdog could fire during
+  # the teardown.
   local suite='T "passes" { mkdir "$BATS_TEST_TMPDIR/d"; : > "$BATS_TEST_TMPDIR/d/f"; }
 T "fails" { : > "$BATS_TEST_TMPDIR/evidence"; false; }
 T "interrupted" { : > "$BATS_TEST_TMPDIR/evidence"; BATS_INTERRUPTED=true; }
 T "timed out" { : > "$BATS_TEST_TMPDIR/evidence"; BATS_TIMED_OUT=1; }
-T "look" { (cd "$BATS_RUN_TMPDIR/test" && find 1 2 3 4 -mindepth 1) | sort > "$OUT/left"; }'
+T "under a time limit" { : > "$BATS_TEST_TMPDIR/evidence"; BATS_TEST_TIMEOUT=60; }
+T "look" { (cd "$BATS_RUN_TMPDIR/test" && find 1 2 3 4 5 -mindepth 1) | LC_ALL=C sort > "$OUT/left"; }'
   inner <<<"$suite"
   [ "$status" -eq 1 ]
   [[ "$output" == *"not ok 2 fails"* ]]
-  [ "$(cat "$OUT/left")" = $'2/evidence\n3/evidence\n4/evidence' ]
+  [ "$(cat "$OUT/left")" = $'2/evidence\n3/evidence\n4/evidence\n5/evidence' ]
   inner --no-tempdir-cleanup <<<"$suite"
-  [ "$(cat "$OUT/left")" = $'1/d\n1/d/f\n2/evidence\n3/evidence\n4/evidence' ]
+  [ "$(cat "$OUT/left")" = $'1/d\n1/d/f\n2/evidence\n3/evidence\n4/evidence\n5/evidence' ]
 }
 
 @test "the cleanup deletes nothing outside the test's own directory and never fails a passed test" {
   mkdir -p "$OUT/outside/ro"
   : > "$OUT/outside/ro/precious"
   chmod 500 "$OUT/outside/ro"
+  # What a passed test left read-only stays; root may delete it all the same.
+  local kept=$'1/ro\n1/ro/deeper\n1/ro/deeper/f\n1/shut\n' kept_mode=500
+  if [ -w "$OUT/outside/ro" ]; then kept="" kept_mode=""; fi
   inner <<<'T "links out and read-only directories" {
   ln -s "$OUT/outside" "$BATS_TEST_TMPDIR/dir-link"
   ln -s "$OUT/outside/ro/precious" "$BATS_TEST_TMPDIR/file-link"
@@ -89,10 +94,16 @@ T "a function named find" {
   : > "$BATS_TEST_TMPDIR/f"
   find() { : > "$OUT/find-called"; }
 }
+T "run directory moved and linked back" {
+  : > "$BATS_TEST_TMPDIR/kept"
+  teardown() { clean_test_tmp; rm "$BATS_RUN_TMPDIR"; mv "$BATS_RUN_TMPDIR.real" "$BATS_RUN_TMPDIR"; }
+  mv "$BATS_RUN_TMPDIR" "$BATS_RUN_TMPDIR.real"
+  ln -s "$BATS_RUN_TMPDIR.real" "$BATS_RUN_TMPDIR"
+}
 T "look" {
   cd "$BATS_RUN_TMPDIR/test"
-  find [0-9]* other -mindepth 1 2>/dev/null | sort > "$OUT/left" || true
-  stat -c %a 1/ro > "$OUT/mode"
+  find [0-9]* other -mindepth 1 2>/dev/null | LC_ALL=C sort > "$OUT/left" || true
+  stat -c %a 1/ro > "$OUT/mode" 2>/dev/null || true
   # So that bats can remove its run directory.
   chmod -R u+rwX .
 }'
@@ -106,8 +117,9 @@ T "look" {
   [ -e "$OUT/outside/ro/precious" ]
   [ -e "$OUT/parent/3/precious" ]
   [ ! -e "$OUT/find-called" ]
-  # Left as they were: the read-only directories (and their mode), the directory
-  # of no test, and what a read-only PATH needs.
-  [ "$(cat "$OUT/mode")" = 500 ]
-  [ "$(cat "$OUT/left")" = $'1/ro\n1/ro/deeper\n1/ro/deeper/f\n1/shut\n9/bin\n9/bin/rm\nother/evidence' ]
+  # Left as they were: the read-only directories (and their mode), what lies
+  # behind a linked run directory, the directory of no test, and what a
+  # read-only PATH needs.
+  [ "$(cat "$OUT/mode")" = "$kept_mode" ]
+  [ "$(cat "$OUT/left")" = "$kept"$'12/kept\n9/bin\n9/bin/rm\nother/evidence' ]
 }

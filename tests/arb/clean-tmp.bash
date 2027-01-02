@@ -18,10 +18,14 @@ _clean_dir=${BATS_TEST_TMPDIR-} _clean_num=${BATS_SUITE_TEST_NUMBER-}
 clean_test_tmp() {
   [ -n "${BATS_TEST_COMPLETED-}" ] && [ -n "${BATS_TEMPDIR_CLEANUP-}" ] || return 0
   [ -z "${BATS_INTERRUPTED+set}${BATS_TIMED_OUT+set}" ] || return 0
+  # With a time limit, bats' watchdog could fail the test while this deletes.
+  [ -z "${BATS_TEST_TIMEOUT-}" ] || return 0
   # Both names are still what they were, and have the shape bats gives them.
   [[ ${_clean_num-} =~ ^[0-9]+$ && ${BATS_SUITE_TEST_NUMBER-} == "$_clean_num" &&
     ${BATS_TEST_TMPDIR-} == "${_clean_dir-}" ]] || return 0
-  local tests="${BATS_RUN_TMPDIR-}/test"
+  # A run directory moved and linked back: bats removes only the link.
+  [[ ${BATS_RUN_TMPDIR-} == /* ]] && [ ! -L "$BATS_RUN_TMPDIR" ] || return 0
+  local tests="$BATS_RUN_TMPDIR/test"
   [ "$_clean_dir" = "$tests/$_clean_num" ] && [ ! -L "$tests" ] && [ ! -L "$_clean_dir" ] || return 0
   # bats runs rm after the teardown, with this PATH, and fails the run without
   # it, and a test's PATH may hold only tools that are about to go. So keep
