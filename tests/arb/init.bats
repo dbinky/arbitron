@@ -2511,3 +2511,36 @@ unnamed() {
     halted "HEAD is detached"
   done
 }
+
+# --- pre_merge_head
+
+@test "pre_merge_head is the unpushed local head, whatever the caller or environment claim" {
+  stale_reuse
+  commit_file "$WS/work" local.txt mine
+  local head spoof
+  head="$(git -C "$WS/work" rev-parse HEAD)"
+  [ "$head" != "$(git -C "$T/origin.git" rev-parse main)" ]
+  [ "$head" != "$OLD" ]
+  spoof="$TIP"
+  PRE_HEAD="$spoof" pre_merge_head="$spoof" init_lib \
+    "$(snap | jq -c --arg s "$spoof" '. + {pre_merge_head:$s, PRE_HEAD:$s, head_sha:$s}')"
+  [ "$status" -eq 0 ]
+  [ "$(j .reused_worktree)" = true ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(j .pre_merge_head)" = "$head" ]
+  [ "$(git -C "$WS/work" log -1 --format=%P)" = "$head $TIP" ]
+}
+
+@test "a retry after a failed merge reports the head from before the merge" {
+  stale_reuse
+  local real
+  real="$(command -v git)"
+  stub git "case \" \$* \" in *' checkout '*) exit 1 ;; esac; exec \"$real\" \"\$@\""
+  PATH="$T/stubs:$PATH" init_lib
+  refused "the work tree cannot be updated"
+  init_lib
+  [ "$status" -eq 0 ]
+  [ "$(j .merged_target)" = true ]
+  [ "$(j .pre_merge_head)" = "$OLD" ]
+  [ "$(j .head_sha)" != "$OLD" ]
+}
