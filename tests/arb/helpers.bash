@@ -4,6 +4,9 @@
 # script the way a script node does (/bin/sh, stdin JSON on stdin) with stderr
 # kept apart from stdout. j <filter> reads $output with jq.
 
+# Empties a passed test's directory (a default teardown).
+. "${BASH_SOURCE[0]%/*}/clean-tmp.bash"
+
 arb_setup() {
   LIB="$(cd "$BATS_TEST_DIRNAME/../../scripts/arb/lib" && pwd)"
   T="$BATS_TEST_TMPDIR"
