@@ -414,6 +414,9 @@ func (g *FileGatherer) startSession(ctx context.Context, p *gatherPass, task ins
 		ConflictPaths: append([]string(nil), att.ConflictPaths...),
 	})
 	if err != nil {
+		if errors.Is(err, ErrRegistrationWaitReleased) {
+			return nil, fmt.Errorf("start conflict resolution for task %s: %w", task.Key, err)
+		}
 		outcome := ResolutionOutcomeError
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			outcome = ResolutionOutcomeCancelled

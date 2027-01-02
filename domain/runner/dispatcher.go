@@ -144,7 +144,12 @@ type StepDispatcher struct {
 	stop            chan struct{}
 	wakeDone        chan struct{}
 	closeOnce       sync.Once
-	pending         map[uuid.UUID]pendingStep // guarded by mu
+	// regRelease is the one-way boot-local shutdown signal for dispatches
+	// waiting on this boot's first successful registration. It is separate from
+	// stop so Close still joins the wake forwarder at its original point.
+	regRelease     chan struct{}
+	regReleaseOnce sync.Once
+	pending        map[uuid.UUID]pendingStep // guarded by mu
 }
 
 // NewStepDispatcher validates deps and starts the wake fan-out.
@@ -170,7 +175,7 @@ func NewStepDispatcher(d DispatcherDeps) *StepDispatcher {
 	if d.Status.attachedBus() == nil {
 		d.Status.AttachBus(d.Events.Bus())
 	}
-	s := &StepDispatcher{d: d, wakeCh: make(chan struct{}), stop: make(chan struct{}), wakeDone: make(chan struct{})}
+	s := &StepDispatcher{d: d, wakeCh: make(chan struct{}), stop: make(chan struct{}), wakeDone: make(chan struct{}), regRelease: make(chan struct{})}
 	if d.Wake != nil {
 		go func() {
 			defer close(s.wakeDone)
@@ -190,6 +195,28 @@ func NewStepDispatcher(d DispatcherDeps) *StepDispatcher {
 		close(s.wakeDone)
 	}
 	return s
+}
+
+// ReleaseRegistrationWaits releases every dispatch waiting for this boot's
+// first successful runner registration. It is idempotent and independent of
+// Close: the queued intents survive for restart recovery.
+func (s *StepDispatcher) ReleaseRegistrationWaits() {
+	if s == nil || s.regRelease == nil {
+		return
+	}
+	s.regReleaseOnce.Do(func() { close(s.regRelease) })
+}
+
+func (s *StepDispatcher) registrationReleased() bool {
+	if s.regRelease == nil {
+		return false
+	}
+	select {
+	case <-s.regRelease:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *StepDispatcher) Close() {
@@ -366,6 +393,14 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 		if job.OperationTimeout > 0 && rc.parent != nil {
 			base = rc.parent
 		}
+		// Shutdown before this waiter entered the gate is never missed.
+		if s.registrationReleased() {
+			if err := base.Err(); err != nil {
+				s.abandon(rc.ctx, *j)
+				return err
+			}
+			return engine.ErrRegistrationWaitReleased
+		}
 		budget := s.registrationBudget(job)
 		waitCtx, cancel := context.WithCancel(base)
 		if budget > 0 {
@@ -395,6 +430,13 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 				s.abandon(rc.ctx, *j)
 				return err
 			}
+			if s.registrationReleased() {
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
+				return engine.ErrRegistrationWaitReleased
+			}
 			if s.registrationSucceeded() {
 				// The budget may have expired between the check above and observing
 				// successful registration; expiry still wins before discarding waitCtx.
@@ -402,15 +444,32 @@ func (s *StepDispatcher) waitForRegistration(rc *operationContext, j *Job, req E
 					s.abandon(rc.ctx, *j)
 					return err
 				}
+				// Shutdown observed before leaving the gate wins over placement.
+				if s.registrationReleased() {
+					return engine.ErrRegistrationWaitReleased
+				}
 				break
 			}
 			wakeCh := s.waitChan() // taken before rechecking the one-way signal
 			if s.registrationSucceeded() {
 				continue
 			}
+			if s.registrationReleased() {
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
+				return engine.ErrRegistrationWaitReleased
+			}
 			select {
 			case <-first:
 			case <-wakeCh:
+			case <-s.regRelease:
+				if err := waitCtx.Err(); err != nil {
+					s.abandon(rc.ctx, *j)
+					return err
+				}
+				return engine.ErrRegistrationWaitReleased
 			case <-waitCtx.Done():
 				s.abandon(rc.ctx, *j)
 				return waitCtx.Err()
